@@ -1,0 +1,35 @@
+# The Luxeia floor controller (docs/floor-controller.md): runs one floor's
+# flats, keeps each screen and tenant to their own flat, and does leak
+# protection layer 3. One per floor NUC. Packaged by
+# scripts/package-floor-addon.sh; published to LuxeiaLtd/luxeia-commercial-addon
+# from the owner's computer only.
+name: Luxeia floor controller
+version: "0.1.0"
+slug: luxeia_floor
+description: Runs this floor's flats for Luxeia's building system.
+url: https://luxeia.co.uk
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: application
+boot: auto
+# It reads and controls this floor's devices through Home Assistant
+homeassistant_api: true
+# The gateway: the flats' screens and the site controller reach it here
+ports:
+  8765/tcp: 8765
+ports_description:
+  8765/tcp: Gateway for the flats' screens and the site controller
+# The Supervisor restarts it if the gateway stops answering
+watchdog: tcp://[HOST]:[PORT:8765]
+# Its own config folder (/config inside, /addon_configs/<id>_luxeia_floor
+# from Samba or the File editor): the floor's site file goes there
+map:
+  - addon_config:rw
+options:
+  floor: ""
+  site_key: ""
+schema:
+  floor: str
+  site_key: password
