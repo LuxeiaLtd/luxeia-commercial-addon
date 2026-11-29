@@ -4,7 +4,7 @@
 # scripts/package-floor-addon.sh; published to LuxeiaLtd/luxeia-commercial-addon
 # from the owner's computer only.
 name: Luxeia floor controller
-version: "0.1.0"
+version: "0.8.0"
 slug: luxeia_floor
 description: Runs this floor's flats for Luxeia's building system.
 url: https://luxeia.co.uk
@@ -16,6 +16,9 @@ startup: application
 boot: auto
 # It reads and controls this floor's devices through Home Assistant
 homeassistant_api: true
+# Reads (only) the Supervisor's info for the health report: disk, backups,
+# add-ons, updates (the default role can't change anything)
+hassio_api: true
 # The gateway: the flats' screens and the site controller reach it here
 ports:
   8765/tcp: 8765
@@ -30,6 +33,13 @@ map:
 options:
   floor: ""
   site_key: ""
+  bus: ""
+  luxeia_code: ""
 schema:
   floor: str
   site_key: password
+  # The site bus on the facilities NUC: mqtt://user:password@<address>:1883
+  bus: str?
+  # From the update server's admin page (Buildings): Luxeia is told if this
+  # NUC goes quiet. Swapped for this controller's key once, then kept.
+  luxeia_code: password?

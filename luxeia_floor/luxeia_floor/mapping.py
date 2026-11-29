@@ -32,6 +32,10 @@ class FlatEntities:
     presence: str = ""
     power: dict[str, str] = field(default_factory=dict)  # sockets, whole_flat → sensor
     appliances: dict[str, str] = field(default_factory=dict)  # fridge → sensor
+    # Meters for reports (reports.md): kWh that only ever rise, and the water meter
+    energy: dict[str, str] = field(default_factory=dict)  # whole_flat, sockets, light:0…, appliance:fridge → sensor
+    water_total: str = ""
+    co2: str = ""
     devices: dict[str, dict] = field(default_factory=dict)  # MAC → {type, device_id, entities}
     missing: list[str] = field(default_factory=list)  # "3.04 Water valve (A8:…)"
 
@@ -121,6 +125,8 @@ def map_flat(flat: Flat, devices: list[dict], entities: list[dict], states: dict
         if role == "lights":
             fe.lights = (_pick(ents, states, "light") or _pick(ents, states, "switch"))[: len(flat.lights)]
             fe.light_power = _pick(ents, states, "sensor", "power")[: len(flat.lights)]
+            for i, ent in enumerate(_pick(ents, states, "sensor", "energy")[: len(flat.lights)]):
+                fe.energy[f"light:{i}"] = ent
         elif role == "ventilation":
             fe.ventilation = _pick(ents, states, "switch")[:3]
         elif role == "leak":
@@ -130,6 +136,7 @@ def map_flat(flat: Flat, devices: list[dict], entities: list[dict], states: dict
         elif role == "water":
             fe.valve = _first(ents, states, "valve", "water", None)
             fe.water_flow = _first(ents, states, "sensor", "volume_flow_rate")
+            fe.water_total = _first(ents, states, "sensor", "water")
         elif role == "heating":
             fe.climate = _first(ents, states, "climate", None)
         elif role == "heating_relay":
@@ -139,14 +146,20 @@ def map_flat(flat: Flat, devices: list[dict], entities: list[dict], states: dict
             fe.humidity = _first(ents, states, "sensor", "humidity")
             fe.light_level = _first(ents, states, "sensor", "illuminance")
             fe.presence = _first(ents, states, "binary_sensor", "occupancy", "presence", "motion")
+            fe.co2 = _first(ents, states, "sensor", "carbon_dioxide")
         elif role == "power":
             sensors = _pick(ents, states, "sensor", "power")
             for name, ent in zip(flat.power, sensors):
                 fe.power[name] = ent
+            for name, ent in zip(flat.power, _pick(ents, states, "sensor", "energy")):
+                fe.energy[name] = ent
         elif role == "appliance":
             sensors = _pick(ents, states, "sensor", "power")
             if sensors:
                 fe.appliances[str(dev.extra.get("appliance"))] = sensors[0]
+            meters = _pick(ents, states, "sensor", "energy")
+            if meters:
+                fe.energy[f"appliance:{dev.extra.get('appliance')}"] = meters[0]
     return fe
 
 

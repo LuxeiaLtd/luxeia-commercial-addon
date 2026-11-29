@@ -1,0 +1,107 @@
+"""The site controller: python -m luxeia_sitectl [add-staff <email> <name> | remove-staff <email>]
+
+Settings from the environment (the add-on's run.sh sets them):
+  LUXEIA_DATA   its folder: tenancies, staff, the combined log (/data)
+  LUXEIA_SITE   the building's site file as JSON (/config/site.json)
+  LUXEIA_BUS    the site bus, mqtt://user:password@host:1883
+  LUXEIA_PORT   the facilities app's port (8700)
+  LUXEIA_HA_URL     this NUC's Home Assistant (ws://supervisor/core/websocket),
+  SUPERVISOR_TOKEN  and its token: for phone alerts through the Home Assistant app
+  LUXEIA_CODE   the "Luxeia set-up code" option: watched by Luxeia's update
+                server (luxeia_site/watched.py); optional
+  LUXEIA_SERVER the update server (https://updates.luxeia.co.uk)
+  LUXEIA_VERSION this add-on's version
+
+add-staff asks for the password (it's never on the command line).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import getpass
+import json
+import logging
+import os
+import sys
+from pathlib import Path
+
+from aiohttp import web
+
+from luxeia_site import SiteError, building_from_dict
+
+from .site import Site
+from .staff import Staff
+from .web import make_app
+
+log = logging.getLogger("luxeia_sitectl")
+
+
+def load_building():
+    with open(os.environ.get("LUXEIA_SITE", "/config/site.json"), encoding="utf-8") as f:
+        s = json.load(f)
+    return building_from_dict(s["building"], s.get("template"), s.get("flats"))
+
+
+async def serve() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        building = load_building()
+    except (OSError, ValueError, KeyError, SiteError) as e:
+        log.error("The site file can't be used: %s", e)
+        return 1
+    data = Path(os.environ.get("LUXEIA_DATA", "/data"))
+    site = Site(building, data, os.environ.get("LUXEIA_BUS", "mqtt://localhost:1883"))
+    if os.environ.get("SUPERVISOR_TOKEN"):
+        from .phones import Phones
+
+        site.phones = Phones(os.environ.get("LUXEIA_HA_URL", "ws://supervisor/core/websocket"), os.environ["SUPERVISOR_TOKEN"], site.on_it)
+        asyncio.create_task(site.phones.run())
+    else:
+        log.warning("No access to this NUC's Home Assistant: phone alerts can't be sent")
+    from luxeia_site.watched import from_env
+
+    phones = site.phones if os.environ.get("SUPERVISOR_TOKEN") else None
+    site.watched = from_env("site", "", lambda: ("up" if phones.connected else "down") if phones else "")
+    if site.watched:
+        asyncio.create_task(site.watched.run())
+        from luxeia_site.health import from_env as health_from_env
+
+        def own_state() -> dict:
+            return {"role": "site", **({"phones": len(phones.phones)} if phones else {})}
+
+        site.health = health_from_env(site.watched, own_state, phones.ha.send if phones else None)
+        asyncio.create_task(site.health.run(float(os.environ.get("LUXEIA_HEALTH_FIRST", "300"))))
+    staff = Staff(data)
+    if not staff.people:
+        log.warning("No facilities staff yet: add them with  python -m luxeia_sitectl add-staff <email> <name>")
+    runner = web.AppRunner(make_app(site, staff), access_log=None)
+    await runner.setup()
+    port = int(os.environ.get("LUXEIA_PORT", "8700"))
+    await web.TCPSite(runner, "0.0.0.0", port).start()
+    log.info("%s: %d floors, %d flats; facilities app on port %d", building.key, len(building.floors), len(building.flats), port)
+    await site.run()
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if argv[:1] == ["add-staff"] and len(argv) == 3:
+        password = os.environ.get("LUXEIA_STAFF_PASSWORD") or getpass.getpass(f"Password for {argv[1]}: ")
+        try:
+            Staff(Path(os.environ.get("LUXEIA_DATA", "/data"))).add(argv[1], argv[2], password)
+        except ValueError as e:
+            print(f"Not added: {e}")
+            return 1
+        print(f"Added {argv[2]} <{argv[1]}>")
+        return 0
+    if argv[:1] == ["remove-staff"] and len(argv) == 2:
+        Staff(Path(os.environ.get("LUXEIA_DATA", "/data"))).remove(argv[1])
+        print(f"Removed {argv[1]}")
+        return 0
+    if argv:
+        print(__doc__)
+        return 2
+    return asyncio.run(serve())
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

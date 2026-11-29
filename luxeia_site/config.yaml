@@ -1,0 +1,37 @@
+# The Luxeia site controller (docs/site-bus.md): the facilities NUC's view
+# of the whole building, tenancies, staff sign-in and the facilities app.
+# Packaged by scripts/package-addon.sh site; published to
+# LuxeiaLtd/luxeia-commercial-addon from the owner's computer only.
+name: Luxeia site controller
+version: "0.6.0"
+slug: luxeia_site
+description: The facilities app and the building's view, for Luxeia's building system.
+url: https://luxeia.co.uk
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: application
+boot: auto
+# The facilities app, on the building's network
+ports:
+  8700/tcp: 8700
+ports_description:
+  8700/tcp: The facilities app
+watchdog: tcp://[HOST]:[PORT:8700]
+# Phone alerts go through this NUC's Home Assistant and its phone app
+homeassistant_api: true
+# Reads (only) the Supervisor's info for the health report: disk, backups,
+# add-ons, updates (the default role can't change anything)
+hassio_api: true
+map:
+  - addon_config:rw
+options:
+  bus: "mqtt://core-mosquitto:1883"
+  luxeia_code: ""
+schema:
+  # The site bus: the Mosquitto add-on on this NUC, with this controller's user
+  bus: str
+  # From the update server's admin page (Buildings): Luxeia is told if this
+  # NUC goes quiet. Swapped for this controller's key once, then kept.
+  luxeia_code: password?

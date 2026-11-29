@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Facilities · Luxeia</title>
+  <link rel="icon" href="app/mark.svg">
+  <link rel="stylesheet" href="app/app.css">
+  <script type="module" src="app/app.js"></script>
+</head>
+<body>
+  <!-- The facilities app (docs/apps.md), served by the site controller. -->
+  <section class="signin" id="signin" hidden>
+    <form class="signin__card" id="signin-form" novalidate>
+      <img class="signin__mark" src="app/mark.svg" alt="">
+      <h1 class="signin__title">Facilities</h1>
+      <p class="signin__building" id="signin-building">Sign in to run the building.</p>
+      <label class="field"><span>Email</span><input type="email" name="email" autocomplete="username" required></label>
+      <label class="field"><span>Password</span><input type="password" name="password" autocomplete="current-password" required></label>
+      <p class="form-error" id="signin-error" role="alert"></p>
+      <button type="submit" class="btn btn--gold btn--wide">Sign in</button>
+    </form>
+  </section>
+
+  <div class="shell" id="shell" hidden>
+    <nav class="nav" aria-label="Facilities">
+      <div class="nav__brand"><img src="app/mark.svg" alt=""><span id="building-name">Building</span></div>
+      <a class="nav__item" href="#/alerts" data-page="alerts"><span>Alerts</span><span class="badge" id="alert-count" hidden></span></a>
+      <a class="nav__item" href="#/flats" data-page="flats"><span>Flats</span></a>
+      <a class="nav__item" href="#/tenancies" data-page="tenancies"><span>Tenancies</span></a>
+      <a class="nav__item" href="#/reports" data-page="reports"><span>Reports</span></a>
+      <a class="nav__item" href="#/log" data-page="log"><span>Log</span></a>
+      <a class="nav__item" href="#/settings" data-page="settings"><span>Settings</span></a>
+      <div class="nav__me">
+        <span id="me-name"></span>
+        <button type="button" class="link" id="sign-out">Sign out</button>
+      </div>
+    </nav>
+    <div class="main">
+      <header class="topbar">
+        <div class="topbar__left">
+          <a class="back" id="back" href="#/flats" hidden aria-label="Back to all flats">‹</a>
+          <h1 class="topbar__title" id="title"></h1>
+        </div>
+        <div class="topbar__right">
+          <span class="conn" id="conn" role="status"></span>
+          <span class="clock" id="clock"></span>
+        </div>
+      </header>
+      <main class="page" id="page" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <dialog class="dialog" id="dialog">
+    <form method="dialog" id="dialog-form" novalidate>
+      <h2 class="dialog__title" id="dialog-title"></h2>
+      <div id="dialog-body"></div>
+      <p class="form-error" id="dialog-error" role="alert"></p>
+      <div class="dialog__actions">
+        <button type="button" class="btn" id="dialog-cancel">Cancel</button>
+        <button type="submit" class="btn btn--gold" id="dialog-ok">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

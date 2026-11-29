@@ -38,9 +38,13 @@ def hash_key(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()
 
 
+PREFIX = {"flat": "lxf_", "site": "lxs_", "screen": "lxd_"}
+
+
 def new_key(kind: str) -> str:
-    """'flat' → lxf_…, 'site' → lxs_…"""
-    return {"flat": "lxf_", "site": "lxs_"}[kind] + secrets.token_urlsafe(32)
+    """'flat' → lxf_… (a tenant's own, ends with the tenancy), 'screen' → lxd_…
+    (a flat's Wall Display, stays across tenancies), 'site' → lxs_…"""
+    return PREFIX[kind] + secrets.token_urlsafe(32)
 
 
 class Store:
@@ -49,6 +53,13 @@ class Store:
         self.folder.mkdir(parents=True, exist_ok=True)
         self.flats: dict[str, dict] = _read(self.folder / "state.json", {}).get("flats", {})
         self.keys: dict[str, dict] = _read(self.folder / "keys.json", {})
+        self.on_audit = None  # the site bus copies each entry to the site
+
+    def read_json(self, name: str, default):
+        return _read(self.folder / name, default)
+
+    def write_json(self, name: str, data) -> None:
+        _atomic_write(self.folder / name, data)
 
     # --- flats ---
     def save(self) -> None:
@@ -57,9 +68,9 @@ class Store:
     # --- keys: hash → {"kind": "flat"|"site", "flat": "3.04"} ---
     def add_key(self, kind: str, flat: str = "") -> str:
         key = new_key(kind)
-        if kind == "flat":
-            # One key per flat: a new one stops the last at once
-            self.keys = {h: k for h, k in self.keys.items() if not (k["kind"] == "flat" and k.get("flat") == flat)}
+        if kind in ("flat", "screen"):
+            # One of each per flat: a new one stops the last at once
+            self.keys = {h: k for h, k in self.keys.items() if not (k["kind"] == kind and k.get("flat") == flat)}
         self.keys[hash_key(key)] = {"kind": kind, "flat": flat, "made": time.time()}
         _atomic_write(self.folder / "keys.json", self.keys)
         return key
@@ -74,12 +85,17 @@ class Store:
             self.keys = keys
             _atomic_write(self.folder / "keys.json", self.keys)
 
-    def remove_flat_key(self, flat: str) -> None:
-        self.keys = {h: k for h, k in self.keys.items() if not (k["kind"] == "flat" and k.get("flat") == flat)}
+    def remove_flat_key(self, flat: str, kind: str = "flat") -> None:
+        """A tenant's key ("flat") ends with the tenancy; the screen's stays
+        until facilities stop it ("screen")."""
+        self.keys = {h: k for h, k in self.keys.items() if not (k["kind"] == kind and k.get("flat") == flat)}
         _atomic_write(self.folder / "keys.json", self.keys)
 
+    def has_key(self, flat: str, kind: str) -> bool:
+        return any(k["kind"] == kind and k.get("flat") == flat for k in self.keys.values())
+
     def who(self, key: str) -> dict | None:
-        if not key or not key.startswith(("lxf_", "lxs_")):
+        if not key or not key.startswith(tuple(PREFIX.values())):
             return None
         return self.keys.get(hash_key(key))
 
@@ -95,6 +111,11 @@ class Store:
             path.replace(path.with_name("audit.1.jsonl"))
         with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry) + "\n")
+        if self.on_audit:
+            try:
+                self.on_audit(entry)
+            except Exception:  # the bus is never allowed to stop the log
+                pass
         return entry
 
     def read_audit(self, since: float = 0, flat: str | None = None, limit: int = 500) -> list[dict]:

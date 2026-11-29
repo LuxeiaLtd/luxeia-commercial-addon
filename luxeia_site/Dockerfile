@@ -1,0 +1,15 @@
+# The Luxeia site controller. Python, aiohttp and paho-mqtt from Alpine's own packages.
+ARG BUILD_FROM
+FROM $BUILD_FROM
+
+RUN apk add --no-cache python3 py3-aiohttp py3-paho-mqtt tzdata
+
+# Copied in by scripts/package-addon.sh site
+COPY run.sh config.yaml /opt/luxeia/
+COPY luxeia_site/ /opt/luxeia/luxeia_site/
+COPY luxeia_floor/ /opt/luxeia/luxeia_floor/
+COPY luxeia_sitectl/ /opt/luxeia/luxeia_sitectl/
+COPY facilities/ /opt/luxeia/facilities/
+RUN chmod a+x /opt/luxeia/run.sh
+
+CMD ["/opt/luxeia/run.sh"]

@@ -18,7 +18,9 @@ class HAError(Exception):
 
 
 class HA:
-    def __init__(self, url: str, token: str, session: aiohttp.ClientSession | None = None):
+    def __init__(self, url: str, token: str, session: aiohttp.ClientSession | None = None,
+                 events: tuple = ("state_changed", "luxeia_leak")):
+        self.events = events
         self.url = url
         self.token = token
         self._session = session
@@ -50,8 +52,8 @@ class HA:
         self._reader = asyncio.create_task(self._read())
         self._handler = asyncio.create_task(self._handle_events())
         self.connected.set()
-        await self.send({"type": "subscribe_events", "event_type": "state_changed"})
-        await self.send({"type": "subscribe_events", "event_type": "luxeia_leak"})
+        for event in self.events:
+            await self.send({"type": "subscribe_events", "event_type": event})
 
     async def close(self) -> None:
         self.connected.clear()
@@ -149,6 +151,36 @@ class HA:
 
     async def set_device_area(self, device_id: str, area_id: str) -> None:
         await self.send({"type": "config/device_registry/update", "device_id": device_id, "area_id": area_id})
+
+    @property
+    def rest(self) -> str:
+        """Home Assistant's REST API beside the WebSocket one:
+        ws://supervisor/core/websocket → http://supervisor/core/api,
+        ws://host:8123/api/websocket → http://host:8123/api."""
+        base = self.url.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
+        base = base[: -len("/websocket")] if base.endswith("/websocket") else base
+        return base if base.endswith("/api") else base + "/api"
+
+    async def automation(self, config: dict) -> None:
+        """Saves an automation (its id is in config) through Home Assistant's own editor API."""
+        if self._session is None:
+            raise HAError("not connected to Home Assistant")
+        url = f"{self.rest}/config/automation/config/{config['id']}"
+        async with self._session.post(url, json=config, headers={"Authorization": f"Bearer {self.token}"}) as r:
+            if r.status >= 300:
+                raise HAError(f"Home Assistant refused the automation ({r.status}: {(await r.text())[:200]})")
+
+    async def automation_config(self, automation_id: str) -> dict | None:
+        url = f"{self.rest}/config/automation/config/{automation_id}"
+        async with self._session.get(url, headers={"Authorization": f"Bearer {self.token}"}) as r:
+            return await r.json() if r.status == 200 else None
+
+    async def services(self) -> dict:
+        return await self.send({"type": "get_services"})
+
+    async def notify(self, service: str, data: dict) -> None:
+        """A notify service with no target (the phone app's are one per phone)."""
+        await self.send({"type": "call_service", "domain": "notify", "service": service, "service_data": data})
 
     async def call(self, domain: str, service: str, entity_id: str, **data) -> None:
         await self.send({"type": "call_service", "domain": domain, "service": service,

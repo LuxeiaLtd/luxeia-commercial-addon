@@ -8,6 +8,14 @@ Settings come from the environment (the add-on's run.sh sets them):
   SUPERVISOR_TOKEN the add-on's token
   LUXEIA_PORT      the gateway's port (8765)
   LUXEIA_SITE_KEY  the site controller's key (lxs_…), from the add-on's options
+  LUXEIA_BUS       the site bus, mqtt://user:password@host:1883 (optional: a
+                   floor runs without it)
+  LUXEIA_VERSION   this add-on's version, for the floor's status
+  LUXEIA_CODE      the "Luxeia set-up code" option: watched by Luxeia's update
+                   server (luxeia_site/watched.py); optional
+  LUXEIA_SERVER    the update server (https://updates.luxeia.co.uk)
+  LUXEIA_SUPERVISOR, LUXEIA_CORE_API  for the health report (luxeia_site/health.py):
+                   http://supervisor and http://supervisor/core/api on a NUC
 """
 
 from __future__ import annotations
@@ -60,12 +68,47 @@ async def main() -> int:
     ctl = Controller(building, floor, store, ha)
     ha.on_state = ctl.on_state
 
-    runner = web.AppRunner(make_app(ctl))
+    # No access log: a key in a mistyped address must never end up in one
+    runner = web.AppRunner(make_app(ctl), access_log=None)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", int(os.environ.get("LUXEIA_PORT", "8765"))).start()
     log.info("Floor %s of %s: %d flats; gateway on port %s", floor, building.key, len(ctl.flats), os.environ.get("LUXEIA_PORT", "8765"))
 
     asyncio.create_task(ctl.run())
+    # Minutes of what each flat was doing, for reports (usage.py)
+    from .usage import Usage
+
+    ctl.usage = Usage(os.path.join(data, "usage.db"))
+
+    async def record_usage():
+        while True:
+            await asyncio.sleep(60)
+            if ctl.ready:
+                try:
+                    ctl.usage.sample(ctl.views)
+                except Exception:
+                    log.exception("couldn't note this minute for reports")
+
+    asyncio.create_task(record_usage())
+    from luxeia_site.watched import from_env
+
+    ctl.watched = from_env("floor", floor, lambda: "up" if ctl.ha_ok else "down")
+    if ctl.watched:
+        asyncio.create_task(ctl.watched.run())
+        from luxeia_site.health import from_env as health_from_env
+
+        def own_state() -> dict:
+            return {"role": "floor", "ready": bool(ctl.ready and ctl.ha_ok), "flats": len(ctl.flats),
+                    "notFound": sum(1 for fe in ctl.entities.values() if fe.missing)}
+
+        ctl.health = health_from_env(ctl.watched, own_state, ha.send)
+        asyncio.create_task(ctl.health.run(float(os.environ.get("LUXEIA_HEALTH_FIRST", "300"))))
+    if os.environ.get("LUXEIA_BUS"):
+        from .bus import FloorBus
+
+        bus = FloorBus(ctl, os.environ["LUXEIA_BUS"], os.environ.get("LUXEIA_VERSION", ""))
+        asyncio.create_task(bus.run())
+        log.info("On the site bus at %s", os.environ["LUXEIA_BUS"].split("@")[-1])
     wait = 5
     while True:
         try:
@@ -78,6 +121,7 @@ async def main() -> int:
         except (HAError, OSError, asyncio.TimeoutError) as e:
             log.warning("Home Assistant isn't answering (%s); trying again in %ss", e, wait)
         ctl.ha_ok = False
+        ctl.ready = False
         await ha.close()
         await asyncio.sleep(wait)
         wait = min(wait * 2, 60)

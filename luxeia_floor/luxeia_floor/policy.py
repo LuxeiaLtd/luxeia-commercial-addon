@@ -14,7 +14,8 @@ from luxeia_site import Flat
 from . import rules
 
 TENANT = {"lights.set", "lights.all", "heating.set", "ventilation.boost", "ventilation.cancel_boost"}
-FACILITIES = TENANT | {"heating.override", "ventilation.override", "occupancy.set", "water.close", "water.reopen"}
+FACILITIES = TENANT | {"heating.override", "ventilation.override", "occupancy.set", "water.close", "water.reopen",
+                       "screen.pair", "screen.stop"}
 ROLES = {"tenant": TENANT, "facilities": FACILITIES}
 
 EMPTY = "This flat is empty."
@@ -110,5 +111,14 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
 
     if command == "water.reopen":
         return {}, [("leak", {"type": "reopen"})], ""
+
+    if command == "screen.pair":
+        code = "".join(ch for ch in str(body.get("code") or "").upper() if ch.isalnum())
+        if len(code) != 6:
+            return {}, [], "Type the six letters and numbers the screen shows."
+        return {}, [("screen_pair", code)], ""
+
+    if command == "screen.stop":
+        return {}, [("screen_stop",)], ""
 
     return {}, [], "That isn't something this can do."

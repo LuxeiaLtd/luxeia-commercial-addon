@@ -1,0 +1,159 @@
+"""The floor controller on the site bus (docs/site-bus.md): publishes each
+flat's state and alerts, and the floor's status (with a last will, so the
+site knows at once if it drops), takes facilities' commands and the
+building's occupancy from the site controller.
+
+The floor runs its flats whatever happens to the bus: if the broker is
+away, this keeps trying and nothing else waits on it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+import uuid
+from urllib.parse import urlparse
+
+import paho.mqtt.client as mqtt
+
+from .controller import Controller
+
+log = logging.getLogger(__name__)
+
+
+def make_client(name: str) -> mqtt.Client:
+    try:
+        return mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=name)
+    except AttributeError:  # paho-mqtt 1.x (Alpine's)
+        return mqtt.Client(client_id=name)
+
+
+def prefix(building_key: str) -> str:
+    return f"luxeia/{building_key}"
+
+
+class FloorBus:
+    def __init__(self, ctl: Controller, url: str, version: str = ""):
+        self.ctl = ctl
+        self.loop = asyncio.get_running_loop()
+        self.base = prefix(ctl.building.key)
+        self.floor = ctl.floor
+        self.version = version
+        u = urlparse(url)
+        self.client = make_client(f"luxeia-floor-{ctl.building.key}-{ctl.floor}-{uuid.uuid4().hex[:6]}")
+        if u.username:
+            self.client.username_pw_set(u.username, u.password or "")
+        self.client.will_set(f"{self.base}/floor/{self.floor}/status", json.dumps({"online": False}), qos=1, retain=True)
+        self.client.on_connect = self._connected
+        self.client.on_message = self._message
+        self.client.reconnect_delay_set(1, 30)
+        self.connected = False
+        self.client.connect_async(u.hostname or "localhost", u.port or 1883, keepalive=30)
+        self.client.loop_start()
+        ctl.listeners.add(self._flat_changed)
+        ctl.store.on_audit = self._audit
+        self._last: dict[str, str] = {}
+
+    # --- out -----------------------------------------------------------------------
+    def status(self) -> None:
+        self.client.publish(f"{self.base}/floor/{self.floor}/status", json.dumps({
+            "online": True, "version": self.version, "ha": "ok" if self.ctl.ha_ok else "not answering", "ready": self.ctl.ready,
+            "flats": sorted(self.ctl.flats), "at": time.time()}), qos=1, retain=True)
+
+    def _flat_changed(self, fid: str, _state: dict) -> None:
+        view = self.ctl.view(fid, "facilities")
+        if view is None:
+            return
+        body = json.dumps(view, sort_keys=True)
+        if self._last.get(fid) == body:
+            return
+        self._last[fid] = body
+        self.client.publish(f"{self.base}/flat/{fid}/state", body, qos=1, retain=True)
+        self.client.publish(f"{self.base}/flat/{fid}/alerts", json.dumps(view.get("alerts", [])), qos=1, retain=True)
+
+    def _audit(self, entry: dict) -> None:
+        self.client.publish(f"{self.base}/floor/{self.floor}/audit", json.dumps(entry), qos=1)
+
+    # --- in ------------------------------------------------------------------------
+    def _connected(self, client, userdata, flags, rc, *props) -> None:
+        self.connected = True
+        for fid in self.ctl.flats:
+            client.subscribe(f"{self.base}/flat/{fid}/command", qos=1)
+        client.subscribe(f"{self.base}/site/occupancy", qos=1)
+        client.subscribe(f"{self.base}/site/settings", qos=1)
+        client.subscribe(f"{self.base}/floor/{self.floor}/ask", qos=1)
+        self.loop.call_soon_threadsafe(self._republish)
+
+    def _republish(self) -> None:
+        self.status()
+        self._last.clear()
+        for fid in self.ctl.views:
+            self._flat_changed(fid, self.ctl.views[fid])
+
+    def _message(self, client, userdata, msg) -> None:
+        try:
+            data = json.loads(msg.payload or b"null")
+        except ValueError:
+            return
+        if msg.topic.endswith("/site/occupancy") and isinstance(data, dict):
+            self._run(self._occupancy(data))
+        elif msg.topic.endswith("/site/settings") and isinstance(data, dict):
+            self._run(self.ctl.apply_settings(data.get("changes") or {}, "the site controller"))
+        elif msg.topic == f"{self.base}/floor/{self.floor}/ask" and isinstance(data, dict):
+            self._run(self._answer(data))
+        elif msg.topic.endswith("/command") and isinstance(data, dict):
+            fid = msg.topic.split("/")[-2]
+            self._run(self._command(fid, data))
+
+    def _run(self, coro) -> None:
+        """Runs on the controller's loop, and logs a failure (a background
+        task's error is otherwise lost: the replica found one that was)."""
+        fut = asyncio.run_coroutine_threadsafe(coro, self.loop)
+        fut.add_done_callback(lambda f: f.exception() and log.error("site bus message failed", exc_info=f.exception()))
+
+    async def _command(self, fid: str, data: dict) -> None:
+        by = str(data.get("by") or "building management")[:80]
+        result = await self.ctl.command(fid, str(data.get("command")), data, "facilities", by)
+        self.client.publish(f"{self.base}/flat/{fid}/result", json.dumps({"id": data.get("id"), **result}), qos=1)
+
+    async def _answer(self, data: dict) -> None:
+        """The site controller asks for this floor's figures for a report (report.py)."""
+        from . import report
+
+        out = {"id": data.get("id")}
+        try:
+            if data.get("kind") != "report":
+                raise ValueError("unknown question")
+            problem = report.check(data.get("start"), data.get("end"), data.get("period"))
+            if problem:
+                raise ValueError(problem)
+            out.update(ok=True, report=await report.build(self.ctl, float(data["start"]), float(data["end"]), data["period"], data.get("limits")))
+        except Exception as e:  # always answer: the site is waiting
+            log.warning("couldn't answer a report request: %s", e)
+            out.update(ok=False, error=str(e) or type(e).__name__)
+        self.client.publish(f"{self.base}/floor/{self.floor}/answer", json.dumps(out, separators=(",", ":")), qos=1)
+
+    async def _occupancy(self, occ: dict) -> None:
+        """The tenancies say who's in: flats change between void and occupied.
+        Each flat on its own, so one failing never leaves the rest unchanged."""
+        for fid, occupied in occ.items():
+            rec = self.ctl.store.flats.get(fid)
+            if rec is None or not isinstance(occupied, bool) or bool(rec.get("occupied")) == occupied:
+                continue
+            try:
+                await self.ctl.command(fid, "occupancy.set", {"occupied": occupied, "reason": "tenancy"}, "facilities", "tenancy")
+            except Exception:
+                log.exception("flat %s: couldn't apply its tenancy", fid)
+
+    async def run(self) -> None:
+        while True:
+            await asyncio.sleep(60)
+            if self.connected:
+                self.status()
+
+    def stop(self) -> None:
+        self.client.publish(f"{self.base}/floor/{self.floor}/status", json.dumps({"online": False}), qos=1, retain=True)
+        self.client.loop_stop()
+        self.client.disconnect()

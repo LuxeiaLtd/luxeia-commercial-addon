@@ -44,6 +44,21 @@ DEFAULT_SETTINGS: dict = {
         "presence_void_minutes": 5,
     },
     "void_water": "open",
+    # Reports (docs/reports.md): prices and carbon to turn kWh and litres into
+    # pounds and kilograms, and what counts as a problem. Defaults to change to
+    # the building's own contract.
+    "reports": {
+        "electricity_price": 25.0,    # pence per kWh
+        "electricity_carbon": 0.177,  # kg CO2e per kWh (UK grid electricity, government factor)
+        "water_price": 3.5,           # pounds per m³, water and sewerage
+        "water_carbon": 0.34,         # kg CO2e per m³ (supply and treatment, government factors)
+        "overheat": 26,               # °C: hours above it in an occupied flat count as overheating
+        "co2_high": 1500,             # ppm: hours above it in an occupied flat count as stuffy
+        "high_use_percent": 50,       # a flat this much above the building's average is flagged
+        "flow_hours": 3,              # water running this many hours in a row: a possible leak
+        "void_energy_kwh_day": 1.0,   # an empty flat using more than this a day is flagged
+        "void_water_litres_day": 10,  # and water
+    },
     # The Watergate's local commands, used by the Pro 3's leak guard. {ip} is
     # the flat's valve. Empty until the bench rig finds them (docs/commissioning.md).
     "watergate": {
@@ -129,10 +144,20 @@ class Flat:
         return [d for d in self.devices if d.role == role]
 
 
+GATEWAY_PORT = 8765   # the floor controller add-on's gateway
+SITE_PORT = 8700      # the site controller add-on's facilities app
+BUS_PORT = 1883       # the Mosquitto add-on on the facilities NUC
+
+
 @dataclass
 class Floor:
     id: str
     controller_host: str
+    controller_port: int = GATEWAY_PORT
+
+    @property
+    def gateway_url(self) -> str:
+        return f"http://{self.controller_host}:{self.controller_port}" if self.controller_host else ""
 
 
 @dataclass
@@ -147,9 +172,20 @@ class Building:
     template: dict
     flats: list[Flat]
 
+    site_controller_address: str = ""
+    site_controller_port: int = SITE_PORT
+    bus_port: int = BUS_PORT
+
     @property
     def key(self) -> str:
         return f"{self.operator}/{self.id}"
+
+    @property
+    def site_controller_url(self) -> str:
+        """The facilities app's address (site_controller.url, else its host on port 8700)."""
+        if self.site_controller_address:
+            return self.site_controller_address.rstrip("/") + "/"
+        return f"http://{self.site_controller_host}:{self.site_controller_port}/" if self.site_controller_host else ""
 
     def flats_on(self, floor: str) -> list[Flat]:
         return [f for f in self.flats if f.floor == floor]
@@ -186,21 +222,25 @@ def building_from_dict(building: dict, template: dict | None, flats: list | None
             problems.append(f"building.yaml: '{k}' must be a short lowercase id (letters, numbers, dashes)")
     tpl = _merge(DEFAULT_TEMPLATE, template or {})
     settings = _merge(DEFAULT_SETTINGS, b.get("settings") or {})
-    h = settings["heating"]
-    if not (h["void"] <= h["min"] <= h["start"] <= h["max"]):
-        problems.append("building.yaml: heating needs void ≤ min ≤ start ≤ max")
+    from .settings import check as check_settings
+
+    problems += [f"building.yaml settings: {p}" for p in check_settings(settings)]
     if settings["light_switches"] not in ("follow", "flip", "momentary", "detached"):
         problems.append("building.yaml: light_switches must be follow, flip, momentary or detached")
-    if settings["void_water"] not in ("open", "closed"):
-        problems.append("building.yaml: void_water must be open or closed")
 
     floors = []
     for i, f in enumerate(b.get("floors") or []):
         fid = _ident((f or {}).get("id"))
-        host = _ident(((f or {}).get("controller") or {}).get("host"))
+        ctl = (f or {}).get("controller") or {}
+        host = _ident(ctl.get("host"))
+        try:
+            port = int(ctl.get("port") or GATEWAY_PORT)
+        except (TypeError, ValueError):
+            problems.append(f"building.yaml: floor {fid or i + 1}'s controller port isn't a number")
+            port = GATEWAY_PORT
         if not fid:
             problems.append(f"building.yaml: floor {i + 1} has no id")
-        floors.append(Floor(fid, host))
+        floors.append(Floor(fid, host, port))
     if not floors:
         problems.append("building.yaml: no floors")
     if len({f.id for f in floors}) != len(floors):
@@ -276,6 +316,9 @@ def building_from_dict(building: dict, template: dict | None, flats: list | None
         timezone=_ident(b.get("timezone")) or "Europe/London",
         floors=floors,
         site_controller_host=_ident((b.get("site_controller") or {}).get("host")),
+        site_controller_address=_ident((b.get("site_controller") or {}).get("url")),
+        site_controller_port=int((b.get("site_controller") or {}).get("port") or SITE_PORT),
+        bus_port=int((b.get("site_controller") or {}).get("bus_port") or BUS_PORT),
         settings=settings,
         template=tpl,
         flats=out_flats,
@@ -313,8 +356,12 @@ def building_to_dict(b: Building) -> dict:
             "id": b.id,
             "name": b.name,
             "timezone": b.timezone,
-            "floors": [{"id": f.id, "controller": {"host": f.controller_host}} for f in b.floors],
-            "site_controller": {"host": b.site_controller_host},
+            "floors": [{"id": f.id, "controller": {"host": f.controller_host,
+                                                   **({"port": f.controller_port} if f.controller_port != GATEWAY_PORT else {})}} for f in b.floors],
+            "site_controller": {"host": b.site_controller_host,
+                                **({"url": b.site_controller_address} if b.site_controller_address else {}),
+                                **({"port": b.site_controller_port} if b.site_controller_port != SITE_PORT else {}),
+                                **({"bus_port": b.bus_port} if b.bus_port != BUS_PORT else {})},
             "settings": b.settings,
         },
         "template": b.template,

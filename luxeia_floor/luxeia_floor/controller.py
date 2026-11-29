@@ -5,6 +5,7 @@ Assistant, applies the rules and leak protection, and runs commands
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import time
@@ -13,6 +14,7 @@ from typing import Callable
 import aiohttp
 
 from luxeia_site import Building
+from luxeia_site import settings as site_settings
 
 from . import alerts, leak, policy, rules
 from .ha import HA, HAError
@@ -24,6 +26,10 @@ log = logging.getLogger(__name__)
 
 TICK_SECONDS = 5
 GUARD_CHECK_SECONDS = 60
+PAIR_SECONDS = 15 * 60          # a screen's set-up code lasts this long, then it shows a new one
+PAIR_MAX_WAITING = 40           # set-up codes waiting at once, per floor
+PAIR_LETTERS = "ACDEFGHJKMNPQRTUVWXY34679"  # nothing mistakable (no 0/O, 1/I/L, 2/Z, 5/S, 8/B)
+AUTOMATION_SETTLE_SECONDS = 12  # Home Assistant acts on a saved automation within ~7s (measured in the replica)
 RESEND_SECONDS = 60  # the same setting isn't sent to a device more often than this
 
 
@@ -41,6 +47,53 @@ def leak_automation(flat: str, moisture: str, valve: str) -> dict:
     }
 
 
+MODE_NAMES = {"background": "Low", "normal": "Normal", "boost": "Boost"}
+
+
+def _deg(v) -> str:
+    return f"{float(v):g}°"
+
+
+ACTIONS = {
+    "lights.set": "switch the light", "lights.all": "switch the lights", "heating.set": "set the heating",
+    "ventilation.boost": "boost the ventilation", "ventilation.cancel_boost": "stop the boost",
+    "heating.override": "set the heating", "ventilation.override": "set the ventilation",
+    "occupancy.set": "change whether the flat is occupied", "water.close": "turn the water off",
+    "water.reopen": "turn the water back on",
+    "screen.pair": "set up the screen", "screen.stop": "stop the screen",
+}
+
+
+def refused(command: str, error: str) -> str:
+    return f"Couldn't {ACTIONS.get(command, 'do that')}: {error[:1].lower()}{error[1:]}"
+
+
+def describe(command: str, changes: dict, body: dict, flat) -> str:
+    """A facilities action in plain words for the log ('' for those not logged
+    here: lights, and the water, which leak.py describes itself)."""
+    if command == "heating.override":
+        ov = changes.get("heating_override")
+        if not ov:
+            return "Heating handed back to the tenant"
+        return f"Heating set to {_deg(ov['target'])} by building management" if "target" in ov else f"Heating limited to {_deg(ov['max'])}"
+    if command == "ventilation.override":
+        mode = changes.get("ventilation_override")
+        return f"Ventilation set to {MODE_NAMES.get(mode, mode)} by building management" if mode else "Ventilation handed back to the tenant"
+    if command == "occupancy.set" and "occupied" in changes:
+        return "Flat marked occupied" if changes["occupied"] else "Flat marked empty"
+    if command == "heating.set" and "target" in changes:
+        return f"Heating set to {_deg(changes['target'])}"
+    if command == "ventilation.boost":
+        return "Ventilation boosted"
+    if command == "ventilation.cancel_boost":
+        return "Ventilation boost stopped"
+    if command == "screen.pair":
+        return "Screen set up"
+    if command == "screen.stop":
+        return "Screen stopped: it shows a set-up code until it's set up again"
+    return ""
+
+
 class Controller:
     def __init__(self, building: Building, floor: str, store: Store, ha: HA, clock: Callable[[], float] = time.time):
         self.building = building
@@ -48,7 +101,18 @@ class Controller:
         self.store = store
         self.ha = ha
         self.clock = clock
+        # The site file's settings are the defaults; changes made in the
+        # facilities app come over the site bus and are kept here, so the
+        # floor runs to them even without the site NUC
+        self.default_settings = copy.deepcopy(building.settings)
         self.settings = building.settings
+        kept = self.store.read_json("settings.json", {})
+        if kept:
+            merged, problems = site_settings.apply(self.default_settings, kept)
+            if problems:
+                log.warning("the kept settings can't be used (%s); using the site file's", "; ".join(problems))
+            else:
+                self.settings.update(merged)
         self.flats = {f.id: f for f in building.flats_on(floor)}
         self.entities: dict[str, FlatEntities] = {}
         self.owner: dict[str, str] = {}  # entity_id → flat
@@ -58,17 +122,35 @@ class Controller:
         self.listeners: set[Callable[[str, dict], None]] = set()
         self._sent: dict[tuple, float] = {}
         self.ha_ok = False
+        self.ready = False  # connected, every flat mapped and its leak automation saved
         self.guard_running: dict[str, bool | None] = {}
         self._http: aiohttp.ClientSession | None = None
+        self.pairings: dict[str, dict] = {}  # screen's token → {"code", "expires", "key", "flat"}
         for fid in self.flats:
             rec = self.store.flats.setdefault(fid, rules.new_flat_record(self.settings))
             rec.setdefault("leak", leak.new_state())
 
     # --- start-up -------------------------------------------------------------
     async def load(self) -> None:
-        devices, ents, self.states = await asyncio.gather(self.ha.devices(), self.ha.entities(), self.ha.states())
-        self.entities = map_floor(self.building, self.floor, devices, ents, self.states)
-        self.owner = {e: fid for fid, fe in self.entities.items() for e in fe.all_entities()}
+        # Changes that arrive while the snapshot is being read are kept and
+        # applied after it, if they're newer: overwriting them with the older
+        # snapshot once left a dried leak sensor "wet" (found in the replica)
+        self._early = []
+        self._loading = True
+        try:
+            devices, ents, snapshot = await asyncio.gather(self.ha.devices(), self.ha.entities(), self.ha.states())
+            for eid, new in self._early:
+                old = snapshot.get(eid)
+                if new is None:
+                    snapshot.pop(eid, None)
+                elif not old or (new.get("last_updated") or "") >= (old.get("last_updated") or ""):
+                    snapshot[eid] = new
+            self.states = snapshot
+            self.entities = map_floor(self.building, self.floor, devices, ents, self.states)
+            self.owner = {e: fid for fid, fe in self.entities.items() for e in fe.all_entities()}
+        finally:
+            self._loading = False
+            self._early = []
         self.ha_ok = True
         now = self.clock()
         for fid, fe in self.entities.items():
@@ -77,10 +159,15 @@ class Controller:
             # Seed leak protection with what the devices say now
             if fe.valve:
                 await self._leak(fid, {"type": "valve", "state": (self.states.get(fe.valve) or {}).get("state", "")}, now, quiet=True)
-            if fe.flood_moisture and (self.states.get(fe.flood_moisture) or {}).get("state") == "on":
-                await self._leak(fid, {"type": "moisture", "wet": True}, now)
+            # Either way: a sensor that dried while this was off must stop counting as wet
+            moisture = (self.states.get(fe.flood_moisture) or {}).get("state") if fe.flood_moisture else None
+            if moisture in ("on", "off"):
+                await self._leak(fid, {"type": "moisture", "wet": moisture == "on"}, now)
         await self._areas(devices)
+        await self.install_leak_automations()
         await self.tick()
+        self.ready = True
+        log.info("Ready: %d flats running, leak automations in Home Assistant", len(self.entities))
 
     async def _areas(self, devices: list[dict]) -> None:
         """Each flat gets an area named after it, for people reading Home Assistant."""
@@ -97,12 +184,35 @@ class Controller:
         except HAError as e:
             log.warning("couldn't set the flats' areas: %s", e)
 
+    async def install_leak_automations(self) -> None:
+        """Layer 4 in Home Assistant itself, so a flat's water still goes off
+        if this add-on stops. Put back as it should be on every start; only
+        saved when different, so a restart saves nothing.
+
+        Home Assistant takes a few seconds after a save before it acts on an
+        automation (up to about 7 in the replica, which found this): once any
+        were saved, this waits before the floor counts as ready."""
+        saved = 0
+        for config in self.leak_automations():
+            try:
+                if await self.ha.automation_config(config["id"]) != config:
+                    await self.ha.automation(config)
+                    saved += 1
+            except (HAError, aiohttp.ClientError) as e:
+                log.error("couldn't save the leak automation %s: %s", config["id"], e)
+        if saved:
+            log.info("Saved %d leak automation(s) in Home Assistant; waiting %ss for it to take them in", saved, AUTOMATION_SETTLE_SECONDS)
+            await asyncio.sleep(AUTOMATION_SETTLE_SECONDS)
+
     def leak_automations(self) -> list[dict]:
         return [leak_automation(fid, fe.flood_moisture, fe.valve)
                 for fid, fe in self.entities.items() if fe.flood_moisture and fe.valve]
 
     # --- Home Assistant's events ----------------------------------------------
     async def on_state(self, entity_id: str, new: dict | None) -> None:
+        if getattr(self, "_loading", False):
+            self._early.append((entity_id, new))
+            return
         if new is None:
             self.states.pop(entity_id, None)
         else:
@@ -134,7 +244,9 @@ class Controller:
             elif a[0] == "reset_guard":
                 await self.reset_guard(fid)
             elif a[0] == "audit" and not quiet:
-                self.store.audit(fid, a[1], by=by if event["type"] in ("reopen", "close") else "system")
+                person = event["type"] in ("reopen", "close")
+                extra = {"reason": event["reason"]} if person and event.get("reason") else {}
+                self.store.audit(fid, a[1], by=by if person else "system", **extra)
         return ""
 
     async def _call_valve(self, fid: str, service: str) -> None:
@@ -220,6 +332,8 @@ class Controller:
             log.warning("%s %s failed: %s", entity, value, e)
 
     async def _reconcile(self, fid: str, now: float) -> None:
+        if fid not in self.entities:
+            return  # not connected to Home Assistant yet: applied once it is (load → tick)
         flat, fe, rec = self.flats[fid], self.entities[fid], self.store.flats[fid]
         # Heating
         target = rules.heating_target(rec, self.settings)
@@ -273,13 +387,84 @@ class Controller:
                 except Exception:
                     log.exception("a live listener failed")
 
+    async def apply_settings(self, changes: dict, by: str = "site") -> list[str]:
+        """Settings changed in the facilities app ({path: value} from the
+        defaults). Applied to every flat at once and kept."""
+        merged, problems = site_settings.apply(self.default_settings, changes or {})
+        if problems:
+            log.warning("settings from %s refused: %s", by, "; ".join(problems))
+            return problems
+        if merged == self.settings:
+            return []
+        self.settings.clear()
+        self.settings.update(merged)
+        self.store.write_json("settings.json", changes or {})
+        log.info("settings changed by %s: %s", by, json.dumps(changes, sort_keys=True))
+        await self.tick()
+        return []
+
+    # --- setting up a flat's screen (docs/apps.md › In-flat screen) -------------------
+    def new_pairing(self) -> dict | None:
+        """A screen with no key asks for a set-up code to show; facilities type
+        it in (or scan its QR) for a flat. None if too many are waiting."""
+        import secrets as _s
+
+        now = self.clock()
+        self.pairings = {t: p for t, p in self.pairings.items() if p["expires"] > now or p.get("key")}
+        if sum(1 for p in self.pairings.values() if not p.get("key")) >= PAIR_MAX_WAITING:
+            return None
+        codes = {p["code"] for p in self.pairings.values()}
+        while True:
+            code = "".join(_s.choice(PAIR_LETTERS) for _ in range(6))
+            if code not in codes:
+                break
+        token = _s.token_urlsafe(32)
+        self.pairings[token] = {"code": code, "expires": now + PAIR_SECONDS}
+        site = self.building.site_controller_url
+        return {"token": token, "code": f"{code[:3]}-{code[3:]}", "expires": now + PAIR_SECONDS,
+                "url": f"{site}#/pair/{self.floor}/{code}" if site else ""}
+
+    def pairing(self, token: str) -> dict | None:
+        """What a waiting screen hears: still waiting, or its key (given once)."""
+        p = self.pairings.get(token)
+        if not p or (p["expires"] <= self.clock() and not p.get("key")):
+            self.pairings.pop(token, None)
+            return None
+        if p.get("key"):
+            self.pairings.pop(token, None)
+            return {"status": "ready", "key": p["key"], "flat": p["flat"]}
+        return {"status": "waiting"}
+
+    def claim_pairing(self, fid: str, code: str) -> str:
+        """Facilities typed a screen's code for a flat: that screen gets the
+        flat's screen key (any old screen key stops). '' or why not."""
+        now = self.clock()
+        token = next((t for t, p in self.pairings.items() if p["code"] == code and p["expires"] > now and not p.get("key")), None)
+        if not token:
+            return f"No screen on floor {self.floor} is showing that code. Check the code, and that the screen is on this floor."
+        key = self.store.add_key("screen", fid)
+        self.pairings[token].update(key=key, flat=fid)
+        self.poke(fid)  # an old screen for this flat stops at once
+        return ""
+
+    def poke(self, fid: str) -> None:
+        """Tells every live connection about a flat now, whether or not it
+        changed (they check their key as they do)."""
+        if fid in self.views:
+            for listener in list(self.listeners):
+                try:
+                    listener(fid, self.views[fid])
+                except Exception:
+                    log.exception("a live listener failed")
+
     def view(self, fid: str, role: str) -> dict | None:
         st = self.views.get(fid)
         if st is None:
             return None
         if role == "tenant":
             return tenant_view(st)
-        return {**st, "record": {k: v for k, v in self.store.flats[fid].items() if k != "leak"}}
+        return {**st, "screen": self.store.has_key(fid, "screen"),
+                "record": {k: v for k, v in self.store.flats[fid].items() if k != "leak"}}
 
     # --- commands ---------------------------------------------------------------
     async def command(self, fid: str, command: str, body: dict, role: str, by: str) -> dict:
@@ -292,7 +477,7 @@ class Controller:
         reason = str((body or {}).get("reason") or "")[:200]
         if error:
             if role == "facilities" or error not in (policy.EMPTY, policy.MANAGED):
-                self.store.audit(fid, f"Refused {command}: {error}", by=by)
+                self.store.audit(fid, refused(command, error), by=by)
             return {"ok": False, "error": error}
         was_occupied = rec.get("occupied")
         rec.update(changes)
@@ -300,6 +485,7 @@ class Controller:
         if "occupied" in changes and changes["occupied"] != was_occupied:
             # A flat changing hands gets a new screen key; the old one stops at once
             self.store.remove_flat_key(fid)
+            self.poke(fid)
         problem = ""
         for a in actions:
             if a[0] == "light":
@@ -307,13 +493,26 @@ class Controller:
             elif a[0] == "lights_all":
                 for c in range(len(flat.lights)):
                     problem = await self._light(fid, c, a[1]) or problem
-            elif a[0] == "leak":
-                err = await self._leak(fid, {**a[1], "by": by}, now, by=by)
+            elif a[0] == "screen_pair":
+                err = self.claim_pairing(fid, a[1])
                 if err:
-                    self.store.audit(fid, f"Refused {command}: {err}", by=by, reason=reason)
+                    self.store.audit(fid, refused(command, err), by=by)
                     return {"ok": False, "error": err}
-        if role == "facilities" and command not in ("lights.set", "lights.all"):
-            self.store.audit(fid, f"{command} {json.dumps(changes) if changes else ''}".strip(), by=by, reason=reason)
+            elif a[0] == "screen_stop":
+                self.store.remove_flat_key(fid, "screen")
+                self.poke(fid)
+            elif a[0] == "leak":
+                err = await self._leak(fid, {**a[1], "by": by, "reason": reason}, now, by=by)
+                if err:
+                    self.store.audit(fid, refused(command, err), by=by, reason=reason)
+                    return {"ok": False, "error": err}
+        said = describe(command, changes, body or {}, self.flats[fid])
+        if said and command == "occupancy.set" and by == "tenancy":
+            # From the tenancies (the site bus), not a person
+            said = "A tenancy started: flat marked occupied" if changes.get("occupied") else "The tenancy ended: flat marked empty"
+            by, reason = "tenancies", ""
+        if role == "facilities" and said:
+            self.store.audit(fid, said, by=by, reason=reason)
         await self._reconcile(fid, now)
         self._refresh(fid, now)
         return {"ok": not problem, **({"error": problem} if problem else {})}

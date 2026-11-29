@@ -1,0 +1,382 @@
+"""A building as described by its site files (docs/data-model.md).
+
+The floor controller gets the same data as JSON (`building_from_dict`), so
+only `load_folder` needs YAML.
+"""
+
+from __future__ import annotations
+
+import copy
+import ipaddress
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+# What each kind of device is and how it's connected. `shelly` devices are
+# set up by the commissioning tool over Shelly's RPC.
+DEVICE_TYPES: dict[str, dict] = {
+    "shelly_pro_4pm": {"role": "lights", "shelly": True, "link": "ethernet"},
+    "shelly_pro_3": {"role": "ventilation", "shelly": True, "link": "ethernet"},
+    "shelly_pro_em_50": {"role": "power", "shelly": True, "link": "ethernet"},
+    "shelly_pm_mini_gen3": {"role": "appliance", "shelly": True, "link": "wifi", "many": True},
+    "shelly_flood_gen4": {"role": "leak", "shelly": True, "link": "wifi", "sleeps": True},
+    "shelly_wall_display": {"role": "screen", "shelly": True, "link": "wifi"},
+    "watergate": {"role": "water", "shelly": False, "link": "wifi"},
+    "tuya_radiator": {"role": "heating", "shelly": False, "link": "wifi"},
+    "ultimate_sensor": {"role": "environment", "shelly": False, "link": "poe"},
+    # Only with `heating: relay`: switches the radiator's supply
+    "shelly_heating_relay": {"role": "heating_relay", "shelly": True, "link": "wifi"},
+}
+
+DEFAULT_SETTINGS: dict = {
+    "heating": {"min": 16, "max": 23, "void": 12, "step": 0.5, "start": 20},
+    "ventilation": {"boost_minutes": 30, "boost_max_minutes": 60},
+    "alerts": {
+        "too_cold": 12,
+        "too_hot": 28,
+        "temperature_hours": 1,
+        "damp_humidity": 70,
+        "damp_hours": 6,
+        "flood_quiet_hours": 26,
+        "battery_low": 20,
+        "offline_minutes": 30,
+        "critical_offline_minutes": 10,
+        "presence_void_minutes": 5,
+    },
+    "void_water": "open",
+    # Reports (docs/reports.md): prices and carbon to turn kWh and litres into
+    # pounds and kilograms, and what counts as a problem. Defaults to change to
+    # the building's own contract.
+    "reports": {
+        "electricity_price": 25.0,    # pence per kWh
+        "electricity_carbon": 0.177,  # kg CO2e per kWh (UK grid electricity, government factor)
+        "water_price": 3.5,           # pounds per m³, water and sewerage
+        "water_carbon": 0.34,         # kg CO2e per m³ (supply and treatment, government factors)
+        "overheat": 26,               # °C: hours above it in an occupied flat count as overheating
+        "co2_high": 1500,             # ppm: hours above it in an occupied flat count as stuffy
+        "high_use_percent": 50,       # a flat this much above the building's average is flagged
+        "flow_hours": 3,              # water running this many hours in a row: a possible leak
+        "void_energy_kwh_day": 1.0,   # an empty flat using more than this a day is flagged
+        "void_water_litres_day": 10,  # and water
+    },
+    # The Watergate's local commands, used by the Pro 3's leak guard. {ip} is
+    # the flat's valve. Empty until the bench rig finds them (docs/commissioning.md).
+    "watergate": {
+        "close": {"method": "PUT", "path": "", "body": "", "headers": {}},
+        "status": {"method": "GET", "path": ""},
+        "closed_when": "",
+    },
+    # The Pro 4PM's wall switch inputs: follow (latching switches) or flip
+    # (push buttons). To confirm with the switches fitted.
+    "light_switches": "follow",
+}
+
+DEFAULT_TEMPLATE: dict = {
+    "id": "default",
+    "lights": ["Light 1", "Light 2", "Light 3", "Light 4"],
+    "ventilation": {"modes": {"background": 0, "normal": 1, "boost": 2}, "default": "normal"},
+    "appliances": [],
+    "power": ["sockets", "whole_flat"],
+    "heating": "climate",
+    "devices": [],
+}
+
+FLAT_OVERRIDABLE = ("lights", "ventilation", "appliances", "power", "heating")
+
+
+class SiteError(Exception):
+    """The site files have problems; `problems` lists each in plain words."""
+
+    def __init__(self, problems: list[str]):
+        super().__init__("; ".join(problems))
+        self.problems = problems
+
+
+@dataclass
+class Device:
+    type: str
+    mac: str
+    ip: str
+    flat: str
+    extra: dict = field(default_factory=dict)
+
+    @property
+    def role(self) -> str:
+        return DEVICE_TYPES[self.type]["role"]
+
+    @property
+    def name(self) -> str:
+        """The name the device is given everywhere ("3.04 Lights")."""
+        label = {
+            "lights": "Lights",
+            "ventilation": "Ventilation",
+            "power": "Power",
+            "leak": "Leak sensor",
+            "screen": "Screen",
+            "water": "Water valve",
+            "heating": "Radiator",
+            "heating_relay": "Radiator switch",
+            "environment": "Sensor",
+        }.get(self.role)
+        if self.role == "appliance":
+            label = str(self.extra.get("appliance", "Appliance")).replace("_", " ").capitalize()
+        return f"{self.flat} {label}"
+
+
+@dataclass
+class Flat:
+    id: str
+    floor: str
+    devices: list[Device]
+    lights: list[str]
+    ventilation: dict
+    appliances: list[str]
+    power: list[str]
+    heating: str
+    # Only in a floor controller's own copy (never in git): how to reach the
+    # leak guard script on the flat's Pro 3 {"script_id": 1, "token": "…"}
+    guard: dict = field(default_factory=dict)
+
+    def device(self, role: str) -> Device | None:
+        return next((d for d in self.devices if d.role == role), None)
+
+    def all(self, role: str) -> list[Device]:
+        return [d for d in self.devices if d.role == role]
+
+
+GATEWAY_PORT = 8765   # the floor controller add-on's gateway
+SITE_PORT = 8700      # the site controller add-on's facilities app
+BUS_PORT = 1883       # the Mosquitto add-on on the facilities NUC
+
+
+@dataclass
+class Floor:
+    id: str
+    controller_host: str
+    controller_port: int = GATEWAY_PORT
+
+    @property
+    def gateway_url(self) -> str:
+        return f"http://{self.controller_host}:{self.controller_port}" if self.controller_host else ""
+
+
+@dataclass
+class Building:
+    operator: str
+    id: str
+    name: str
+    timezone: str
+    floors: list[Floor]
+    site_controller_host: str
+    settings: dict
+    template: dict
+    flats: list[Flat]
+
+    site_controller_address: str = ""
+    site_controller_port: int = SITE_PORT
+    bus_port: int = BUS_PORT
+
+    @property
+    def key(self) -> str:
+        return f"{self.operator}/{self.id}"
+
+    @property
+    def site_controller_url(self) -> str:
+        """The facilities app's address (site_controller.url, else its host on port 8700)."""
+        if self.site_controller_address:
+            return self.site_controller_address.rstrip("/") + "/"
+        return f"http://{self.site_controller_host}:{self.site_controller_port}/" if self.site_controller_host else ""
+
+    def flats_on(self, floor: str) -> list[Flat]:
+        return [f for f in self.flats if f.floor == floor]
+
+    def flat(self, flat_id: str) -> Flat | None:
+        return next((f for f in self.flats if f.id == flat_id), None)
+
+
+def normalise_mac(mac: str) -> str:
+    """'a8032a000001', 'A8-03-2A-00-00-01' → 'A8:03:2A:00:00:01' ('' if not a MAC)."""
+    hexes = re.sub(r"[^0-9A-Fa-f]", "", str(mac or ""))
+    if len(hexes) != 12 or re.search(r"[^0-9A-Fa-f:.\- ]", str(mac)):
+        return ""
+    return ":".join(hexes[i : i + 2] for i in range(0, 12, 2)).upper()
+
+
+def _merge(base: dict, extra: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in (extra or {}).items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def _ident(value) -> str:
+    return str(value).strip() if value is not None else ""
+
+
+def building_from_dict(building: dict, template: dict | None, flats: list | None) -> Building:
+    """Builds and checks a Building; raises SiteError listing every problem."""
+    problems: list[str] = []
+    b = building or {}
+    for k in ("operator", "id"):
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", _ident(b.get(k))):
+            problems.append(f"building.yaml: '{k}' must be a short lowercase id (letters, numbers, dashes)")
+    tpl = _merge(DEFAULT_TEMPLATE, template or {})
+    settings = _merge(DEFAULT_SETTINGS, b.get("settings") or {})
+    from .settings import check as check_settings
+
+    problems += [f"building.yaml settings: {p}" for p in check_settings(settings)]
+    if settings["light_switches"] not in ("follow", "flip", "momentary", "detached"):
+        problems.append("building.yaml: light_switches must be follow, flip, momentary or detached")
+
+    floors = []
+    for i, f in enumerate(b.get("floors") or []):
+        fid = _ident((f or {}).get("id"))
+        ctl = (f or {}).get("controller") or {}
+        host = _ident(ctl.get("host"))
+        try:
+            port = int(ctl.get("port") or GATEWAY_PORT)
+        except (TypeError, ValueError):
+            problems.append(f"building.yaml: floor {fid or i + 1}'s controller port isn't a number")
+            port = GATEWAY_PORT
+        if not fid:
+            problems.append(f"building.yaml: floor {i + 1} has no id")
+        floors.append(Floor(fid, host, port))
+    if not floors:
+        problems.append("building.yaml: no floors")
+    if len({f.id for f in floors}) != len(floors):
+        problems.append("building.yaml: two floors have the same id")
+    floor_ids = {f.id for f in floors}
+
+    modes = tpl["ventilation"].get("modes") or {}
+    if tpl["ventilation"].get("default") not in modes:
+        problems.append("template.yaml: ventilation default isn't one of its modes")
+    if tpl["heating"] not in ("climate", "relay"):
+        problems.append("template.yaml: heating must be climate or relay")
+
+    seen_mac: dict[str, str] = {}
+    seen_ip: dict[str, str] = {}
+    out_flats: list[Flat] = []
+    for i, raw in enumerate(flats or []):
+        raw = raw or {}
+        fid = _ident(raw.get("id"))
+        where = f"flat {fid or i + 1}"
+        if not fid:
+            problems.append(f"flats.yaml: flat {i + 1} has no id")
+        if _ident(raw.get("floor")) not in floor_ids:
+            problems.append(f"flats.yaml: {where} is on floor '{raw.get('floor')}', which building.yaml doesn't have")
+        cfg = {k: copy.deepcopy(raw.get(k, tpl[k])) for k in FLAT_OVERRIDABLE}
+        devices = []
+        for j, d in enumerate(raw.get("devices") or []):
+            d = d or {}
+            t = d.get("type")
+            if t not in DEVICE_TYPES:
+                problems.append(f"flats.yaml: {where} device {j + 1} has an unknown type '{t}'")
+                continue
+            mac = normalise_mac(d.get("mac"))
+            if not mac:
+                problems.append(f"flats.yaml: {where} {t} has no valid MAC address")
+            elif mac in seen_mac:
+                problems.append(f"flats.yaml: MAC {mac} is used by {seen_mac[mac]} and {where}")
+            else:
+                seen_mac[mac] = where
+            ip = _ident(d.get("ip"))
+            try:
+                ip = str(ipaddress.ip_address(ip)) if ip else ""
+            except ValueError:
+                problems.append(f"flats.yaml: {where} {t} has an invalid IP address '{ip}'")
+                ip = ""
+            if ip and ip in seen_ip:
+                problems.append(f"flats.yaml: IP address {ip} is used by {seen_ip[ip]} and {where}")
+            elif ip:
+                seen_ip[ip] = where
+            extra = {k: v for k, v in d.items() if k not in ("type", "mac", "ip")}
+            devices.append(Device(t, mac, ip, fid, extra))
+        for role in ("lights", "ventilation", "leak", "water", "heating", "environment"):
+            if cfg["heating"] == "relay" and role == "heating":
+                role = "heating_relay"
+            n = sum(1 for d in devices if d.role == role)
+            if n > 1:
+                problems.append(f"flats.yaml: {where} has {n} {role} devices; one is expected")
+        appliances = [d.extra.get("appliance") for d in devices if d.role == "appliance"]
+        for a in appliances:
+            if a not in cfg["appliances"]:
+                problems.append(f"flats.yaml: {where} has a power monitor for '{a}', which isn't in its appliances")
+        out_flats.append(Flat(fid, _ident(raw.get("floor")), devices, [str(x) for x in cfg["lights"]],
+                              cfg["ventilation"], list(cfg["appliances"]), list(cfg["power"]), cfg["heating"],
+                              dict(raw.get("guard") or {})))
+    if len({f.id for f in out_flats}) != len(out_flats):
+        problems.append("flats.yaml: two flats have the same id")
+
+    if problems:
+        raise SiteError(problems)
+    return Building(
+        operator=_ident(b["operator"]),
+        id=_ident(b["id"]),
+        name=_ident(b.get("name")) or _ident(b["id"]),
+        timezone=_ident(b.get("timezone")) or "Europe/London",
+        floors=floors,
+        site_controller_host=_ident((b.get("site_controller") or {}).get("host")),
+        site_controller_address=_ident((b.get("site_controller") or {}).get("url")),
+        site_controller_port=int((b.get("site_controller") or {}).get("port") or SITE_PORT),
+        bus_port=int((b.get("site_controller") or {}).get("bus_port") or BUS_PORT),
+        settings=settings,
+        template=tpl,
+        flats=out_flats,
+    )
+
+
+def load_folder(folder: str | Path) -> Building:
+    """Loads a building folder of luxeia-sites (building, template, flats)."""
+    import yaml  # only the commissioning tool needs YAML
+
+    folder = Path(folder)
+
+    def read(name: str, required: bool):
+        p = folder / name
+        if not p.exists():
+            if required:
+                raise SiteError([f"{name} is missing from {folder}"])
+            return None
+        try:
+            return yaml.safe_load(p.read_text(encoding="utf-8"))
+        except yaml.YAMLError as e:
+            raise SiteError([f"{name} can't be read: {e}"]) from e
+
+    building = read("building.yaml", True)
+    template = read("template.yaml", False)
+    flats = read("flats.yaml", False) or {}
+    return building_from_dict(building, template, flats.get("flats") or [])
+
+
+def building_to_dict(b: Building) -> dict:
+    """The JSON a floor controller is given (just its own floor's flats is fine)."""
+    return {
+        "building": {
+            "operator": b.operator,
+            "id": b.id,
+            "name": b.name,
+            "timezone": b.timezone,
+            "floors": [{"id": f.id, "controller": {"host": f.controller_host,
+                                                   **({"port": f.controller_port} if f.controller_port != GATEWAY_PORT else {})}} for f in b.floors],
+            "site_controller": {"host": b.site_controller_host,
+                                **({"url": b.site_controller_address} if b.site_controller_address else {}),
+                                **({"port": b.site_controller_port} if b.site_controller_port != SITE_PORT else {}),
+                                **({"bus_port": b.bus_port} if b.bus_port != BUS_PORT else {})},
+            "settings": b.settings,
+        },
+        "template": b.template,
+        "flats": [
+            {
+                "id": f.id,
+                "floor": f.floor,
+                "lights": f.lights,
+                "ventilation": f.ventilation,
+                "appliances": f.appliances,
+                "power": f.power,
+                "heating": f.heating,
+                "devices": [{"type": d.type, "mac": d.mac, "ip": d.ip, **d.extra} for d in f.devices],
+                **({"guard": f.guard} if f.guard else {}),
+            }
+            for f in b.flats
+        ],
+    }

@@ -1,0 +1,128 @@
+"""The building settings people can change (in the facilities app), each with
+a sensible default from the site files, the range it may take, and plain
+words for the screen. Nothing here is a question that has to be answered
+before the building runs: every value has a default and can be changed.
+
+Floor controllers get the changes over the site bus and keep the last ones
+they were sent, so a floor runs to them without the site NUC.
+"""
+
+from __future__ import annotations
+
+import copy
+
+# (path, group, label, kind, min, max, step, unit, help)
+SCHEMA: list[dict] = [
+    {"path": "heating.min", "group": "Heating", "label": "Lowest a tenant can choose", "kind": "number", "min": 5, "max": 30, "step": 0.5, "unit": "°"},
+    {"path": "heating.max", "group": "Heating", "label": "Highest a tenant can choose", "kind": "number", "min": 5, "max": 30, "step": 0.5, "unit": "°"},
+    {"path": "heating.start", "group": "Heating", "label": "Set for a new tenancy", "kind": "number", "min": 5, "max": 30, "step": 0.5, "unit": "°"},
+    {"path": "heating.void", "group": "Empty flats", "label": "Heating in an empty flat (frost and damp protection)", "kind": "number", "min": 5, "max": 20, "step": 0.5, "unit": "°"},
+    {"path": "void_water", "group": "Empty flats", "label": "Water in an empty flat", "kind": "choice", "choices": [["open", "Left on"], ["closed", "Turned off"]]},
+    {"path": "ventilation.boost_minutes", "group": "Ventilation", "label": "A tenant's boost lasts", "kind": "number", "min": 5, "max": 120, "step": 5, "unit": "min"},
+    {"path": "ventilation.boost_max_minutes", "group": "Ventilation", "label": "Longest boost allowed", "kind": "number", "min": 5, "max": 240, "step": 5, "unit": "min"},
+    {"path": "alerts.too_cold", "group": "Alerts", "label": "Too cold, in an occupied flat, below", "kind": "number", "min": 5, "max": 20, "step": 0.5, "unit": "°"},
+    {"path": "alerts.too_hot", "group": "Alerts", "label": "Too hot, above", "kind": "number", "min": 20, "max": 40, "step": 0.5, "unit": "°"},
+    {"path": "alerts.temperature_hours", "group": "Alerts", "label": "Too cold or hot for at least", "kind": "number", "min": 0.25, "max": 24, "step": 0.25, "unit": "hours"},
+    {"path": "alerts.damp_humidity", "group": "Alerts", "label": "Damp, humidity above", "kind": "number", "min": 50, "max": 95, "step": 1, "unit": "%"},
+    {"path": "alerts.damp_hours", "group": "Alerts", "label": "Damp for at least", "kind": "number", "min": 0.5, "max": 48, "step": 0.5, "unit": "hours"},
+    {"path": "alerts.flood_quiet_hours", "group": "Alerts", "label": "A leak sensor is silent after", "kind": "number", "min": 2, "max": 72, "step": 1, "unit": "hours"},
+    {"path": "alerts.battery_low", "group": "Alerts", "label": "A leak sensor's battery is low below", "kind": "number", "min": 5, "max": 50, "step": 1, "unit": "%"},
+    {"path": "alerts.critical_offline_minutes", "group": "Alerts", "label": "Water valve or ventilation not responding for", "kind": "number", "min": 1, "max": 120, "step": 1, "unit": "min"},
+    {"path": "alerts.offline_minutes", "group": "Alerts", "label": "Other devices not responding for", "kind": "number", "min": 1, "max": 240, "step": 1, "unit": "min"},
+    {"path": "alerts.presence_void_minutes", "group": "Alerts", "label": "Someone in an empty flat for", "kind": "number", "min": 1, "max": 120, "step": 1, "unit": "min"},
+    {"path": "reports.electricity_price", "group": "Reports", "label": "Electricity price", "kind": "number", "min": 0, "max": 200, "step": 0.01, "unit": "p per kWh"},
+    {"path": "reports.electricity_carbon", "group": "Reports", "label": "Electricity's carbon", "kind": "number", "min": 0, "max": 2, "step": 0.001, "unit": "kg CO₂e per kWh"},
+    {"path": "reports.water_price", "group": "Reports", "label": "Water price, with sewerage", "kind": "number", "min": 0, "max": 50, "step": 0.01, "unit": "£ per m³"},
+    {"path": "reports.water_carbon", "group": "Reports", "label": "Water's carbon", "kind": "number", "min": 0, "max": 5, "step": 0.001, "unit": "kg CO₂e per m³"},
+    {"path": "reports.overheat", "group": "Reports", "label": "Overheating, in an occupied flat, above", "kind": "number", "min": 20, "max": 40, "step": 0.5, "unit": "°"},
+    {"path": "reports.co2_high", "group": "Reports", "label": "Stuffy, CO₂ above", "kind": "number", "min": 600, "max": 5000, "step": 50, "unit": "ppm"},
+    {"path": "reports.high_use_percent", "group": "Reports", "label": "Flag a flat using more than the average by", "kind": "number", "min": 10, "max": 500, "step": 5, "unit": "%"},
+    {"path": "reports.flow_hours", "group": "Reports", "label": "Possible leak: water running without a break for", "kind": "number", "min": 1, "max": 24, "step": 1, "unit": "hours"},
+    {"path": "reports.void_energy_kwh_day", "group": "Reports", "label": "Flag an empty flat using more electricity than", "kind": "number", "min": 0, "max": 50, "step": 0.1, "unit": "kWh a day"},
+    {"path": "reports.void_water_litres_day", "group": "Reports", "label": "Flag an empty flat using more water than", "kind": "number", "min": 0, "max": 500, "step": 1, "unit": "litres a day"},
+]
+BY_PATH = {s["path"]: s for s in SCHEMA}
+
+
+def get(settings: dict, path: str):
+    v = settings
+    for part in path.split("."):
+        v = v[part]
+    return v
+
+
+def put(settings: dict, path: str, value) -> None:
+    parts = path.split(".")
+    d = settings
+    for part in parts[:-1]:
+        d = d.setdefault(part, {})
+    d[parts[-1]] = value
+
+
+def check(settings: dict) -> list[str]:
+    """Rules across settings, in plain words."""
+    problems = []
+    h = settings["heating"]
+    if not h["min"] <= h["start"] <= h["max"]:
+        problems.append("The heating for a new tenancy must be within the range a tenant can choose.")
+    if h["void"] > h["min"]:
+        problems.append("An empty flat's heating can't be above the lowest a tenant can choose.")
+    v = settings["ventilation"]
+    if v["boost_minutes"] > v["boost_max_minutes"]:
+        problems.append("A tenant's boost can't be longer than the longest boost allowed.")
+    if settings["alerts"]["too_cold"] >= settings["alerts"]["too_hot"]:
+        problems.append("Too cold must be below too hot.")
+    if settings.get("void_water") not in ("open", "closed"):
+        problems.append("An empty flat's water must be left on or turned off.")
+    return problems
+
+
+def apply(defaults: dict, changes: dict) -> tuple[dict, list[str]]:
+    """The defaults with these changes ({path: value}), checked; or the problems."""
+    out = copy.deepcopy(defaults)
+    problems = []
+    for path, value in (changes or {}).items():
+        spec = BY_PATH.get(path)
+        if not spec:
+            problems.append(f"There's no setting called {path}.")
+            continue
+        if spec["kind"] == "number":
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                problems.append(f"{spec['label']}: give a number.")
+                continue
+            if not spec["min"] <= value <= spec["max"]:
+                problems.append(f"{spec['label']}: between {spec['min']:g} and {spec['max']:g}{' ' + spec['unit'] if spec['unit'] not in ('°', '%') else spec['unit']}.")
+                continue
+            value = int(value) if float(value).is_integer() and spec["step"] >= 1 else round(value, 2)
+        elif spec["kind"] == "choice":
+            if value not in [c[0] for c in spec["choices"]]:
+                problems.append(f"{spec['label']}: choose one of the options.")
+                continue
+        put(out, path, value)
+    if not problems:
+        problems = check(out)
+    return out, problems
+
+
+def changed(defaults: dict, current: dict) -> dict:
+    """Only the settings that differ from the defaults ({path: value})."""
+    return {s["path"]: get(current, s["path"]) for s in SCHEMA if get(current, s["path"]) != get(defaults, s["path"])}
+
+
+def describe(before: dict, after: dict) -> list[str]:
+    """Each change in plain words, for the log."""
+    out = []
+    for s in SCHEMA:
+        a, b = get(before, s["path"]), get(after, s["path"])
+        if a == b:
+            continue
+        if s["kind"] == "choice":
+            names = dict(s["choices"])
+            a, b = names.get(a, a), names.get(b, b)
+            out.append(f"{s['label']}: {a} → {b}")
+        else:
+            unit = s["unit"] if s["unit"] in ("°", "%") else f" {s['unit']}"
+            out.append(f"{s['label']}: {a:g}{unit} → {b:g}{unit}")
+    return out
