@@ -113,6 +113,37 @@ async def get_report_csv(request: web.Request) -> web.Response:
                         headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
+def _updates(request: web.Request):
+    u = getattr(request.app[SITE], "updates", None)
+    if not u:
+        raise web.HTTPServiceUnavailable(text=json.dumps({"ok": False, "error": "Luxeia's updates aren't set up on this building yet (its set-up code)."}),
+                                         content_type="application/json")
+    return u
+
+
+async def get_updates(request: web.Request) -> web.Response:
+    _need(request)
+    return web.json_response({"ok": True, **_updates(request).status()})
+
+
+async def put_updates_hold(request: web.Request) -> web.Response:
+    who = _need(request)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    error = _updates(request).hold(body.get("until"), str(body.get("reason") or ""), who["name"])
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=400)
+    return web.json_response({"ok": True, **_updates(request).status()})
+
+
+async def post_updates_retry(request: web.Request) -> web.Response:
+    who = _need(request)
+    _updates(request).retry(who["name"])
+    return web.json_response({"ok": True, **_updates(request).status()})
+
+
 async def sign_out(request: web.Request) -> web.Response:
     request.app[STAFF].sign_out(request.cookies.get(COOKIE, ""))
     r = web.json_response({"ok": True})
@@ -309,6 +340,9 @@ def make_app(site: Site, staff: Staff, app_dir: Path | None = None) -> web.Appli
     app.router.add_post("/api/alerts/on-it", on_it)
     app.router.add_get("/api/live", live)
     app.router.add_get("/api/reports", get_report)
+    app.router.add_get("/api/updates", get_updates)
+    app.router.add_put("/api/updates/hold", put_updates_hold)
+    app.router.add_post("/api/updates/retry", post_updates_retry)
     app.router.add_get("/api/reports/{table}.csv", get_report_csv)
     folder = app_dir or _app_dir()
     if folder:

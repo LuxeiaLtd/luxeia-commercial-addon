@@ -349,3 +349,10 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; color:
 }
 
 .more { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 20px 16px; margin: 0; font-size: 14px; }
+
+/* --- Luxeia's updates (Settings) --- */
+.update-state { margin: 0; padding: 10px 14px; border-radius: 10px; background: var(--surface-2); font-weight: 600; }
+.update-state--red { background: var(--red-tint); color: var(--red); border: 1px solid var(--red-border); }
+.update-state--amber { background: var(--amber-tint); color: var(--amber); border: 1px solid var(--amber-border); }
+.update-state--gold { background: var(--accent-tint); color: var(--accent-text); border: 1px solid var(--accent-border); }
+.update-state--green { color: var(--good-ink); }

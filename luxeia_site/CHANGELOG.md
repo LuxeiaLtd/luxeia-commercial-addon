@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0
+
+- Sends each day's figures (totals and counts, no names) to Luxeia, for the operator's view across all their buildings, and the last 35 days when first set up. A day a floor didn't answer is sent again once it can be.
+- Its health report says how the building is right now: urgent alerts, leaks, flats with water off, floors answering, flats occupied.
+
+## 0.7.0
+
+- Updates the whole building at once, as Luxeia approves: in the building's update window, one floor at a time, each back and ready before the next, this controller last. It waits while a leak or other urgent alert is showing, and stops if a floor doesn't come back, saying so, until someone presses Try again.
+- Settings › Luxeia's updates: each controller's version and the approved one, and a way for facilities to hold updates (exams, events, moving-in week). Logged.
+
 ## 0.6.0
 
 - Reports in the facilities app: electricity, water, comfort, heating and occupancy, and alerts and actions, for any days, against the days before. What stands out, worst first (possible leaks, damp, cold, overheating, empty flats using electricity or water); charts with their figures; every flat, sortable; spreadsheets of every flat, every flat by day, and every alert; print or save as PDF.

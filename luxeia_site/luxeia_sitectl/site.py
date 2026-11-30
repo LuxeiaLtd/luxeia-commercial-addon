@@ -200,26 +200,28 @@ class Site:
                 errors[fl] = a.get("error") or "no answer"
         return answers, errors
 
-    async def report(self, first: date, last: date) -> dict:
+    async def report(self, first: date, last: date, compare: bool = True, cache: bool = True) -> dict:
         from . import reports
 
         key = (first.isoformat(), last.isoformat(), json.dumps(self.settings_changes, sort_keys=True))
         hit = self._reports_cache.get(key)
-        if hit and self.clock() - hit[0] < 300:
+        if cache and hit and self.clock() - hit[0] < 300:
             return hit[1]
         start, end = reports.local_range(first, last, self.building.timezone)
         end = min(end, self.clock() + 1)
         period = reports.choose_period(start, end)
+        async def nothing():
+            return {}, {}
         (answers, errors), (before, _) = await asyncio.gather(
             self.floor_figures(start, end, period),
-            self.floor_figures(start - (end - start), start, reports.choose_period(start - (end - start), start)))
+            self.floor_figures(start - (end - start), start, reports.choose_period(start - (end - start), start)) if compare else nothing())
         previous = None
         if before and len(before) == len(answers):
             prev = reports.compile_report(self.building, start - (end - start), start, period, before, {}, self.tenancies, [], [], self.settings())
             previous = {"kwh": prev["totals"]["kwh"], "litres": prev["totals"]["litres"], "cost": prev["totals"]["cost_total"]}
         out = reports.compile_report(self.building, start, end, period, answers, errors, self.tenancies,
                                      self.alert_history, self.log, self.settings(), previous)
-        if not errors:
+        if not errors and cache:
             self._reports_cache = {key: (self.clock(), out)}
         return out
 
@@ -414,6 +416,21 @@ class Site:
             "bus": self.bus_ok,
             "phones": {"connected": bool(self.phones and self.phones.connected), "list": self.phone_list()},
             "now": self.clock(),
+        }
+
+    def now_status(self) -> dict:
+        """How the building is right now, in counts (for the operator's view, through the health report)."""
+        snap = self.snapshot()
+        alerts = snap["alerts"]
+        occ = snap["occupancy"]
+        return {
+            "red": sum(1 for a in alerts if a.get("level") == "red"),
+            "amber": sum(1 for a in alerts if a.get("level") != "red"),
+            "leaks": sum(1 for st in self.flats.values() if (st.get("water") or {}).get("leak") or (st.get("water") or {}).get("latched")),
+            "water_off": sum(1 for st in self.flats.values() if (st.get("water") or {}).get("valve") == "closed"),
+            "floors": len(self.building.floors), "floors_online": sum(1 for f in self.floors.values() if f.get("online")),
+            "flats": len(self.building.flats), "occupied": sum(1 for v in occ.values() if v),
+            "on_it": sum(1 for a in alerts if a.get("on_it")),
         }
 
     def stop(self) -> None:

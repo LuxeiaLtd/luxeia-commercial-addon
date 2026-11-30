@@ -57,6 +57,7 @@ function connect() {
     else if (m.type === 'bus') s.b.bus = m.data.ok;
     else if (m.type === 'alerts') s.onIt = Object.fromEntries(m.data.filter((a) => a.on_it).map((a) => [a.key, a.on_it]));
     else if (m.type === 'settings') s.settingsChanged = true;
+    else if (m.type === 'updates') { s.updates = { ok: true, ...m.data }; if (route().page === 'settings') soon(); }
     else if (m.type === 'log') {
       s.log.unshift(m.data);
       if (s.flatLog && m.data.flat === s.flatLog.fid) s.flatLog.entries.unshift(m.data);
@@ -393,14 +394,37 @@ async function logPage() {
     <div class="card"><ul class="loglist">${s.log.slice(0, 300).map(logLine).join('') || '<li>Nothing yet.</li>'}</ul></div>`;
 }
 
+// --- Luxeia's updates for the building (docs/releases.md › Updating a whole building) ---
+const UPDATE_TONE = { stopped: 'red', problem: 'red', unreachable: 'amber', held: 'amber', updating: 'gold', up_to_date: 'green' };
+function updatesCard() {
+  const u = s.updates;
+  if (!u || !u.ok) return `<section class="card settings-card" aria-labelledby="g-updates"><h2 id="g-updates">Luxeia's updates</h2>
+    <p class="note">${esc((u && u.error) || "Not set up with Luxeia's update server yet.")}</p></section>`;
+  const tone = UPDATE_TONE[u.state] || '';
+  const hold = u.local_hold;
+  return `<section class="card settings-card" aria-labelledby="g-updates"><h2 id="g-updates">Luxeia's updates</h2>
+    <p class="update-state${tone ? ` update-state--${tone}` : ''}" role="status">${esc(u.text)}</p>
+    <p class="note">Luxeia approves each update, and the building updates one floor at a time in its window (${esc(u.window_text)}), each floor back and ready before the next. Flats keep running throughout, with their leak protection.${u.hold ? ` Luxeia has held updates until ${esc(dateText(u.hold.until))}.` : ''}</p>
+    <div class="table-wrap"><table class="table"><thead><tr><th scope="col">Controller</th><th scope="col">Now</th><th scope="col">Approved</th></tr></thead>
+      <tbody>${u.nucs.map((x) => `<tr><td>${esc(x.nuc)}${u.rolling && (u.rolling === x.floor || (u.rolling === 'site' && !x.floor)) ? ' <span class="chip chip--gold">updating</span>' : ''}</td><td>${esc(x.online ? x.now || '–' : 'not answering')}</td><td>${esc(x.approved || '–')}${x.approved && x.now === x.approved ? ' ✓' : ''}</td></tr>`).join('')}</tbody></table></div>
+    ${u.stopped ? '<div class="actions"><button type="button" class="btn btn--gold" data-act="updates-retry">Try again</button></div>' : ''}
+    <div class="options">
+      ${hold ? `<p class="note">Held by facilities until <strong>${esc(dateText(hold.until))}</strong>${hold.reason ? `: ${esc(hold.reason)}` : ''} (${esc(hold.by)}).</p>
+        <div class="actions"><button type="button" class="btn" data-act="updates-release">Stop holding updates</button></div>`
+        : `<label class="field"><span>Hold updates until (exams, events, moving-in week)</span><input type="date" id="hold-until" min="${todayISO()}"></label>
+        <label class="field"><span>Why (for the log)</span><input id="hold-reason" maxlength="200" placeholder="Exams"></label>
+        <div class="actions"><button type="button" class="btn" data-act="updates-hold">Hold updates</button></div>`}
+    </div></section>`;
+}
+
 // --- settings: phone alerts and the building's settings ----------------------------
 async function settingsPage() {
   $('title').textContent = 'Settings';
   if (!s.settings || !s.notify || s.settingsChanged) {
     s.settingsChanged = false;
-    const [a, b] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/notify')]);
+    const [a, b, u] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/notify'), api('GET', '/api/updates')]);
     if (!a.ok || !b.ok) { $('page').innerHTML = '<p class="lede">These couldn\'t be loaded. Try again in a moment.</p>'; return; }
-    s.settings = a; s.notify = b;
+    s.settings = a; s.notify = b; s.updates = u;
   }
   if (route().page !== 'settings') return;
   const n = s.notify;
@@ -439,6 +463,7 @@ async function settingsPage() {
       </div>
       <button type="button" class="btn btn--gold" data-act="save-notify">Save phone alerts</button>
     </section>
+    ${updatesCard()}
     ${groups.map((g) => `<section class="card settings-card" aria-labelledby="g-${esc(g)}"><h2 id="g-${esc(g)}">${esc(g)}</h2>
       ${s.settings.schema.filter((x) => x.group === g).map(fieldFor).join('')}</section>`).join('')}
     <div class="actions"><button type="button" class="btn btn--gold" data-act="save-settings">Save building settings</button>
@@ -484,6 +509,18 @@ document.addEventListener('click', async (e) => {
     const r = await api('POST', '/api/alerts/on-it', { key: el.dataset.key });
     if (r.ok) { s.onIt[el.dataset.key] = s.me.name; rebuildAlerts(); render(); toast('Everyone has been told you\'re dealing with it.'); }
     else { el.classList.remove('is-busy'); toast(r.error || "That didn't work."); }
+    return;
+  }
+  if (act === 'updates-hold' || act === 'updates-release') {
+    const until = act === 'updates-hold' ? $('hold-until').value : null;
+    if (act === 'updates-hold' && !until) { $('hold-until').focus(); toast('Choose the date to hold updates until.'); return; }
+    const r = await api('PUT', '/api/updates/hold', { until, reason: act === 'updates-hold' ? $('hold-reason').value : '' });
+    if (r.ok) { s.updates = r; toast(until ? 'Held. Nothing will update until then.' : 'No longer held.'); render(); } else toast(r.error);
+    return;
+  }
+  if (act === 'updates-retry') {
+    const r = await api('POST', '/api/updates/retry');
+    if (r.ok) { s.updates = r; toast('It will try again at the next check, in the window.'); render(); } else toast(r.error);
     return;
   }
   if (act === 'test-phone') {

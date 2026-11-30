@@ -2,11 +2,13 @@
 ARG BUILD_FROM
 FROM $BUILD_FROM
 
-RUN apk add --no-cache python3 py3-aiohttp py3-paho-mqtt tzdata
+RUN apk add --no-cache openssl python3 py3-aiohttp py3-paho-mqtt tzdata
 
 # Copied in by scripts/package-addon.sh site
 COPY run.sh config.yaml /opt/luxeia/
 COPY luxeia_site/ /opt/luxeia/luxeia_site/
+# Luxeia's approval keys: a building's update must be signed by one (luxeia_site/approval.py)
+COPY keys/ /opt/luxeia/keys/
 COPY luxeia_floor/ /opt/luxeia/luxeia_floor/
 COPY luxeia_sitectl/ /opt/luxeia/luxeia_sitectl/
 COPY facilities/ /opt/luxeia/facilities/

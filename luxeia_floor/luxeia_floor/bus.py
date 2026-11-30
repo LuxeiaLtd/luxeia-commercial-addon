@@ -123,6 +123,9 @@ class FloorBus:
         from . import report
 
         out = {"id": data.get("id")}
+        if data.get("kind") == "update":
+            await self._update(data, out)
+            return
         try:
             if data.get("kind") != "report":
                 raise ValueError("unknown question")
@@ -134,6 +137,37 @@ class FloorBus:
             log.warning("couldn't answer a report request: %s", e)
             out.update(ok=False, error=str(e) or type(e).__name__)
         self.client.publish(f"{self.base}/floor/{self.floor}/answer", json.dumps(out, separators=(",", ":")), qos=1)
+
+    async def _update(self, data: dict, out: dict) -> None:
+        """The site controller asks this floor to update its add-on to the version the
+        owner approved. The floor checks the owner's signature itself (approval.py):
+        the site's word alone never updates it."""
+        import aiohttp
+
+        from luxeia_site import approval, selfupdate
+
+        watched = getattr(self.ctl, "watched", None)
+        try:
+            if not watched or not watched.building_id:
+                raise approval.ApprovalError("this floor isn't set up with Luxeia's update server")
+            seq = approval.Seq(watched.dir / "luxeia-approval-seq")
+            m = approval.check(data.get("approval"), watched.building_id, last_seq=seq.get())
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as http:
+                me = await selfupdate.ready_for(http, m["floor"])
+                seq.saw(m["seq"])
+                if not me:
+                    out.update(ok=True, updating="", version=m["floor"])
+                    self.client.publish(f"{self.base}/floor/{self.floor}/answer", json.dumps(out), qos=1)
+                    return
+                out.update(ok=True, updating=m["floor"], was=me["version"])
+                self.ctl.store.audit("", f"Updating this floor's controller from {me['version']} to {m['floor']}, as approved by Luxeia")
+                info = self.client.publish(f"{self.base}/floor/{self.floor}/answer", json.dumps(out), qos=1)
+                await asyncio.get_running_loop().run_in_executor(None, info.wait_for_publish, 5)
+                await selfupdate.start(http, me)
+        except (approval.ApprovalError, selfupdate.UpdateError) as e:
+            log.warning("didn't update: %s", e)
+            out.update(ok=False, error=str(e))
+            self.client.publish(f"{self.base}/floor/{self.floor}/answer", json.dumps(out), qos=1)
 
     async def _occupancy(self, occ: dict) -> None:
         """The tenancies say who's in: flats change between void and occupied.
@@ -148,10 +182,15 @@ class FloorBus:
                 log.exception("flat %s: couldn't apply its tenancy", fid)
 
     async def run(self) -> None:
+        """The floor's status every minute, and at once when it becomes ready or stops
+        being (a building update waits for each floor to be ready before the next)."""
+        last, said = None, 0.0
         while True:
-            await asyncio.sleep(60)
-            if self.connected:
+            await asyncio.sleep(2)
+            now = (self.ctl.ready, self.ctl.ha_ok)
+            if self.connected and (now != last or time.time() - said >= 60):
                 self.status()
+                last, said = now, time.time()
 
     def stop(self) -> None:
         self.client.publish(f"{self.base}/floor/{self.floor}/status", json.dumps({"online": False}), qos=1, retain=True)

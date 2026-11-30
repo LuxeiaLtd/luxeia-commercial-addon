@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.0
+
+- Updates the whole building at once: when the site controller asks, this floor checks that Luxeia's owner approved the version (their signature, for this building), then updates itself through Home Assistant, with a backup of the add-on first. Floors update one at a time, each back and ready before the next.
+- Tells the site controller at once when it's ready again, rather than within the minute.
+- Fixed: reports could fail on a NUC, as the add-on lacked the time zone data its periods are counted in.
+
 ## 0.8.0
 
 - Reports: the floor answers the facilities app's reports with its flats' electricity (whole flat, sockets, lighting, appliances), water, temperature, humidity and CO₂ from Home Assistant's own hourly history, and its own minute-by-minute record of when each flat was occupied, someone was there, the heating was on, ventilation was boosted, the water was off or a device wasn't responding (kept 800 days).

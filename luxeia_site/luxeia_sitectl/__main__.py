@@ -66,8 +66,20 @@ async def serve() -> int:
         asyncio.create_task(site.watched.run())
         from luxeia_site.health import from_env as health_from_env
 
+        from .updates import BuildingUpdates
+
+        site.updates = BuildingUpdates(site, site.watched, os.environ.get("LUXEIA_VERSION", ""))
+        asyncio.create_task(site.updates.run())
+
+        from .summaries import Summaries
+
+        site.summaries = Summaries(site, site.watched)
+        asyncio.create_task(site.summaries.run())
+
         def own_state() -> dict:
-            return {"role": "site", **({"phones": len(phones.phones)} if phones else {})}
+            u = site.updates.state
+            return {"role": "site", **({"phones": len(phones.phones)} if phones else {}),
+                    "update": {"state": u.get("state"), "text": u.get("text", "")}, "now": site.now_status()}
 
         site.health = health_from_env(site.watched, own_state, phones.ha.send if phones else None)
         asyncio.create_task(site.health.run(float(os.environ.get("LUXEIA_HEALTH_FIRST", "300"))))

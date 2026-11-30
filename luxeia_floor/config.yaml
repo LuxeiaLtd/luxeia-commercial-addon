@@ -4,7 +4,7 @@
 # scripts/package-floor-addon.sh; published to LuxeiaLtd/luxeia-commercial-addon
 # from the owner's computer only.
 name: Luxeia floor controller
-version: "0.8.0"
+version: "0.9.0"
 slug: luxeia_floor
 description: Runs this floor's flats for Luxeia's building system.
 url: https://luxeia.co.uk
@@ -16,9 +16,12 @@ startup: application
 boot: auto
 # It reads and controls this floor's devices through Home Assistant
 homeassistant_api: true
-# Reads (only) the Supervisor's info for the health report: disk, backups,
-# add-ons, updates (the default role can't change anything)
+# The Supervisor: its info for the health report (disk, backups, add-ons,
+# updates), and updating this add-on itself when the owner has approved a
+# version for the building (luxeia_site/selfupdate.py), which needs the
+# manager role. It never updates or changes any other add-on.
 hassio_api: true
+hassio_role: manager
 # The gateway: the flats' screens and the site controller reach it here
 ports:
   8765/tcp: 8765

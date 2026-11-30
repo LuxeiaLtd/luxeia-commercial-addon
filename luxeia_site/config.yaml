@@ -3,7 +3,7 @@
 # Packaged by scripts/package-addon.sh site; published to
 # LuxeiaLtd/luxeia-commercial-addon from the owner's computer only.
 name: Luxeia site controller
-version: "0.6.0"
+version: "0.8.0"
 slug: luxeia_site
 description: The facilities app and the building's view, for Luxeia's building system.
 url: https://luxeia.co.uk
@@ -21,9 +21,12 @@ ports_description:
 watchdog: tcp://[HOST]:[PORT:8700]
 # Phone alerts go through this NUC's Home Assistant and its phone app
 homeassistant_api: true
-# Reads (only) the Supervisor's info for the health report: disk, backups,
-# add-ons, updates (the default role can't change anything)
+# The Supervisor: its info for the health report (disk, backups, add-ons,
+# updates), and updating this add-on itself when the owner has approved a
+# version for the building (luxeia_site/selfupdate.py), which needs the
+# manager role. It never updates or changes any other add-on.
 hassio_api: true
+hassio_role: manager
 map:
   - addon_config:rw
 options:

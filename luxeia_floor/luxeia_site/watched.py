@@ -112,6 +112,9 @@ class Watched:
             return stored
         if status == 200 and KEY.match(str((answer or {}).get("key", ""))):
             self._save_key(answer["key"], digest)
+            if answer.get("building"):
+                # The update server's id for this building: its approvals name it (approval.py)
+                (self.dir / "luxeia-building").write_text(str(answer["building"]) + "\n")
             self._say(f"Set up with Luxeia's update server as {answer.get('name', 'this controller')}: the set-up code is used up now", level=logging.INFO)
             return answer["key"]
         self._say(f"The set-up code didn't work: {(answer or {}).get('error') or status}", refused=True)
@@ -183,6 +186,13 @@ class Watched:
                     log.warning("Heartbeat failed: %s", e)
                     wait = EVERY
                 await asyncio.sleep(wait)
+
+    @property
+    def building_id(self) -> str:
+        try:
+            return (self.dir / "luxeia-building").read_text().strip()
+        except OSError:
+            return ""
 
     def status(self) -> dict:
         return {"set_up": self.set_up, "problem": self.problem, "last_beat": self.last_beat}
