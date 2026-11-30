@@ -7,6 +7,7 @@
 // connection's first message, never in an address that could be logged.
 
 const KEY_STORE = 'luxeia_screen_key';
+const SEEN_STORE = 'luxeia_screen_seen';  // messages read on this screen (not personal: the screen's own)
 const PAIR_POLL_MS = 3000;     // a screen waiting to be set up asks this often
 const NO_RESPONSE_MS = 8000;   // a tap that's heard nothing back by then says so
 const HEAT_WAIT_MS = 700;      // − and + are sent once the taps pause
@@ -17,6 +18,7 @@ const ICONS = {
   light: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.45 1 1.15 1 1.9v.2h5v-.2c0-.75.4-1.45 1-1.9A6 6 0 0 0 12 3Z"/></svg>',
   alert: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 21 19.5H3Z"/><path d="M12 10v4.5"/><circle cx="12" cy="17" r="0.6"/></svg>',
   water: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5s-6 6.6-6 10.5a6 6 0 0 0 12 0c0-3.9-6-10.5-6-10.5Z"/><path d="m4 4 16 16"/></svg>',
+  message: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5h16v10.5H9.5L5.5 19.5V16H4Z"/><path d="M8 9.5h8M8 12.5h5"/></svg>',
   offline: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 9a14 14 0 0 1 5-3M11 5.05A14 14 0 0 1 21.5 9M5.5 12.5a9.5 9.5 0 0 1 4-2.3M15.6 10.5a9.5 9.5 0 0 1 2.9 2M9 16a4.5 4.5 0 0 1 6 0"/><circle cx="12" cy="19" r="1"/><path d="m3 3 18 18"/></svg>',
 };
 
@@ -43,7 +45,50 @@ const s = {
   boost: false,         // a boost command is on its way
   toastTimer: null,
   pair: null,           // { code, url, token } while waiting to be set up
+  seen: new Set(),      // message ids read on this screen
+  reading: '',          // the message open in the sheet
 };
+
+// --- messages from the building (docs/messages.md) -------------------------------
+function readSeen() {
+  try { return new Set(JSON.parse(localStorage.getItem(SEEN_STORE) || '[]')); } catch { return new Set(); }
+}
+function markSeen(id) {
+  s.seen.add(id);
+  // Only the messages still showing are kept, so the list never grows
+  const live = new Set(((s.flat && s.flat.messages) || []).map((m) => m.id));
+  try { localStorage.setItem(SEEN_STORE, JSON.stringify([...s.seen].filter((x) => live.has(x)))); } catch { /* this visit only */ }
+}
+// Important messages stay up until they end; others until they've been read here
+function shownMessages() {
+  return ((s.flat && s.flat.messages) || []).filter((m) => m.level === 'important' || !s.seen.has(m.id));
+}
+function sentText(sec) {
+  try {
+    const d = new Date(sec * 1000);
+    const t = new Intl.DateTimeFormat('en-GB', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: s.tz }).format(d).replace(/\s/g, '').toLowerCase();
+    const day = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: s.tz }).format(d).replace(',', '');
+    return `Sent ${t}, ${day}`;
+  } catch { return ''; }
+}
+function openMessage(id) {
+  const all = (s.flat && s.flat.messages) || [];
+  const m = all.find((x) => x.id === id) || shownMessages()[0];
+  if (!m) { closeMessage(); return; }
+  s.reading = m.id;
+  $('message-kind').textContent = m.level === 'important' ? 'Important' : 'Message';
+  $('message-kind').classList.toggle('is-important', m.level === 'important');
+  $('message-text').textContent = m.text;
+  $('message-when').textContent = sentText(m.from);
+  const others = shownMessages().filter((x) => x.id !== m.id);
+  $('msg-next').hidden = !others.length;
+  $('message').hidden = false;
+  $('msg-close').focus({ preventScroll: true });
+}
+function closeMessage() {
+  s.reading = '';
+  $('message').hidden = true;
+}
 
 // --- the key ---------------------------------------------------------------------
 function readKey() {
@@ -306,7 +351,14 @@ document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-action]');
   if (!el || !s.flat || s.conn === 'refused') return;
   const a = el.dataset.action;
-  if (a === 'light') tapLight(Number(el.dataset.circuit));
+  if (a === 'message') openMessage(el.dataset.id);
+  else if (a === 'msg-close' || a === 'msg-next') {
+    const was = s.reading;
+    if (was) markSeen(was);
+    const next = shownMessages().find((x) => x.id !== was);
+    if (a === 'msg-next' && next) openMessage(next.id); else closeMessage();
+    render();
+  } else if (a === 'light') tapLight(Number(el.dataset.circuit));
   else if (a === 'all-off') allOff();
   else if (a === 'warmer') nudgeHeat(1);
   else if (a === 'cooler') nudgeHeat(-1);
@@ -398,6 +450,16 @@ function render() {
     const icon = a.id === 'leak' || a.id === 'water_off' ? ICONS.water : ICONS.alert;
     return `<div class="banner banner--${a.level === 'red' ? 'red' : 'amber'}" role="alert">${icon}<span>${esc(a.text)}</span></div>`;
   });
+  // Messages from the building: one banner, the newest important first, opening to read
+  const msgs = shownMessages();
+  if (msgs.length) {
+    const m = msgs[0];
+    const more = msgs.length > 1 ? ` <span class="banner__more">+${msgs.length - 1} more</span>` : '';
+    banners.push(`<button type="button" class="banner banner--message${m.level === 'important' ? ' is-important' : ''}" data-action="message" data-id="${esc(m.id)}"`
+      + ` aria-label="${m.level === 'important' ? 'Important message' : 'Message'} from your building: ${esc(m.text)}. Tap to read${msgs.length > 1 ? ` (${msgs.length} messages)` : ''}">`
+      + `${ICONS.message}<span class="banner__text">${esc(m.text)}</span>${more}</button>`);
+  }
+  if (s.reading && !((f.messages || []).some((x) => x.id === s.reading))) closeMessage();  // it ended while open
   if (s.conn === 'down' && Date.now() - s.downSince >= DOWN_BANNER_MS) {
     banners.push(`<div class="banner banner--amber">${ICONS.offline}<span>Can't reach the building's system. Trying again… The wall switches still work.</span></div>`);
   }
@@ -449,6 +511,7 @@ function render() {
 }
 
 s.key = readKey();
+s.seen = readSeen();
 render();
 connect();
 setInterval(render, 15000);  // the clock, the boost's minutes left, night and day

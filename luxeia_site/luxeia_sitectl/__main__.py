@@ -1,4 +1,4 @@
-"""The site controller: python -m luxeia_sitectl [add-staff <email> <name> | remove-staff <email>]
+"""The site controller: python -m luxeia_sitectl [add-staff <email> <name> [--role owner|manager|technician|contractor] | remove-staff <email>]
 
 Settings from the environment (the add-on's run.sh sets them):
   LUXEIA_DATA   its folder: tenancies, staff, the combined log (/data)
@@ -12,7 +12,8 @@ Settings from the environment (the add-on's run.sh sets them):
   LUXEIA_SERVER the update server (https://updates.luxeia.co.uk)
   LUXEIA_VERSION this add-on's version
 
-add-staff asks for the password (it's never on the command line).
+add-staff asks for the password (it's never on the command line). Its role is
+manager unless given; Luxeia's own account is --role owner.
 """
 
 from __future__ import annotations
@@ -83,7 +84,7 @@ async def serve() -> int:
 
         site.health = health_from_env(site.watched, own_state, phones.ha.send if phones else None)
         asyncio.create_task(site.health.run(float(os.environ.get("LUXEIA_HEALTH_FIRST", "300"))))
-    staff = Staff(data)
+    staff = Staff(data, today=site.today, floors=[f.id for f in building.floors])
     if not staff.people:
         log.warning("No facilities staff yet: add them with  python -m luxeia_sitectl add-staff <email> <name>")
     runner = web.AppRunner(make_app(site, staff), access_log=None)
@@ -96,14 +97,15 @@ async def serve() -> int:
 
 
 def main(argv: list[str]) -> int:
-    if argv[:1] == ["add-staff"] and len(argv) == 3:
+    if argv[:1] == ["add-staff"] and len(argv) in (3, 5) and (len(argv) == 3 or argv[3] == "--role"):
+        role = argv[4] if len(argv) == 5 else "manager"
         password = os.environ.get("LUXEIA_STAFF_PASSWORD") or getpass.getpass(f"Password for {argv[1]}: ")
         try:
-            Staff(Path(os.environ.get("LUXEIA_DATA", "/data"))).add(argv[1], argv[2], password)
+            Staff(Path(os.environ.get("LUXEIA_DATA", "/data"))).add(argv[1], argv[2], password, role)
         except ValueError as e:
             print(f"Not added: {e}")
             return 1
-        print(f"Added {argv[2]} <{argv[1]}>")
+        print(f"Added {argv[2]} <{argv[1]}> as {role}")
         return 0
     if argv[:1] == ["remove-staff"] and len(argv) == 2:
         Staff(Path(os.environ.get("LUXEIA_DATA", "/data"))).remove(argv[1])

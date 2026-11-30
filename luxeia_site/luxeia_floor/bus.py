@@ -83,6 +83,7 @@ class FloorBus:
             client.subscribe(f"{self.base}/flat/{fid}/command", qos=1)
         client.subscribe(f"{self.base}/site/occupancy", qos=1)
         client.subscribe(f"{self.base}/site/settings", qos=1)
+        client.subscribe(f"{self.base}/site/messages", qos=1)
         client.subscribe(f"{self.base}/floor/{self.floor}/ask", qos=1)
         self.loop.call_soon_threadsafe(self._republish)
 
@@ -101,6 +102,8 @@ class FloorBus:
             self._run(self._occupancy(data))
         elif msg.topic.endswith("/site/settings") and isinstance(data, dict):
             self._run(self.ctl.apply_settings(data.get("changes") or {}, "the site controller"))
+        elif msg.topic.endswith("/site/messages") and isinstance(data, dict):
+            self.loop.call_soon_threadsafe(self.ctl.apply_messages, data.get("messages") or [])
         elif msg.topic == f"{self.base}/floor/{self.floor}/ask" and isinstance(data, dict):
             self._run(self._answer(data))
         elif msg.topic.endswith("/command") and isinstance(data, dict):

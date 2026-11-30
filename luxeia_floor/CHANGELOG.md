@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.12.0
+
+- Shows facilities' messages on each flat's screen (a banner that opens to read), kept through restarts and timed by the floor's own clock, so they still appear without the site controller.
+
+## 0.11.0
+
+- Keeps when water was last drawn in each flat (through restarts), for the facilities team's outlets to flush.
+
+## 0.10.0
+
+- New alerts: water running with nobody home (red), frost risk in an empty flat (red), lights left on in an empty flat, and a welfare check when an occupied flat shows no movement or water for days. Each is a building setting.
+
 ## 0.9.0
 
 - Updates the whole building at once: when the site controller asks, this floor checks that Luxeia's owner approved the version (their signature, for this building), then updates itself through Home Assistant, with a backup of the add-on first. Floors update one at a time, each back and ready before the next.

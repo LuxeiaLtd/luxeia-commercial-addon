@@ -30,6 +30,11 @@ TEXT = {
     "heating_offline": ("amber", "The radiator isn't responding", "Check its power and Wi-Fi.",
                         "Your radiator isn't responding. Building management have been told."),
     "presence_void": ("amber", "Someone is in an empty flat", "Check who's there.", ""),
+    "water_running": ("red", "Water has been running with nobody home", "Check for a tap left on or a leak. It can turn the water off by itself if nobody responds.",
+                      "Water has been running for a while with nobody detected at home. Building management have been told."),
+    "frost": ("red", "An empty flat is cold enough for pipes to freeze", "Check the radiator and that the window is shut.", ""),
+    "lights_void": ("amber", "Lights left on in an empty flat", "Switch them off from the flat's page.", ""),
+    "welfare": ("amber", "No sign of anyone in an occupied flat for days", "Check the tenant is all right, or that they're away.", ""),
     "devices_offline": ("amber", "Devices aren't responding", "Check their power.", ""),
     "not_found": ("amber", "Devices aren't set up in Home Assistant", "Run the commissioning tool for this flat.", ""),
 }
@@ -80,6 +85,19 @@ def evaluate(state: dict, rec: dict, settings: dict, conditions: dict, now: floa
     add("ventilation_offline", lasting(conditions, "ventilation_offline", not state["ventilation"]["online"], now, a["critical_offline_minutes"] * 60))
     add("heating_offline", lasting(conditions, "heating_offline", not state["heating"]["online"], now, a["offline_minutes"] * 60))
     add("presence_void", lasting(conditions, "presence_void", not rec.get("occupied") and state["environment"]["presence"] is True, now, a["presence_void_minutes"] * 60))
+    # Water running on and on with nobody detected (a tap left on, or a leak the shower sensor can't see)
+    flow = w.get("flow")
+    presence = state["environment"]["presence"]
+    add("water_running", lasting(conditions, "water_running", bool(flow) and flow > 0 and presence is not True, now, a["running_minutes"] * 60))
+    # An empty flat cold enough to freeze (an occupied one is "too cold")
+    add("frost", lasting(conditions, "frost", not rec.get("occupied") and t is not None and t < a["frost"], now, hours))
+    # Lights on in an empty flat with nobody there
+    lit = any(l.get("on") for l in state.get("lights", []))
+    add("lights_void", lasting(conditions, "lights_void", not rec.get("occupied") and lit and presence is not True, now, a["void_lights_minutes"] * 60))
+    # An occupied flat with no movement and no water for days: the tenant may need help
+    life = rec.get("last_life")
+    if rec.get("occupied") and life and a["welfare_days"] and now - life >= a["welfare_days"] * 86400:
+        add("welfare", life + a["welfare_days"] * 86400)
     # Valve, ventilation and heating have their own alerts; other devices are counted
     add("devices_offline", lasting(conditions, "devices_offline", state["offline"] > 0, now, a["offline_minutes"] * 60))
     if state.get("missing"):

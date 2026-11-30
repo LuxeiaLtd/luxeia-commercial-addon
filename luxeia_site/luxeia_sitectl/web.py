@@ -1,5 +1,9 @@
 """The site controller's web side: staff sign-in, the facilities app's API
-and live updates, and the facilities app itself (facilities-app/)."""
+and live updates, and the facilities app itself (facilities-app/).
+
+Every request is checked against the signed-in person's rights and floors
+(staff.py, docs/staff-and-jobs.md): what someone can't see is left out here,
+before it reaches their browser, and what they can't do is refused here."""
 
 from __future__ import annotations
 
@@ -12,17 +16,23 @@ from aiohttp import WSMsgType, web
 
 from luxeia_site import settings as site_settings
 
+from . import jobs as jb
 from .notify import ALERT_NAMES, payload
+from . import tenancies as tn
+from .messages import LEVELS
 from .site import Site
-from .staff import Staff
+from .staff import RIGHTS, Staff
 
 SITE = web.AppKey("site", Site)
 STAFF = web.AppKey("staff", Staff)
 APP_DIR = web.AppKey("app_dir", Path)
 COOKIE = "luxeia_session"
-FACILITIES = {"lights.set", "lights.all", "heating.set", "ventilation.boost", "ventilation.cancel_boost",
-              "heating.override", "ventilation.override", "water.close", "water.reopen", "screen.pair", "screen.stop"}
+# Each command facilities can send, and the right it needs (staff.py)
+FACILITIES = {"lights.set": "control", "lights.all": "control", "heating.set": "control", "ventilation.boost": "control",
+              "ventilation.cancel_boost": "control", "heating.override": "control", "ventilation.override": "control",
+              "water.close": "water", "water.reopen": "water", "screen.pair": "screens", "screen.stop": "screens"}
 NEEDS_REASON = {"heating.override", "ventilation.override", "water.close", "water.reopen"}
+CANT = "Your account can't do that. Whoever looks after staff accounts can change what you can do."
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
        "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
@@ -32,11 +42,77 @@ def _who(request: web.Request) -> dict | None:
     return request.app[STAFF].who(request.cookies.get(COOKIE, ""))
 
 
-def _need(request: web.Request) -> dict:
+def _refuse(status: int, error: str):
+    cls = {401: web.HTTPUnauthorized, 403: web.HTTPForbidden, 404: web.HTTPNotFound}[status]
+    raise cls(text=json.dumps({"ok": False, "error": error}), content_type="application/json")
+
+
+def _need(request: web.Request, *rights: str) -> dict:
+    """The signed-in person, who must have every right given."""
     who = _who(request)
     if not who:
-        raise web.HTTPUnauthorized(text=json.dumps({"ok": False, "error": "Sign in first."}), content_type="application/json")
+        _refuse(401, "Sign in first.")
+    if any(r not in who["rights"] for r in rights):
+        _refuse(403, CANT)
     return who
+
+
+async def _body(request: web.Request) -> dict:
+    try:
+        b = await request.json()
+    except ValueError:
+        return {}
+    return b if isinstance(b, dict) else {}
+
+
+# --- what each person can see: their floors, or a contractor's job flats -----------
+def visible_flats(site: Site, who: dict) -> set[str]:
+    scope = set(who.get("scope") or [])
+    in_scope = {f.id for f in site.building.flats if not scope or f.floor in scope}
+    if "view" in who["rights"]:
+        return in_scope
+    return site.jobs.flats_for(who["email"]) & in_scope
+
+
+def visible_floors(site: Site, who: dict) -> set[str]:
+    if "view" in who["rights"]:
+        scope = set(who.get("scope") or [])
+        return {f.id for f in site.building.floors if not scope or f.id in scope}
+    return {site.building.flat(fid).floor for fid in visible_flats(site, who)}
+
+
+def job_visible(site: Site, job: dict, who: dict) -> bool:
+    if job.get("assignee") == who["email"]:
+        return True
+    if "view" not in who["rights"]:
+        return False
+    scope = set(who.get("scope") or [])
+    if not scope:
+        return True
+    if job.get("flat"):
+        return site.building.flat(job["flat"]).floor in scope
+    return not job.get("floor") or job["floor"] in scope
+
+
+def log_visible(site: Site, who: dict, entry: dict, flats: set[str] | None = None) -> bool:
+    flats = visible_flats(site, who) if flats is None else flats
+    if entry.get("flat"):
+        return entry["flat"] in flats
+    if entry.get("job"):
+        job = site.jobs.get(entry["job"])
+        return bool(job) and job_visible(site, job, who)
+    return "view" in who["rights"] and not who.get("scope")
+
+
+def alert_visible(site: Site, who: dict, alert: dict, flats: set[str], floors: set[str]) -> bool:
+    if alert.get("flat"):
+        return alert["flat"] in flats
+    return "view" in who["rights"] and alert.get("floor") in floors
+
+
+def _flat_ok(request: web.Request, who: dict, fid: str) -> None:
+    if fid not in visible_flats(request.app[SITE], who):
+        _refuse(404, "That flat isn't one of yours.")
 
 
 @web.middleware
@@ -52,11 +128,9 @@ async def headers(request: web.Request, handler):
     return response
 
 
+# --- signing in ----------------------------------------------------------------------
 async def sign_in(request: web.Request) -> web.Response:
-    try:
-        body = await request.json()
-    except ValueError:
-        body = {}
+    body = await _body(request)
     token, error = request.app[STAFF].sign_in(body.get("email"), body.get("password"))
     if error:
         return web.json_response({"ok": False, "error": error}, status=401)
@@ -67,6 +141,286 @@ async def sign_in(request: web.Request) -> web.Response:
     return r
 
 
+async def sign_out(request: web.Request) -> web.Response:
+    request.app[STAFF].sign_out(request.cookies.get(COOKIE, ""))
+    r = web.json_response({"ok": True})
+    r.del_cookie(COOKIE, path="/")
+    return r
+
+
+async def me(request: web.Request) -> web.Response:
+    who = _who(request)
+    return web.json_response({"ok": bool(who), "me": who})
+
+
+async def change_password(request: web.Request) -> web.Response:
+    who = _need(request)
+    body = await _body(request)
+    error = request.app[STAFF].change_password(who["email"], body.get("old"), body.get("new"))
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    request.app[SITE].note("Changed their password", who["name"])
+    return web.json_response({"ok": True, "me": _who(request)})
+
+
+# --- the building ----------------------------------------------------------------------
+def building_for(site: Site, who: dict) -> dict:
+    snap = site.snapshot()
+    flats, floors = visible_flats(site, who), visible_floors(site, who)
+    snap["floors"] = [{**f, "flats": [x for x in f["flats"] if x in flats]} for f in snap["floors"] if f["id"] in floors]
+    snap["flats"] = {k: v for k, v in snap["flats"].items() if k in flats}
+    snap["alerts"] = [a for a in snap["alerts"] if alert_visible(site, who, a, flats, floors)]
+    snap["occupancy"] = {k: v for k, v in snap["occupancy"].items() if k in flats}
+    snap["tenancies"] = [t for t in site.tenancies if t["flat"] in flats] if "tenancies" in who["rights"] else []
+    snap["turnover"] = site.turnover if "tenancies" in who["rights"] else {}
+    snap["mutes"] = [m for m in site.quiet["mutes"] if m["flat"] in flats]
+    snap["alert_names"] = ALERT_NAMES
+    if "settings" not in who["rights"]:
+        snap["phones"] = {"connected": snap["phones"]["connected"], "list": {}}
+    return snap
+
+
+async def building(request: web.Request) -> web.Response:
+    who = _need(request)
+    return web.json_response(building_for(request.app[SITE], who))
+
+
+async def command(request: web.Request) -> web.Response:
+    who = _need(request)
+    fid = request.match_info["flat"]
+    body = await _body(request)
+    cmd = str(body.get("command") or "")
+    if cmd not in FACILITIES:
+        return web.json_response({"ok": False, "error": "That isn't something this can do."}, status=400)
+    if FACILITIES[cmd] not in who["rights"]:
+        _refuse(403, CANT)
+    _flat_ok(request, who, fid)
+    if cmd in NEEDS_REASON and not str(body.get("reason") or "").strip() and not (cmd.endswith("override") and body.get("target") is None and body.get("max") is None and body.get("mode") is None):
+        return web.json_response({"ok": False, "error": "Say why, for the log."}, status=422)
+    result = await request.app[SITE].command(fid, cmd, body, who["name"])
+    return web.json_response(result, status=200 if result.get("ok") else 422)
+
+
+async def save_tenancy(request: web.Request) -> web.Response:
+    who = _need(request, "tenancies")
+    body = await _body(request)
+    site = request.app[SITE]
+    if request.match_info.get("id"):
+        body["id"] = request.match_info["id"]
+        old = next((t for t in site.tenancies if t["id"] == body["id"]), None)
+        if not old:
+            return web.json_response({"ok": False, "error": "That tenancy isn't here any more."}, status=404)
+        _flat_ok(request, who, old["flat"])
+    _flat_ok(request, who, str(body.get("flat") or ""))
+    t, error = site.save_tenancy(body, who["name"])
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    return web.json_response({"ok": True, "tenancy": t})
+
+
+async def remove_tenancy(request: web.Request) -> web.Response:
+    who = _need(request, "tenancies")
+    site = request.app[SITE]
+    t = next((x for x in site.tenancies if x["id"] == request.match_info["id"]), None)
+    if t:
+        _flat_ok(request, who, t["flat"])
+    ok = site.remove_tenancy(request.match_info["id"], who["name"])
+    return web.json_response({"ok": ok}, status=200 if ok else 404)
+
+
+# --- importing tenancies and moving out (docs/tenancies.md) ----------------------------
+TEMPLATE = "Flat,Reference,Start,End,Email\r\n1.01,INC-2027-0001,29/01/2027,30/06/2027,\r\n"
+
+
+async def tenancy_template(request: web.Request) -> web.Response:
+    _need(request, "tenancies")
+    return web.Response(body=("\ufeff" + TEMPLATE).encode("utf-8"), content_type="text/csv", charset="utf-8",
+                        headers={"Content-Disposition": 'attachment; filename="tenancies-template.csv"'})
+
+
+async def import_tenancies(request: web.Request) -> web.Response:
+    """{csv, go}: without go, what would happen to each row; with it, the rows that can be added are."""
+    who = _need(request, "tenancies")
+    site = request.app[SITE]
+    body = await _body(request)
+    text = str(body.get("csv") or "")
+    if len(text) > 2_000_000:
+        return web.json_response({"ok": False, "error": "That file is too big: split it."}, status=422)
+    rows, error = tn.read_sheet(text)
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    checked = tn.check_import(rows, visible_flats(site, who), site.tenancies)
+    counts = {k: sum(1 for r in checked if r["result"] == k) for k in ("add", "here", "problem")}
+    added = 0
+    if body.get("go"):
+        added = site.import_tenancies([r for r in checked if r["result"] == "add"], who["name"])
+    return web.json_response({"ok": True, "rows": checked, "counts": counts, "added": added})
+
+
+async def move_out(request: web.Request) -> web.Response:
+    who = _need(request, "tenancies")
+    site = request.app[SITE]
+    body = await _body(request)
+    from datetime import date as _date, timedelta
+
+    flats = [str(f) for f in body.get("flats") or []]
+    if not flats:
+        return web.json_response({"ok": False, "error": "Choose the flats moving out."}, status=422)
+    for fid in flats:
+        _flat_ok(request, who, fid)
+    try:
+        on = _date.fromisoformat(str(body.get("on") or site.maintenance.today().isoformat()))
+    except ValueError:
+        return web.json_response({"ok": False, "error": "Give the day they move out."}, status=422)
+    today = site.maintenance.today()
+    if not today - timedelta(days=31) <= on <= today + timedelta(days=366):
+        return web.json_response({"ok": False, "error": "Choose a day from a month ago to a year ahead."}, status=422)
+    reason = " ".join(str(body.get("reason") or "").split())[:300]
+    done, problems = site.move_out(flats, on, who["name"], reason, _people(request))
+    return web.json_response({"ok": bool(done) or not problems, "done": done, "problems": problems,
+                              "tenancies": [t for t in site.tenancies if t["flat"] in visible_flats(site, who)]},
+                             status=200 if done or not problems else 422)
+
+
+async def put_turnover(request: web.Request) -> web.Response:
+    who = _need(request, "settings")
+    site = request.app[SITE]
+    error = site.save_turnover(await _body(request), who["name"])
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    return web.json_response({"ok": True, "turnover": site.turnover})
+
+
+# --- messages to tenants' screens (messages.py, docs/messages.md) ------------------------
+def _message_visible(site: Site, who: dict, m: dict) -> bool:
+    to = m["to"]
+    if to.startswith("flat:"):
+        return to[5:] in visible_flats(site, who)
+    if to.startswith("floor:"):
+        return to[6:] in visible_floors(site, who)
+    return True
+
+
+def _messages_view(request: web.Request, who: dict) -> dict:
+    site = request.app[SITE]
+    items = [site.messages.view(m) for m in reversed(site.messages.items) if _message_visible(site, who, m)]
+    return {"ok": True, "messages": items[:100], "levels": LEVELS}
+
+
+async def get_messages(request: web.Request) -> web.Response:
+    who = _need(request, "messages")
+    return web.json_response(_messages_view(request, who))
+
+
+def _to_words(to: str) -> str:
+    return "every flat" if to == "building" else f"floor {to[6:]}" if to.startswith("floor:") else f"flat {to[5:]}"
+
+
+async def send_message(request: web.Request) -> web.Response:
+    who = _need(request, "messages")
+    site = request.app[SITE]
+    body = await _body(request)
+    to = str(body.get("to") or "")
+    if to.startswith("flat:"):
+        _flat_ok(request, who, to[5:])
+    elif to.startswith("floor:"):
+        if to[6:] not in visible_floors(site, who):
+            _refuse(404, "That floor isn't one of yours.")
+    elif who.get("scope"):
+        _refuse(403, "Only someone who covers the whole building can send a message to every flat.")
+    m, error = site.messages.add(body, who["name"], site.flat_ids, set(site.floors))
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    site.publish_messages()
+    site.note(f"Message to {_to_words(m['to'])}{' (important)' if m['level'] == 'important' else ''}: “{m['text']}”", who["name"],
+              m["to"][5:] if m["to"].startswith("flat:") else "")
+    return web.json_response({**_messages_view(request, who), "message": site.messages.view(m)})
+
+
+async def end_message(request: web.Request) -> web.Response:
+    who = _need(request, "messages")
+    site = request.app[SITE]
+    m = site.messages.get(request.match_info["id"])
+    if not m or not _message_visible(site, who, m):
+        _refuse(404, "That message isn't here any more.")
+    if site.messages.end(m["id"], who["name"]):
+        site.publish_messages()
+        site.note(f"Message taken off the screens of {_to_words(m['to'])}: “{m['text'][:80]}”", who["name"], m["to"][5:] if m["to"].startswith("flat:") else "")
+    return web.json_response(_messages_view(request, who))
+
+
+async def on_it(request: web.Request) -> web.Response:
+    who = _need(request, "alerts")
+    body = await _body(request)
+    site = request.app[SITE]
+    key = str(body.get("key") or "")
+    alert = site.alert(key)
+    if alert and not alert_visible(site, who, alert, visible_flats(site, who), visible_floors(site, who)):
+        _refuse(404, "That alert isn't one of yours.")
+    if not await site.on_it(key, who["name"]):
+        return web.json_response({"ok": False, "error": "That alert has already cleared."}, status=404)
+    return web.json_response({"ok": True})
+
+
+def _alert_ok(request: web.Request, who: dict, key: str) -> dict:
+    site = request.app[SITE]
+    alert = site.alert(key)
+    if not alert or not alert_visible(site, who, alert, visible_flats(site, who), visible_floors(site, who)):
+        _refuse(404, "That alert has already cleared.")
+    return alert
+
+
+async def snooze(request: web.Request) -> web.Response:
+    who = _need(request, "alerts")
+    body = await _body(request)
+    key = str(body.get("key") or "")
+    _alert_ok(request, who, key)
+    error = request.app[SITE].snooze(key, body.get("hours"), body.get("reason"), who["name"])
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    return web.json_response({"ok": True})
+
+
+async def wake(request: web.Request) -> web.Response:
+    who = _need(request, "alerts")
+    body = await _body(request)
+    key = str(body.get("key") or "")
+    _alert_ok(request, who, key)
+    return web.json_response({"ok": request.app[SITE].wake(key, who["name"])})
+
+
+async def mute(request: web.Request) -> web.Response:
+    who = _need(request, "settings")
+    body = await _body(request)
+    flat = str(body.get("flat") or "")
+    _flat_ok(request, who, flat)
+    error = request.app[SITE].mute(flat, str(body.get("kind") or ""), str(body.get("until") or ""), body.get("reason"), who["name"])
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    return web.json_response({"ok": True, "mutes": [m for m in request.app[SITE].quiet["mutes"] if m["flat"] in visible_flats(request.app[SITE], who)]})
+
+
+async def unmute(request: web.Request) -> web.Response:
+    who = _need(request, "settings")
+    site = request.app[SITE]
+    m = next((x for x in site.quiet["mutes"] if x["id"] == request.match_info["id"]), None)
+    if not m:
+        _refuse(404, "That's no longer muted.")
+    _flat_ok(request, who, m["flat"])
+    site.unmute(m["id"], who["name"])
+    return web.json_response({"ok": True, "mutes": [x for x in site.quiet["mutes"] if x["flat"] in visible_flats(site, who)]})
+
+
+async def audit(request: web.Request) -> web.Response:
+    who = _need(request)
+    site = request.app[SITE]
+    flat = request.query.get("flat")
+    flats = visible_flats(site, who)
+    entries = [e for e in site.log if (not flat or e.get("flat") == flat) and log_visible(site, who, e, flats)]
+    return web.json_response({"entries": entries[-500:][::-1]})
+
+
+# --- reports ---------------------------------------------------------------------------
 def _report_dates(request: web.Request) -> tuple:
     from datetime import date, timedelta
 
@@ -85,7 +439,7 @@ def _report_dates(request: web.Request) -> tuple:
 
 
 async def get_report(request: web.Request) -> web.Response:
-    _need(request)
+    _need(request, "view", "reports")
     first, last = _report_dates(request)
     return web.json_response({"ok": True, "report": await request.app[SITE].report(first, last)})
 
@@ -93,7 +447,7 @@ async def get_report(request: web.Request) -> web.Response:
 async def get_report_csv(request: web.Request) -> web.Response:
     from . import reports
 
-    who = _need(request)
+    who = _need(request, "view", "reports")
     site = request.app[SITE]
     first, last = _report_dates(request)
     table = request.match_info["table"]
@@ -109,10 +463,11 @@ async def get_report_csv(request: web.Request) -> web.Response:
     site.note(f"Downloaded the {table} report for {first.isoformat()} to {last.isoformat()}", who["name"])
     name = f"{site.building.key.replace('/', '-')}-{table}-{first.isoformat()}-to-{last.isoformat()}.csv"
     # A byte-order mark, so Excel reads £ and ° properly
-    return web.Response(body=("\ufeff" + text).encode("utf-8"), content_type="text/csv", charset="utf-8",
+    return web.Response(body=("﻿" + text).encode("utf-8"), content_type="text/csv", charset="utf-8",
                         headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
+# --- Luxeia's updates ------------------------------------------------------------------
 def _updates(request: web.Request):
     u = getattr(request.app[SITE], "updates", None)
     if not u:
@@ -122,16 +477,13 @@ def _updates(request: web.Request):
 
 
 async def get_updates(request: web.Request) -> web.Response:
-    _need(request)
+    _need(request, "view")
     return web.json_response({"ok": True, **_updates(request).status()})
 
 
 async def put_updates_hold(request: web.Request) -> web.Response:
-    who = _need(request)
-    try:
-        body = await request.json()
-    except ValueError:
-        body = {}
+    who = _need(request, "updates")
+    body = await _body(request)
     error = _updates(request).hold(body.get("until"), str(body.get("reason") or ""), who["name"])
     if error:
         return web.json_response({"ok": False, "error": error}, status=400)
@@ -139,80 +491,22 @@ async def put_updates_hold(request: web.Request) -> web.Response:
 
 
 async def post_updates_retry(request: web.Request) -> web.Response:
-    who = _need(request)
+    who = _need(request, "updates")
     _updates(request).retry(who["name"])
     return web.json_response({"ok": True, **_updates(request).status()})
 
 
-async def sign_out(request: web.Request) -> web.Response:
-    request.app[STAFF].sign_out(request.cookies.get(COOKIE, ""))
-    r = web.json_response({"ok": True})
-    r.del_cookie(COOKIE, path="/")
-    return r
-
-
-async def me(request: web.Request) -> web.Response:
-    who = _who(request)
-    return web.json_response({"ok": bool(who), "me": who})
-
-
-async def building(request: web.Request) -> web.Response:
-    _need(request)
-    site = request.app[SITE]
-    return web.json_response({**site.snapshot(), "tenancies": site.tenancies})
-
-
-async def command(request: web.Request) -> web.Response:
-    who = _need(request)
-    fid = request.match_info["flat"]
-    try:
-        body = await request.json()
-    except ValueError:
-        return web.json_response({"ok": False, "error": "That request couldn't be read."}, status=400)
-    cmd = str(body.get("command") or "")
-    if cmd not in FACILITIES:
-        return web.json_response({"ok": False, "error": "That isn't something this can do."}, status=400)
-    if cmd in NEEDS_REASON and not str(body.get("reason") or "").strip() and not (cmd.endswith("override") and body.get("target") is None and body.get("max") is None and body.get("mode") is None):
-        return web.json_response({"ok": False, "error": "Say why, for the log."}, status=422)
-    result = await request.app[SITE].command(fid, cmd, body, who["name"])
-    return web.json_response(result, status=200 if result.get("ok") else 422)
-
-
-async def save_tenancy(request: web.Request) -> web.Response:
-    who = _need(request)
-    try:
-        body = await request.json()
-    except ValueError:
-        body = {}
-    if request.match_info.get("id"):
-        body["id"] = request.match_info["id"]
-        if not any(t["id"] == body["id"] for t in request.app[SITE].tenancies):
-            return web.json_response({"ok": False, "error": "That tenancy isn't here any more."}, status=404)
-    t, error = request.app[SITE].save_tenancy(body, who["name"])
-    if error:
-        return web.json_response({"ok": False, "error": error}, status=422)
-    return web.json_response({"ok": True, "tenancy": t})
-
-
-async def remove_tenancy(request: web.Request) -> web.Response:
-    who = _need(request)
-    ok = request.app[SITE].remove_tenancy(request.match_info["id"], who["name"])
-    return web.json_response({"ok": ok}, status=200 if ok else 404)
-
-
+# --- settings and phone alerts -------------------------------------------------------
 async def get_settings(request: web.Request) -> web.Response:
-    _need(request)
+    _need(request, "settings")
     site = request.app[SITE]
     return web.json_response({"schema": site_settings.SCHEMA, "values": {x["path"]: site_settings.get(site.settings(), x["path"]) for x in site_settings.SCHEMA},
                               "defaults": {x["path"]: site_settings.get(site.default_settings, x["path"]) for x in site_settings.SCHEMA}})
 
 
 async def put_settings(request: web.Request) -> web.Response:
-    who = _need(request)
-    try:
-        body = await request.json()
-    except ValueError:
-        body = {}
+    who = _need(request, "settings")
+    body = await _body(request)
     problems = request.app[SITE].save_settings(body.get("values") or {}, who["name"])
     if problems:
         return web.json_response({"ok": False, "error": " ".join(problems)}, status=422)
@@ -220,19 +514,19 @@ async def put_settings(request: web.Request) -> web.Response:
 
 
 async def get_notify(request: web.Request) -> web.Response:
-    _need(request)
+    _need(request, "settings")
     site = request.app[SITE]
+    from .notify import AUTO_ACTIONS
+
     return web.json_response({"rules": site.notifier.rules, "options": site.notifier.options, "names": ALERT_NAMES,
+                              "can_act": {k: done for k, (_, done) in AUTO_ACTIONS.items()}, "luxeia_ready": bool(site.watched),
                               "phones": site.phone_list(), "connected": bool(site.phones and site.phones.connected),
                               "error": site.phones.error if site.phones else "Phone alerts need the facilities NUC's Home Assistant."})
 
 
 async def put_notify(request: web.Request) -> web.Response:
-    who = _need(request)
-    try:
-        body = await request.json()
-    except ValueError:
-        body = {}
+    who = _need(request, "settings")
+    body = await _body(request)
     error = request.app[SITE].save_notify(body.get("rules"), body.get("options"), who["name"])
     if error:
         return web.json_response({"ok": False, "error": error}, status=422)
@@ -240,9 +534,9 @@ async def put_notify(request: web.Request) -> web.Response:
 
 
 async def test_notify(request: web.Request) -> web.Response:
-    who = _need(request)
+    who = _need(request, "settings")
     site = request.app[SITE]
-    body = await request.json()
+    body = await _body(request)
     phone = str(body.get("phone") or "")
     if not site.phones or not site.phones.connected:
         return web.json_response({"ok": False, "error": "The facilities NUC's Home Assistant isn't answering, so nothing can be sent."}, status=422)
@@ -256,20 +550,440 @@ async def test_notify(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
-async def on_it(request: web.Request) -> web.Response:
-    who = _need(request)
-    body = await request.json()
+# --- staff and roles -------------------------------------------------------------------
+def _staff_view(request: web.Request, who: dict) -> dict:
+    st = request.app[STAFF]
     site = request.app[SITE]
-    if not await site.on_it(str(body.get("key") or ""), who["name"]):
-        return web.json_response({"ok": False, "error": "That alert has already cleared."}, status=404)
-    return web.json_response({"ok": True})
+    return {"ok": True, "people": st.list(), "roles": st.roles(), "rights": [{"key": k, "group": g, "label": l} for k, g, l in RIGHTS],
+            "floors": [f.id for f in site.building.floors], "phones": site.phone_list(), "me": who}
 
 
-async def audit(request: web.Request) -> web.Response:
-    _need(request)
-    flat = request.query.get("flat")
-    entries = [e for e in request.app[SITE].log if not flat or e.get("flat") == flat]
-    return web.json_response({"entries": entries[-500:][::-1]})
+async def get_staff(request: web.Request) -> web.Response:
+    who = _need(request, "staff")
+    return web.json_response(_staff_view(request, who))
+
+
+async def add_staff(request: web.Request) -> web.Response:
+    who = _need(request, "staff")
+    person, password, error = request.app[STAFF].create(await _body(request), who)
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    request.app[SITE].note(f"Added {person['name']} as {person['role_label'].lower()}", who["name"])
+    return web.json_response({**_staff_view(request, who), "person": person, "password": password})
+
+
+def _describe_change(before: dict, after: dict) -> str:
+    said = []
+    if before["role"] != after["role"]:
+        said.append(f"now {after['role_label'].lower()}")
+    if before["scope"] != after["scope"]:
+        said.append("floors " + (", ".join(after["scope"]) if after["scope"] else "all"))
+    if before["status"] != after["status"]:
+        said.append("switched off" if after["status"] == "suspended" else "switched back on")
+    if (before["from"], before["until"]) != (after["from"], after["until"]):
+        said.append(f"access {after['from'] or 'now'} to {after['until'] or 'no end'}")
+    if before["name"] != after["name"]:
+        said.append(f"renamed {after['name']}")
+    if (before["phone"], before["company"]) != (after["phone"], after["company"]):
+        said.append("details changed")
+    return ", ".join(said)
+
+
+async def update_staff(request: web.Request) -> web.Response:
+    who = _need(request, "staff")
+    st = request.app[STAFF]
+    email = request.match_info["email"].lower()
+    before = st.public(email) if email in st.people else None
+    person, error = st.update(email, await _body(request), who)
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    said = _describe_change(before, person)
+    if said:
+        request.app[SITE].note(f"{person['name']}'s account: {said}", who["name"])
+    return web.json_response({**_staff_view(request, who), "person": person})
+
+
+async def reset_staff_password(request: web.Request) -> web.Response:
+    who = _need(request, "staff")
+    st = request.app[STAFF]
+    email = request.match_info["email"].lower()
+    password, error = st.reset_password(email, who)
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    request.app[SITE].note(f"Gave {st.people[email]['name']} a new temporary password", who["name"])
+    return web.json_response({"ok": True, "password": password})
+
+
+async def remove_staff(request: web.Request) -> web.Response:
+    who = _need(request, "staff")
+    st = request.app[STAFF]
+    email = request.match_info["email"].lower()
+    name = st.people.get(email, {}).get("name", email)
+    error = st.delete(email, who)
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    request.app[SITE].note(f"Removed {name}'s account", who["name"])
+    return web.json_response(_staff_view(request, who))
+
+
+async def put_role(request: web.Request) -> web.Response:
+    who = _need(request, "staff")
+    st = request.app[STAFF]
+    role = request.match_info["role"]
+    body = await _body(request)
+    error = st.set_role_rights(role, body.get("rights") or [], who)
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    label = next(r["label"] for r in st.roles() if r["key"] == role)
+    request.app[SITE].note(f"Changed what a {label.lower()} can do", who["name"])
+    return web.json_response(_staff_view(request, who))
+
+
+# --- jobs ------------------------------------------------------------------------------
+def _people(request: web.Request) -> dict:
+    return request.app[STAFF].people
+
+
+def _jobs_view(request: web.Request, who: dict) -> dict:
+    site = request.app[SITE]
+    st = request.app[STAFF]
+    jobs = [j for j in site.jobs.jobs if job_visible(site, j, who)]
+    # who a job can be given to: anyone who works jobs, and whose floors include it (the app filters per job)
+    workers = [{"email": p["email"], "name": p["name"], "role_label": p["role_label"], "scope": p["scope"],
+                "company": p["company"], "active": p["status"] == "active"} for p in st.list()
+               if "jobs.work" in st.rights_of(p["role"])] if "jobs.manage" in who["rights"] else []
+    names = {e: p["name"] for e, p in st.people.items()}
+    return {"ok": True, "jobs": [{**j, "assignee_name": names.get(j.get("assignee"), "")} for j in jobs], "workers": workers,
+            "settings": site.jobs.settings, "priorities": jb.PRIORITIES, "statuses": jb.STATUSES, "sources": jb.SOURCES,
+            "auto_names": {k: ALERT_NAMES.get(k, k) for k in jb.AUTO_KINDS}}
+
+
+async def get_jobs(request: web.Request) -> web.Response:
+    who = _need(request)
+    if not ({"view", "jobs.work", "jobs.manage"} & set(who["rights"])):
+        _refuse(403, CANT)
+    return web.json_response(_jobs_view(request, who))
+
+
+def _where_ok(request: web.Request, who: dict, where: str) -> None:
+    site = request.app[SITE]
+    if where.startswith("flat:"):
+        _flat_ok(request, who, where[5:])
+    elif where.startswith("floor:"):
+        if where[6:] not in visible_floors(site, who):
+            _refuse(404, "That floor isn't one of yours.")
+    elif who.get("scope"):
+        _refuse(403, "Only someone who covers the whole building can raise a job for the whole building.")
+
+
+def _assignee_ok(request: web.Request, job_where: str, email: str) -> str:
+    """'' or why that person can't be given it."""
+    if not email:
+        return ""
+    st = request.app[STAFF]
+    p = st.people.get(email)
+    if not p or "jobs.work" not in st.rights_of(p["role"]):
+        return "Choose someone who works on jobs."
+    scope = p.get("scope") or []
+    site = request.app[SITE]
+    if scope:
+        floor = site.building.flat(job_where[5:]).floor if job_where.startswith("flat:") else job_where[6:] if job_where.startswith("floor:") else ""
+        if floor not in scope:
+            return f"{p['name']} doesn't cover {'that floor' if floor else 'the whole building'}."
+    if job_where == "building" and p["role"] == "contractor":
+        return "Give a contractor a job in a flat or on a floor, so they only see where they're working."
+    return ""
+
+
+def _where_of(job: dict) -> str:
+    return f"flat:{job['flat']}" if job.get("flat") else f"floor:{job['floor']}" if job.get("floor") else "building"
+
+
+async def _tell_assignee(request: web.Request, job: dict) -> None:
+    site = request.app[SITE]
+    p = request.app[STAFF].people.get(job.get("assignee") or "")
+    phone = (p or {}).get("phone")
+    if not phone or not site.phones or not site.phones.connected or phone not in site.phone_list():
+        return
+    url = (site.notifier.options.get("app_url") or "").rstrip("/")
+    where = f"Flat {job['flat']}" if job.get("flat") else f"Floor {job['floor']}" if job.get("floor") else "The building"
+    error = await site.phones.send(phone, payload({"title": f"A job for you: {job['title']}", "message": f"{where} · {jb.PRIORITIES[job['priority']]} · {job['id']}",
+                                                    "tag": f"luxeia-job-{job['id']}", "critical": job["priority"] == "P1", "actions": []},
+                                                   f"{url}/#/job/{job['id']}" if url else ""))
+    if not error:
+        site.note(f"Told {p['name']} about {job['id']} on their phone", "system", job.get("flat", ""), job=job["id"])
+
+
+async def add_job(request: web.Request) -> web.Response:
+    who = _need(request, "jobs.manage")
+    site = request.app[SITE]
+    body = await _body(request)
+    where = str(body.get("where") or "building")
+    _where_ok(request, who, where)
+    error = _assignee_ok(request, where, str(body.get("assignee") or "").lower())
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    extra = {}
+    if body.get("alert_key"):
+        alert = site.alert(str(body["alert_key"]))
+        if alert:
+            extra = {"alert_key": alert["key"], "alert_since": alert.get("since") or site.clock()}
+    job, error = site.jobs.create(body, who["name"], site.flat_ids, set(site.floors), _people(request), **extra)
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    site.note(f"Raised {job['id']}: {job['title']}", who["name"], job["flat"], job=job["id"])
+    site.tell_job(job)
+    await _tell_assignee(request, job)
+    return web.json_response({**_jobs_view(request, who), "job": job})
+
+
+async def update_job(request: web.Request) -> web.Response:
+    who = _need(request)
+    site = request.app[SITE]
+    job = site.jobs.get(request.match_info["id"])
+    if not job or not job_visible(site, job, who):
+        _refuse(404, "That job isn't one of yours.")
+    body = await _body(request)
+    manage = "jobs.manage" in who["rights"]
+    if not manage:
+        # the person doing it can say where it's got to, and nothing else
+        if job.get("assignee") != who["email"] or "jobs.work" not in who["rights"]:
+            _refuse(403, CANT)
+        if set(body) - {"status"} or body.get("status") not in jb.WORKER_STATUSES or job["status"] in jb.CLOSED:
+            _refuse(403, "You can start it, say it's waiting, or say it's done.")
+    if "where" in body:
+        _where_ok(request, who, str(body["where"]))
+    if "assignee" in body or "where" in body:
+        error = _assignee_ok(request, str(body.get("where") or _where_of(job)), str(body.get("assignee", job.get("assignee")) or "").lower())
+        if error:
+            return web.json_response({"ok": False, "error": error}, status=422)
+    before = job.get("assignee")
+    was = job["status"]
+    job, said, error = site.jobs.update(job["id"], body, who["name"], site.flat_ids, set(site.floors), _people(request))
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    if said:
+        site.note(f"{job['id']} {', '.join(said)}: {job['title']}", who["name"], job["flat"], job=job["id"])
+    site.tell_job(job)
+    if job.get("check_id") and job["status"] == "done" and was != "done":
+        # Finishing a planned check's job records it in the register, with the job's last note
+        note = next((n["text"] for n in reversed(job["notes"]) if n.get("kind") != "system"), "")
+        c, _ = site.maintenance.record(job["check_id"], site.maintenance.today().isoformat(), note or f"Done through {job['id']}", who["name"], job["id"])
+        if c:
+            site.note(f"Maintenance done ({c['last']}): {c['task']} (through {job['id']})", who["name"], job["flat"], job=job["id"])
+    if job.get("assignee") and job["assignee"] != before:
+        await _tell_assignee(request, job)
+    return web.json_response({**_jobs_view(request, who), "job": job})
+
+
+async def add_job_note(request: web.Request) -> web.Response:
+    who = _need(request)
+    site = request.app[SITE]
+    job = site.jobs.get(request.match_info["id"])
+    if not job or not job_visible(site, job, who):
+        _refuse(404, "That job isn't one of yours.")
+    if "jobs.manage" not in who["rights"] and not (job.get("assignee") == who["email"] and "jobs.work" in who["rights"]):
+        _refuse(403, CANT)
+    body = await _body(request)
+    job, error = site.jobs.add_note(job["id"], body.get("text"), who["name"])
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    site.note(f"Note on {job['id']}: {job['notes'][-1]['text'][:120]}", who["name"], job["flat"], job=job["id"])
+    site.tell_job(job)
+    return web.json_response({**_jobs_view(request, who), "job": job})
+
+
+async def put_jobs_settings(request: web.Request) -> web.Response:
+    who = _need(request, "settings")
+    site = request.app[SITE]
+    error = site.jobs.save_settings(await _body(request))
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    site.note("Job timings and jobs raised by themselves changed", who["name"])
+    return web.json_response(_jobs_view(request, who))
+
+
+# --- planned maintenance and compliance (maintenance.py, docs/maintenance.md) -------------
+def _check_visible(site: Site, who: dict, c: dict) -> bool:
+    w = c.get("where") or "building"
+    if w.startswith("flat:"):
+        return w[5:] in visible_flats(site, who)
+    if w.startswith("floor:"):
+        return w[6:] in visible_floors(site, who)
+    return "view" in who["rights"]
+
+
+def _maintenance_view(request: web.Request, who: dict) -> dict:
+    site = request.app[SITE]
+    m = site.maintenance
+    flats = {k: v for k, v in site.flats.items() if k in visible_flats(site, who)}
+    st = request.app[STAFF]
+    names = {e: p["name"] for e, p in st.people.items()}
+    checks = [{**m.view(c), "owner_name": names.get(c.get("owner"), "")} for c in m.checks if _check_visible(site, who, c)]
+    return {"ok": True, "checks": checks, "settings": m.settings, "today": m.today().isoformat(),
+            "flush": m.to_flush(flats, site.clock()), "batteries": m.batteries(flats, site.settings()["alerts"]["battery_low"]),
+            "people": [{"email": p["email"], "name": p["name"]} for p in st.list() if p["status"] == "active" and "jobs.work" in st.rights_of(p["role"])]
+            if "maintenance" in who["rights"] else []}
+
+
+async def get_maintenance(request: web.Request) -> web.Response:
+    who = _need(request, "view")
+    return web.json_response(_maintenance_view(request, who))
+
+
+def _check_where_ok(request: web.Request, who: dict, where: str) -> None:
+    site = request.app[SITE]
+    if where.startswith("flat:"):
+        _flat_ok(request, who, where[5:])
+    elif where.startswith("floor:"):
+        if where[6:] not in visible_floors(site, who):
+            _refuse(404, "That floor isn't one of yours.")
+    elif who.get("scope"):
+        _refuse(403, "Only someone who covers the whole building can change the building's checks.")
+
+
+def _settle_check_job(site: Site, c: dict, status: str, why: str, by: str) -> None:
+    """A check recorded straight from the register finishes its open job; one removed cancels it."""
+    now = site.clock()
+    for j in site.jobs.jobs:
+        if j.get("check_id") == c["id"] and j["status"] not in ("done", "cancelled"):
+            j["notes"].append({"at": now, "by": by, "text": why, "kind": "system"})
+            j.update({"status": status, "closed": now, "closed_by": by})
+            site.jobs.save()
+            site.note(f"{j['id']} {'done' if status == 'done' else 'cancelled'}: {why}", by, j["flat"], job=j["id"])
+            site.tell_job(j)
+
+
+def _check_ok(request: web.Request, who: dict) -> dict:
+    site = request.app[SITE]
+    c = site.maintenance.get(request.match_info["id"])
+    if not c or not _check_visible(site, who, c):
+        _refuse(404, "That check isn't in the register any more.")
+    return c
+
+
+async def add_check(request: web.Request) -> web.Response:
+    who = _need(request, "view", "maintenance")
+    site = request.app[SITE]
+    body = await _body(request)
+    _check_where_ok(request, who, str(body.get("where") or "building"))
+    c, error = site.maintenance.add(body, site.flat_ids, set(site.floors), _people(request))
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    site.note(f"Added to the maintenance register: {c['task']}, every {c['every']} days", who["name"])
+    return web.json_response(_maintenance_view(request, who))
+
+
+async def update_check(request: web.Request) -> web.Response:
+    who = _need(request, "view", "maintenance")
+    site = request.app[SITE]
+    c = _check_ok(request, who)
+    body = await _body(request)
+    if "where" in body:
+        _check_where_ok(request, who, str(body["where"]))
+    before = dict(c)
+    c, error = site.maintenance.update(c["id"], body, site.flat_ids, set(site.floors), _people(request))
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    said = [w for k, w in (("task", "renamed"), ("every", f"every {c['every']} days"), ("last", f"last done {c['last'] or 'not recorded'}"),
+                           ("statutory", "statutory" if c["statutory"] else "not statutory"), ("owner", "owner changed"), ("where", "moved"), ("scope", "scope changed"))
+            if before.get(k) != c.get(k)]
+    if said:
+        site.note(f"Maintenance register, {c['task']}: {', '.join(said)}", who["name"])
+    return web.json_response(_maintenance_view(request, who))
+
+
+async def remove_check(request: web.Request) -> web.Response:
+    who = _need(request, "view", "maintenance")
+    site = request.app[SITE]
+    c = _check_ok(request, who)
+    _check_where_ok(request, who, c["where"])
+    site.maintenance.remove(c["id"])
+    site.note(f"Removed from the maintenance register: {c['task']}", who["name"])
+    _settle_check_job(site, c, "cancelled", "Its check was removed from the register.", who["name"])
+    return web.json_response(_maintenance_view(request, who))
+
+
+async def record_check(request: web.Request) -> web.Response:
+    who = _need(request, "view", "maintenance")
+    site = request.app[SITE]
+    c = _check_ok(request, who)
+    body = await _body(request)
+    c, error = site.maintenance.record(c["id"], body.get("on"), body.get("note"), who["name"])
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    r = c["records"][-1]
+    note = f" · “{r['note']}”" if r["note"] else ""
+    site.note(f"Maintenance done ({r['on']}): {c['task']}{note}", who["name"])
+    if site.maintenance.status(c) == "ok":  # a late entry that leaves it still due keeps its job
+        _settle_check_job(site, c, "done", f"Recorded in the register as done on {r['on']}.", who["name"])
+    return web.json_response(_maintenance_view(request, who))
+
+
+async def put_maintenance_settings(request: web.Request) -> web.Response:
+    who = _need(request, "settings")
+    site = request.app[SITE]
+    error = site.maintenance.save_settings(await _body(request))
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    site.note("Maintenance settings changed", who["name"])
+    return web.json_response(_maintenance_view(request, who))
+
+
+async def maintenance_csv(request: web.Request) -> web.Response:
+    import csv
+    import io
+
+    who = _need(request, "view")
+    site = request.app[SITE]
+    m = site.maintenance
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["Check", "Where", "Scope", "Every (days)", "Statutory", "Last done", "Next due", "Status", "Done on", "By", "Note"])
+    status = {"ok": "Up to date", "soon": "Due soon", "overdue": "Overdue", "never": "Never recorded"}
+    for c in m.checks:
+        if not _check_visible(site, who, c):
+            continue
+        where = "Whole building" if c["where"] == "building" else c["where"].replace("flat:", "Flat ").replace("floor:", "Floor ")
+        head = [c["task"], where, c["scope"], c["every"], "Yes" if c["statutory"] else "No", c["last"], m.due(c).isoformat() if c["last"] else "", status[m.status(c)]]
+        if not c["records"]:
+            w.writerow(head + ["", "", ""])
+        for r in reversed(c["records"]):
+            w.writerow(head + [r["on"], r["by"], r["note"]])
+    site.note("Downloaded the maintenance register", who["name"])
+    name = f"{site.building.key.replace('/', '-')}-maintenance-{m.today().isoformat()}.csv"
+    return web.Response(body=("\ufeff" + buf.getvalue()).encode("utf-8"), content_type="text/csv", charset="utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+# --- live updates ----------------------------------------------------------------------
+def _live_message(site: Site, who: dict, kind: str, data) -> dict | None:
+    """What this person sees of a change, or None for nothing."""
+    if kind == "flat":
+        return data if data.get("flat") in visible_flats(site, who) else None
+    if kind == "floor":
+        return data if data.get("floor") in visible_floors(site, who) else None
+    if kind == "occupancy":
+        flats = visible_flats(site, who)
+        return {k: v for k, v in data.items() if k in flats}
+    if kind == "alerts":
+        flats, floors = visible_flats(site, who), visible_floors(site, who)
+        out = []
+        for a in data:
+            floor, flat = (a["key"].split(":") + ["", ""])[:2]
+            if alert_visible(site, who, {"flat": flat, "floor": floor}, flats, floors):
+                out.append(a)
+        return out
+    if kind == "log":
+        return data if log_visible(site, who, data) else None
+    if kind == "job":
+        if not job_visible(site, data, who):
+            return {"id": data["id"], "gone": True}
+        names = {e: p["name"] for e, p in site.staff.people.items()} if site.staff else {}
+        return {**data, "assignee_name": names.get(data.get("assignee"), "")}
+    if kind in ("settings", "updates"):
+        return data if "view" in who["rights"] else None
+    return data
 
 
 async def live(request: web.Request) -> web.StreamResponse:
@@ -290,10 +1004,13 @@ async def live(request: web.Request) -> web.StreamResponse:
     async def pump():
         while True:
             kind, data = await queue.get()
-            if not _who(request):
+            who = _who(request)
+            if not who:
                 await ws.close(code=4001, message=b"signed out")
                 return
-            await ws.send_str(json.dumps({"type": kind, "data": data, "now": site.clock()}))
+            shown = _live_message(site, who, kind, data)
+            if shown is not None:
+                await ws.send_str(json.dumps({"type": kind, "data": shown, "now": site.clock()}))
 
     task = asyncio.create_task(pump())
     try:
@@ -306,6 +1023,7 @@ async def live(request: web.Request) -> web.StreamResponse:
     return ws
 
 
+# --- the app itself --------------------------------------------------------------------
 async def index(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(request.app[APP_DIR] / "index.html")
 
@@ -323,30 +1041,62 @@ def make_app(site: Site, staff: Staff, app_dir: Path | None = None) -> web.Appli
     app = web.Application(client_max_size=64 * 1024, middlewares=[headers])
     app[SITE] = site
     app[STAFF] = staff
-    app.router.add_post("/api/sign-in", sign_in)
-    app.router.add_post("/api/sign-out", sign_out)
-    app.router.add_get("/api/me", me)
-    app.router.add_get("/api/building", building)
-    app.router.add_post("/api/flats/{flat}/command", command)
-    app.router.add_post("/api/tenancies", save_tenancy)
-    app.router.add_put("/api/tenancies/{id}", save_tenancy)
-    app.router.add_delete("/api/tenancies/{id}", remove_tenancy)
-    app.router.add_get("/api/log", audit)
-    app.router.add_get("/api/settings", get_settings)
-    app.router.add_put("/api/settings", put_settings)
-    app.router.add_get("/api/notify", get_notify)
-    app.router.add_put("/api/notify", put_notify)
-    app.router.add_post("/api/notify/test", test_notify)
-    app.router.add_post("/api/alerts/on-it", on_it)
-    app.router.add_get("/api/live", live)
-    app.router.add_get("/api/reports", get_report)
-    app.router.add_get("/api/updates", get_updates)
-    app.router.add_put("/api/updates/hold", put_updates_hold)
-    app.router.add_post("/api/updates/retry", post_updates_retry)
-    app.router.add_get("/api/reports/{table}.csv", get_report_csv)
+    site.staff = staff
+    r = app.router
+    r.add_post("/api/sign-in", sign_in)
+    r.add_post("/api/sign-out", sign_out)
+    r.add_get("/api/me", me)
+    r.add_put("/api/me/password", change_password)
+    r.add_get("/api/building", building)
+    r.add_post("/api/flats/{flat}/command", command)
+    r.add_post("/api/tenancies", save_tenancy)
+    r.add_put("/api/tenancies/{id}", save_tenancy)
+    r.add_delete("/api/tenancies/{id}", remove_tenancy)
+    r.add_get("/api/log", audit)
+    r.add_get("/api/settings", get_settings)
+    r.add_put("/api/settings", put_settings)
+    r.add_get("/api/notify", get_notify)
+    r.add_put("/api/notify", put_notify)
+    r.add_post("/api/notify/test", test_notify)
+    r.add_post("/api/alerts/on-it", on_it)
+    r.add_post("/api/alerts/snooze", snooze)
+    r.add_post("/api/alerts/wake", wake)
+    r.add_post("/api/alerts/mute", mute)
+    r.add_delete("/api/alerts/mute/{id}", unmute)
+    r.add_get("/api/live", live)
+    r.add_get("/api/reports", get_report)
+    r.add_get("/api/reports/{table}.csv", get_report_csv)
+    r.add_get("/api/updates", get_updates)
+    r.add_put("/api/updates/hold", put_updates_hold)
+    r.add_post("/api/updates/retry", post_updates_retry)
+    r.add_get("/api/staff", get_staff)
+    r.add_post("/api/staff", add_staff)
+    r.add_put("/api/staff/{email}", update_staff)
+    r.add_post("/api/staff/{email}/password", reset_staff_password)
+    r.add_delete("/api/staff/{email}", remove_staff)
+    r.add_put("/api/roles/{role}", put_role)
+    r.add_get("/api/tenancies-template.csv", tenancy_template)
+    r.add_post("/api/tenancies-import", import_tenancies)
+    r.add_post("/api/move-out", move_out)
+    r.add_put("/api/turnover", put_turnover)
+    r.add_get("/api/messages", get_messages)
+    r.add_post("/api/messages", send_message)
+    r.add_post("/api/messages/{id}/end", end_message)
+    r.add_get("/api/maintenance", get_maintenance)
+    r.add_get("/api/maintenance.csv", maintenance_csv)
+    r.add_post("/api/maintenance", add_check)
+    r.add_put("/api/maintenance-settings", put_maintenance_settings)
+    r.add_put("/api/maintenance/{id}", update_check)
+    r.add_delete("/api/maintenance/{id}", remove_check)
+    r.add_post("/api/maintenance/{id}/done", record_check)
+    r.add_get("/api/jobs", get_jobs)
+    r.add_post("/api/jobs", add_job)
+    r.add_put("/api/jobs-settings", put_jobs_settings)
+    r.add_put("/api/jobs/{id}", update_job)
+    r.add_post("/api/jobs/{id}/notes", add_job_note)
     folder = app_dir or _app_dir()
     if folder:
         app[APP_DIR] = folder
-        app.router.add_get("/", index)
-        app.router.add_static("/app/", folder, follow_symlinks=False)
+        r.add_get("/", index)
+        r.add_static("/app/", folder, follow_symlinks=False)
     return app

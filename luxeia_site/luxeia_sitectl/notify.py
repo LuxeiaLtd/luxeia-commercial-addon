@@ -30,6 +30,10 @@ ALERT_NAMES = {
     "ventilation_offline": "Ventilation not responding",
     "heating_offline": "Radiator not responding",
     "presence_void": "Someone in an empty flat",
+    "water_running": "Water running with nobody home",
+    "frost": "Frost risk in an empty flat",
+    "lights_void": "Lights left on in an empty flat",
+    "welfare": "Welfare check (no sign of anyone for days)",
     "devices_offline": "Other devices not responding",
     "not_found": "Devices not set up",
 }
@@ -42,8 +46,34 @@ DEFAULT_RULES: dict[str, dict] = {
     "flood_unplugged": {"send": True, "phones": ["all"], "critical": False, "delay": 0, "repeat": 0},
     "leak_guard": {"send": True, "phones": ["all"], "critical": False, "delay": 0, "repeat": 0},
     "presence_void": {"send": True, "phones": ["all"], "critical": False, "delay": 0, "repeat": 0},
+    "water_running": {"send": True, "phones": ["all"], "critical": True, "delay": 0, "repeat": 15},
+    "frost": {"send": True, "phones": ["all"], "critical": False, "delay": 0, "repeat": 0},
+    "welfare": {"send": True, "phones": ["all"], "critical": False, "delay": 0, "repeat": 0},
 }
 OFF = {"send": False, "phones": ["all"], "critical": False, "delay": 0, "repeat": 0}
+
+# If nobody says "I'm on it" (docs/alarms.md): tell more phones after `escalate`
+# minutes, tell Luxeia after `luxeia`, and for some alerts act by itself after
+# `auto` (0: never). Counted from when the alert was raised.
+ESCALATION = ("escalate", "escalate_to", "luxeia", "auto")
+NO_ESCALATION = {"escalate": 0, "escalate_to": ["all"], "luxeia": 0, "auto": 0}
+DEFAULT_ESCALATION: dict[str, dict] = {
+    "leak": {"escalate": 15, "luxeia": 60},
+    "floor_offline": {"escalate": 30, "luxeia": 30},
+    "water_running": {"escalate": 15, "luxeia": 60, "auto": 30},
+    "valve_offline": {"escalate": 30, "luxeia": 120},
+    "flood_quiet": {"escalate": 60},
+    "flood_unplugged": {"escalate": 30},
+    "leak_guard": {"escalate": 30, "luxeia": 120},
+    "frost": {"escalate": 60, "luxeia": 240},
+    "welfare": {"escalate": 120},
+    "lights_void": {"auto": 60},
+}
+# What an alert can do by itself: the command for its flat, and what it says
+AUTO_ACTIONS = {
+    "water_running": ({"command": "water.close", "reason": "Water ran with nobody home and nobody responded"}, "turned the water off"),
+    "lights_void": ({"command": "lights.all", "on": False}, "switched the lights off"),
+}
 
 DEFAULT_OPTIONS = {
     "tell_others_when_on_it": True,  # everyone hears who's dealing with it
@@ -53,10 +83,12 @@ DEFAULT_OPTIONS = {
 
 
 def rules_with_defaults(saved: dict | None) -> dict:
-    out = {k: copy.deepcopy(DEFAULT_RULES.get(k, OFF)) for k in ALERT_NAMES}
+    out = {k: {**copy.deepcopy(DEFAULT_RULES.get(k, OFF)), **copy.deepcopy(NO_ESCALATION), **copy.deepcopy(DEFAULT_ESCALATION.get(k, {}))} for k in ALERT_NAMES}
     for k, v in (saved or {}).items():
         if k in out and isinstance(v, dict):
-            out[k].update({f: v[f] for f in ("send", "phones", "critical", "delay", "repeat") if f in v})
+            out[k].update({f: v[f] for f in ("send", "phones", "critical", "delay", "repeat") + ESCALATION if f in v})
+            if k not in AUTO_ACTIONS:
+                out[k]["auto"] = 0
     return out
 
 
@@ -72,9 +104,19 @@ def check_rules(rules: dict) -> tuple[dict, str]:
         if not 0 <= delay <= 1440 or not 0 <= repeat <= 1440:
             return {}, f"{ALERT_NAMES[k]}: minutes between 0 and 1440."
         phones = r.get("phones") or ["all"]
-        if not isinstance(phones, list) or not all(isinstance(p, str) for p in phones):
+        to = r.get("escalate_to") or ["all"]
+        if not isinstance(phones, list) or not all(isinstance(p, str) for p in phones) or not isinstance(to, list) or not all(isinstance(p, str) for p in to):
             return {}, f"{ALERT_NAMES[k]}: choose which phones."
-        clean[k] = {"send": bool(r.get("send")), "phones": phones, "critical": bool(r.get("critical")), "delay": delay, "repeat": repeat}
+        try:
+            esc, lux, auto = int(r.get("escalate", 0)), int(r.get("luxeia", 0)), int(r.get("auto", 0))
+        except (TypeError, ValueError):
+            return {}, f"{ALERT_NAMES[k]}: give minutes as a number."
+        if not all(0 <= m <= 10080 for m in (esc, lux, auto)):
+            return {}, f"{ALERT_NAMES[k]}: minutes between 0 and a week."
+        if auto and k not in AUTO_ACTIONS:
+            return {}, f"{ALERT_NAMES[k]} can't act by itself."
+        clean[k] = {"send": bool(r.get("send")), "phones": phones, "critical": bool(r.get("critical")), "delay": delay, "repeat": repeat,
+                    "escalate": esc, "escalate_to": to, "luxeia": lux, "auto": auto}
     return clean, ""
 
 
@@ -122,9 +164,15 @@ class Notifier:
             st = self.active.get(key)
             since = a.get("since") or now
             if st is None:
-                st = self.active[key] = {"alert": a, "since": since, "tag": tag_of(a, since), "sent": {}, "on_it": None}
+                st = self.active[key] = {"alert": a, "since": since, "tag": tag_of(a, since), "sent": {}, "on_it": None, "raised": now}
             st["alert"] = a
-            if not rule["send"] or st["on_it"]:
+            if a.get("quiet"):
+                st["esc_from"] = now  # escalation counts again from when it's no longer snoozed or muted
+                continue
+            if st["on_it"]:
+                continue
+            out.extend(self._escalate(key, st, rule, phones, now))
+            if not rule["send"]:
                 continue
             if now - since < rule["delay"] * 60:
                 continue
@@ -134,6 +182,28 @@ class Notifier:
                     st["sent"][phone] = now
                     out.append(self._message(phone, st, title_of(a), a.get("do", ""), critical=rule["critical"], ask=True,
                                              reminder=last is not None))
+        return out
+
+    def _escalate(self, key: str, st: dict, rule: dict, phones: list[str], now: float) -> list[dict]:
+        """Nobody has said they're on it: more phones, then Luxeia, then (for some
+        alerts) acting by itself, each once, as long as it lasts."""
+        out = []
+        # From when the alert was raised (a condition that must last a while, like a light left on
+        # for an hour, began earlier than that), or from when it stopped being snoozed or muted
+        age = now - max(st.get("raised", st["since"]), st.get("esc_from", 0))
+        a = st["alert"]
+        if rule.get("escalate") and age >= rule["escalate"] * 60 and not st.get("escalated"):
+            st["escalated"] = now
+            for phone in self.recipients({"phones": rule.get("escalate_to") or ["all"]}, phones):
+                st["sent"][phone] = now
+                out.append({**self._message(phone, st, f"Nobody is dealing with it: {title_of(a)}", a.get("do", ""), critical=True, ask=True), "escalation": True})
+            out.append({"kind": "escalated", "key": key, "alert": a, "minutes": rule["escalate"]})
+        if rule.get("luxeia") and age >= rule["luxeia"] * 60 and not st.get("luxeia"):
+            st["luxeia"] = now
+            out.append({"kind": "luxeia", "key": key, "alert": a, "since": st["since"], "minutes": rule["luxeia"]})
+        if rule.get("auto") and a["id"] in AUTO_ACTIONS and a.get("flat") and age >= rule["auto"] * 60 and not st.get("auto"):
+            st["auto"] = now
+            out.append({"kind": "auto", "key": key, "alert": a, "minutes": rule["auto"]})
         return out
 
     def _message(self, phone: str, st: dict, title: str, message: str, critical: bool, ask: bool, reminder: bool = False) -> dict:
@@ -159,7 +229,8 @@ class Notifier:
         return [self._message(p, st, title_of(st["alert"]), f"{who} is dealing with it.", critical=False, ask=False) for p in st["sent"]]
 
     def view(self) -> list[dict]:
-        return [{"key": k, "on_it": st["on_it"], "sent_to": sorted(st["sent"])} for k, st in self.active.items()]
+        return [{"key": k, "on_it": st["on_it"], "sent_to": sorted(st["sent"]), **{f: st.get(f) for f in ("escalated", "luxeia", "auto") if st.get(f)}}
+                for k, st in self.active.items()]
 
 
 def payload(action: dict, app_url: str = "") -> dict:

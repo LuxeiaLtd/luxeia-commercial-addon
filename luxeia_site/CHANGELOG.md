@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.12.0
+
+- Messages to tenants' screens: to a flat, a floor or the whole building, from now or later until a time, information or important, taken down at any time. The Messages page in the facilities app.
+- Import tenancies from a spreadsheet (CSV, in Incresco's own column names and UK dates), checked row by row before anything is saved.
+- Move several flats out at once: their tenancies end, the flats go to their empty-flat settings and the tenants' access stops on the day, and each gets a deep-clean job (a setting).
+
+## 0.11.0
+
+- Planned maintenance: a register of recurring checks (legionella, fire alarm tests recorded, emergency lighting, fire doors, EICR, PAT, filters and more, all changeable), each with how often, when it was last done and every time it was recorded. A check's job is raised by itself before it's due; finishing the job records it. The register downloads as a spreadsheet.
+- Outlets to flush: a flat where no water has been drawn for a week gets a job to flush it, which closes itself once the water meter sees water drawn.
+- Leak sensor batteries, lowest first. The operator's view counts statutory checks that are overdue.
+
+## 0.10.0
+
+- If nobody says they're on an alert: more phones are told (through silent mode), then Luxeia is emailed, and for some alerts it acts by itself (water running with nobody home turns the flat's water off; lights left on in an empty flat are switched off). Each step's timing is a setting for each alert, and every step is in the log.
+- Snooze an alert for a while, or mute one kind of alert for one flat until a date, each with a reason. Urgent water alerts can't be muted.
+- New alerts from the floors: water running with nobody home, frost risk in an empty flat, lights left on in an empty flat, and a welfare check.
+
+## 0.9.0
+
+- Staff roles and floors: Luxeia, facilities manager, technician and contractor, each limited to their floors if chosen. The site controller checks them on everything, so nobody sees or changes more than they should. Contractors see only the flats of the jobs given to them, between their dates.
+- The Staff page: add people with a temporary password (they choose their own when they first sign in), change their role, floors and dates, switch an account off (signed out at once) or remove it. Luxeia can change what each role can do.
+- Jobs: raised from an alert, a flat or by themselves when an alert lasts (each a setting), given to someone (their phone is told), worked to done with notes, every step in the log. On a phone, "Your jobs" with Start, Waiting and Done.
+- Sign out and changing your password are on the phone layout too (More).
+
 ## 0.8.0
 
 - Sends each day's figures (totals and counts, no names) to Luxeia, for the operator's view across all their buildings, and the last 35 days when first set up. A day a floor didn't answer is sent again once it can be.

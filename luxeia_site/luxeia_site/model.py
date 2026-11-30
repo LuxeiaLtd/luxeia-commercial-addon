@@ -42,6 +42,10 @@ DEFAULT_SETTINGS: dict = {
         "offline_minutes": 30,
         "critical_offline_minutes": 10,
         "presence_void_minutes": 5,
+        "running_minutes": 30,     # water running with nobody home
+        "frost": 8,                # an empty flat below this is a frost risk
+        "void_lights_minutes": 60,  # lights on in an empty flat
+        "welfare_days": 3,         # no movement or water in an occupied flat (0: off)
     },
     "void_water": "open",
     # Reports (docs/reports.md): prices and carbon to turn kWh and litres into

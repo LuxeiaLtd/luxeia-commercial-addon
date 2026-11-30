@@ -126,6 +126,9 @@ class Controller:
         self.guard_running: dict[str, bool | None] = {}
         self._http: aiohttp.ClientSession | None = None
         self.pairings: dict[str, dict] = {}  # screen's token → {"code", "expires", "key", "flat"}
+        # Messages to tenants from facilities (docs/messages.md), kept so a restart
+        # or the site NUC being away doesn't lose them
+        self.messages: list[dict] = self.store.read_json("messages.json", [])
         for fid in self.flats:
             rec = self.store.flats.setdefault(fid, rules.new_flat_record(self.settings))
             rec.setdefault("leak", leak.new_state())
@@ -376,6 +379,8 @@ class Controller:
             return
         rec = self.store.flats[fid]
         st = flat_state(self.flats[fid], self.entities[fid], self.states, rec, self.settings, now)
+        self._note_life(rec, st, now)
+        st["messages"] = self.messages_for(fid, now)
         st["alerts"] = alerts.evaluate(st, rec, self.settings, self.conditions[fid], now, self.guard_running.get(fid))
         if not self.ha_ok:
             st["stale"] = True
@@ -386,6 +391,30 @@ class Controller:
                     listener(fid, st)
                 except Exception:
                     log.exception("a live listener failed")
+
+    def _note_life(self, rec: dict, st: dict, now: float) -> None:
+        """When anyone was last seen in a flat: movement or water drawn. For the
+        welfare check; it starts afresh with each tenancy, and is kept (saved at
+        most every 10 minutes) so a restart doesn't forget it. And when water was
+        last drawn at all, for flushing little-used outlets (docs/maintenance.md),
+        counted from when the controller first saw the flat."""
+        if (st["water"].get("flow") or 0) > 0 or not rec.get("last_flow"):
+            rec["last_flow"] = now
+            if now - rec.get("flow_saved", 0) >= 600:
+                rec["flow_saved"] = now
+                self.store.save()
+        st["water"]["last_flow"] = rec["last_flow"]
+        alive = st["environment"].get("presence") is True or (st["water"].get("flow") or 0) > 0
+        if rec.get("occupied"):
+            if not rec.get("life_tenancy"):
+                rec["life_tenancy"], rec["last_life"] = True, now
+                self.store.save()
+            elif alive and now - (rec.get("last_life") or 0) >= 600:
+                rec["last_life"] = now
+                self.store.save()
+        elif rec.get("life_tenancy"):
+            rec["life_tenancy"] = False
+            self.store.save()
 
     async def apply_settings(self, changes: dict, by: str = "site") -> list[str]:
         """Settings changed in the facilities app ({path: value} from the
@@ -402,6 +431,28 @@ class Controller:
         log.info("settings changed by %s: %s", by, json.dumps(changes, sort_keys=True))
         await self.tick()
         return []
+
+    # --- messages to tenants (docs/messages.md) ---------------------------------------
+    def messages_for(self, fid: str, now: float) -> list[dict]:
+        """The messages showing in a flat now: to it, its floor or the whole building."""
+        out = []
+        for m in self.messages:
+            to = m.get("to", "")
+            if to in ("building", f"floor:{self.floor}", f"flat:{fid}") and m.get("from", 0) <= now < m.get("until", 0):
+                out.append({"id": m["id"], "text": m["text"], "level": m.get("level", "info"), "from": m.get("from", 0)})
+        return sorted(out, key=lambda x: (x["level"] != "important", -x["from"]))
+
+    def apply_messages(self, messages: list) -> None:
+        """The site controller's messages (retained on the site bus): kept, and every flat refreshed."""
+        clean = [m for m in messages if isinstance(m, dict) and isinstance(m.get("id"), str) and isinstance(m.get("text"), str)
+                 and isinstance(m.get("until"), (int, float))][:200]
+        if clean == self.messages:
+            return
+        self.messages = clean
+        self.store.write_json("messages.json", clean)
+        now = self.clock()
+        for fid in self.flats:
+            self._refresh(fid, now)
 
     # --- setting up a flat's screen (docs/apps.md › In-flat screen) -------------------
     def new_pairing(self) -> dict | None:

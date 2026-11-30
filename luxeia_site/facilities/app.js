@@ -8,6 +8,8 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const deg = (v) => (v == null ? '–' : `${Number(v).toFixed(Number.isInteger(Number(v)) ? 0 : 1)}°`);
 const watts = (v) => (v == null ? '–' : `${Math.round(v)} W`);
 const MODES = { background: 'Low', normal: 'Normal', boost: 'Boost' };
+const can = (right) => !!(s.me && s.me.rights.includes(right));
+const CLOSED = new Set(['done', 'cancelled']);
 
 const s = {
   me: null,
@@ -19,6 +21,8 @@ const s = {
   log: [],
   onIt: {},           // alert key → who's dealing with it
   renderTimer: null,
+  j: null,            // jobs, from the site controller (only those this person may see)
+  jfilter: '',        // Jobs page: yours, open, overdue, done
 };
 
 // --- talking to the site controller ------------------------------------------------
@@ -39,8 +43,16 @@ async function load() {
   s.b = r;
   s.offset = r.now * 1000 - Date.now();
   s.onIt = Object.fromEntries(r.alerts.filter((a) => a.on_it).map((a) => [a.key, a.on_it]));
+  s.meta = Object.fromEntries(r.alerts.map((a) => [a.key, { snoozed: a.snoozed, escalated: a.escalated, luxeia: a.luxeia, auto: a.auto }]));
   $('building-name').textContent = r.building.name;
+  await loadJobs();
   render();
+}
+
+async function loadJobs() {
+  if (!can('view') && !can('jobs.work') && !can('jobs.manage')) return;
+  const r = await api('GET', '/api/jobs');
+  if (r.ok) s.j = r;
 }
 
 function connect() {
@@ -55,16 +67,28 @@ function connect() {
     else if (m.type === 'floor') Object.assign(s.b.floors.find((f) => f.id === m.data.floor) || {}, m.data);
     else if (m.type === 'occupancy') s.b.occupancy = m.data;
     else if (m.type === 'bus') s.b.bus = m.data.ok;
-    else if (m.type === 'alerts') s.onIt = Object.fromEntries(m.data.filter((a) => a.on_it).map((a) => [a.key, a.on_it]));
+    else if (m.type === 'alerts') {
+      s.onIt = Object.fromEntries(m.data.filter((a) => a.on_it).map((a) => [a.key, a.on_it]));
+      // snoozing, muting and escalation: the building's view has them all
+      clearTimeout(s.reloadTimer);
+      s.reloadTimer = setTimeout(load, 300);
+    }
     else if (m.type === 'settings') s.settingsChanged = true;
     else if (m.type === 'updates') { s.updates = { ok: true, ...m.data }; if (route().page === 'settings') soon(); }
+    else if (m.type === 'job' && s.j) {
+      s.j.jobs = s.j.jobs.filter((x) => x.id !== m.data.id);
+      if (!m.data.gone) s.j.jobs.push(m.data);
+      // a contractor's flats follow their jobs
+      if (!can('view')) load();
+    }
     else if (m.type === 'log') {
       s.log.unshift(m.data);
       if (s.flatLog && m.data.flat === s.flatLog.fid) s.flatLog.entries.unshift(m.data);
     }
     rebuildAlerts();
     // Pages where someone may be typing or reading only get the menu's count updated
-    soon(!['tenancies', 'log', 'settings'].includes(route().page) || m.type === 'log' && route().page === 'log');
+    const typing = ['tenancies', 'log', 'settings', 'staff', 'maintenance', 'messages'].includes(route().page) || (route().page === 'job' && m.type !== 'job');
+    soon(!typing || m.type === 'log' && route().page === 'log');
   };
   ws.onclose = (e) => {
     if (s.ws !== ws) return;
@@ -84,7 +108,13 @@ function rebuildAlerts() {
       do: "Check the floor's NUC has power and network. Its flats keep running as they were." });
   }
   out.sort((a, b) => (a.level !== 'red') - (b.level !== 'red') || (a.since || 0) - (b.since || 0));
-  for (const a of out) { a.key = `${a.floor}:${a.flat}:${a.id}`; a.on_it = s.onIt[a.key]; }
+  for (const a of out) {
+    a.key = `${a.floor}:${a.flat}:${a.id}`;
+    a.on_it = s.onIt[a.key];
+    Object.assign(a, (s.meta || {})[a.key] || {});
+    const mute = (s.b.mutes || []).find((m) => m.flat === a.flat && m.kind === a.id);
+    if (mute) { a.quiet = 'muted'; a.muted = mute; } else if (a.snoozed && a.snoozed.until * 1000 > now().getTime()) a.quiet = 'snoozed';
+  }
   s.b.alerts = out;
 }
 
@@ -120,23 +150,27 @@ function dateText(iso) { return iso ? new Intl.DateTimeFormat('en-GB', { day: 'n
 function todayISO() { return new Intl.DateTimeFormat('en-CA', { timeZone: tz() }).format(now()); }
 
 // Asks for something (a reason, a temperature) in a dialog; resolves with the form's values or null
-function ask({ title, fields, ok = 'Save', danger = false, check }) {
+function ask({ title, fields, ok = 'Save', danger = false, check, noCancel = false }) {
   return new Promise((resolve) => {
     const d = $('dialog');
     $('dialog-title').textContent = title;
     $('dialog-error').textContent = '';
     $('dialog-body').innerHTML = fields.map((f) => f.html || `<label class="field"><span>${esc(f.label)}</span>${
       f.options ? `<select name="${f.name}">${f.options.map((o) => `<option value="${esc(o.value)}"${o.value === f.value ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`
-      : `<input name="${f.name}" type="${f.type || 'text'}" value="${esc(f.value ?? '')}"${f.step ? ` step="${f.step}"` : ''}${f.min != null ? ` min="${f.min}"` : ''}${f.max != null ? ` max="${f.max}"` : ''} autocomplete="off">`}</label>`).join('');
+      : f.textarea ? `<textarea name="${f.name}" rows="${f.rows || 4}" maxlength="2000">${esc(f.value ?? '')}</textarea>`
+      : `<input name="${f.name}" type="${f.type || 'text'}" value="${esc(f.value ?? '')}"${f.step ? ` step="${f.step}"` : ''}${f.min != null ? ` min="${f.min}"` : ''}${f.max != null ? ` max="${f.max}"` : ''}${f.auto ? ` autocomplete="${f.auto}"` : ' autocomplete="off"'}>`}</label>`).join('');
     const okBtn = $('dialog-ok');
     okBtn.textContent = ok;
     okBtn.className = `btn ${danger ? 'btn--red' : 'btn--gold'}`;
+    $('dialog-cancel').hidden = noCancel;
     const done = (v) => { d.close(); $('dialog-form').onsubmit = null; $('dialog-cancel').onclick = null; resolve(v); };
     $('dialog-cancel').onclick = () => done(null);
     d.oncancel = () => done(null);
     $('dialog-form').onsubmit = (e) => {
       e.preventDefault();
-      const values = Object.fromEntries(new FormData($('dialog-form')));
+      const fd = new FormData($('dialog-form'));
+      const values = Object.fromEntries(fd);
+      for (const el of $('dialog-form').querySelectorAll('[data-multi]')) values[el.name] = fd.getAll(el.name);
       const problem = check ? check(values) : '';
       if (problem) { $('dialog-error').textContent = problem; return; }
       done(values);
@@ -158,7 +192,7 @@ async function command(fid, cmd, body = {}, key = '') {
 
 // --- pages -------------------------------------------------------------------------
 function route() {
-  const [, page = 'alerts', id] = location.hash.replace(/^#/, '').split('/');
+  const [, page = can('view') ? 'alerts' : 'jobs', id] = location.hash.replace(/^#/, '').split('/');
   return { page, id: id ? decodeURIComponent(id) : '' };
 }
 
@@ -186,20 +220,29 @@ function render(full = true) {
   if (!s.me) return;
   const { page, id } = route();
   for (const a of document.querySelectorAll('.nav__item')) {
-    const cur = a.dataset.page === page || (page === 'flat' && a.dataset.page === 'flats');
+    if (a.dataset.need) a.hidden = !a.dataset.need.split(' ').some(can);
+    const cur = a.dataset.page === page || (page === 'flat' && a.dataset.page === 'flats') || (page === 'job' && a.dataset.page === 'jobs');
     a.classList.toggle('is-current', cur);
     if (cur) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
   $('clock').textContent = s.b ? `${time(now())} · ${day(now())}` : '';
   $('conn').textContent = s.live === 'down' ? "Reconnecting to the building…" : s.b && !s.b.bus ? 'The site bus is reconnecting…' : '';
-  const reds = s.b ? s.b.alerts.filter((a) => a.level === 'red').length : 0;
-  const all = s.b ? s.b.alerts.length : 0;
+  const reds = s.b ? s.b.alerts.filter((a) => a.level === 'red' && !a.quiet).length : 0;
+  const all = s.b ? s.b.alerts.filter((a) => !a.quiet).length : 0;
   const badge = $('alert-count');
   badge.hidden = !all;
   badge.textContent = all;
   badge.classList.toggle('badge--amber', !reds);
   badge.setAttribute('aria-label', `${all} alert${all === 1 ? '' : 's'}`);
-  $('back').hidden = page !== 'flat';
+  const mine = s.j ? s.j.jobs.filter((x) => x.assignee === s.me.email && !CLOSED.has(x.status)) : [];
+  const jb = $('job-count');
+  jb.hidden = !mine.length;
+  jb.textContent = mine.length;
+  jb.classList.toggle('badge--amber', !mine.some(overdue));
+  jb.setAttribute('aria-label', `${mine.length} job${mine.length === 1 ? '' : 's'} for you`);
+  $('back').hidden = page !== 'flat' && page !== 'job';
+  $('back').href = page === 'job' ? '#/jobs' : '#/flats';
+  $('back').setAttribute('aria-label', page === 'job' ? 'Back to jobs' : 'Back to all flats');
   if (!s.b) { $('title').textContent = 'Opening…'; $('page').innerHTML = ''; return; }
   if (!full) return;
   const keepFocus = document.activeElement && document.activeElement.id;
@@ -209,6 +252,12 @@ function render(full = true) {
   else if (page === 'log') logPage();
   else if (page === 'reports') reportsPage(REPORTS);
   else if (page === 'settings') settingsPage();
+  else if (page === 'jobs') jobsPage();
+  else if (page === 'job') jobPage(id);
+  else if (page === 'staff') staffPage();
+  else if (page === 'maintenance') maintenancePage();
+  else if (page === 'messages') messagesPage();
+  else if (page === 'more') morePage();
   else if (page === 'pair') pairPage(id, location.hash.split('/')[3] || '');
   else alertsPage();
   if (keepFocus && $(keepFocus)) $(keepFocus).focus();
@@ -223,28 +272,90 @@ const REPORTS = {
   setPage: (html) => { $('page').innerHTML = html; },
 };
 
+const NO_MUTE = new Set(['leak', 'water_off', 'floor_offline', 'valve_offline', 'flood_unplugged', 'leak_guard', 'water_running']);
+function escalationText(a) {
+  const out = [];
+  if (a.auto) out.push(`It acted by itself at ${time(new Date(a.auto * 1000))}`);
+  if (a.luxeia) out.push(`Luxeia told at ${time(new Date(a.luxeia * 1000))}`);
+  if (a.escalated) out.push(`More phones told at ${time(new Date(a.escalated * 1000))}`);
+  return out.length ? `<div class="alert__esc">Nobody said they were on it: ${esc(out.join(' · '))}</div>` : '';
+}
+
 function alertsPage() {
   $('title').textContent = 'Alerts';
-  const list = s.b.alerts;
-  if (!list.length) {
-    $('page').innerHTML = `<div class="card empty"><strong>Nothing needs you</strong>Every flat and floor is running as it should.</div>`;
-    return;
-  }
-  const reds = list.filter((a) => a.level === 'red').length;
-  $('page').innerHTML = `<p class="lede">${reds ? `${reds} need${reds === 1 ? 's' : ''} someone now` : 'Nothing urgent'}${list.length > reds ? ` · ${list.length - reds} to look at` : ''}</p>`
-    + list.map((a) => `<div class="alert alert--${a.level}">
+  const live = s.b.alerts.filter((a) => !a.quiet);
+  const quiet = s.b.alerts.filter((a) => a.quiet);
+  const mutesAlone = (s.b.mutes || []).filter((m) => !s.b.alerts.some((a) => a.flat === m.flat && a.id === m.kind));
+  const reds = live.filter((a) => a.level === 'red').length;
+  const top = !live.length
+    ? `<div class="card empty"><strong>Nothing needs you</strong>${quiet.length ? 'Apart from what\'s snoozed or muted below, every' : 'Every'} flat and floor is running as it should.</div>`
+    : `<p class="lede">${reds ? `${reds} need${reds === 1 ? 's' : ''} someone now` : 'Nothing urgent'}${live.length > reds ? ` · ${live.length - reds} to look at` : ''}</p>`
+    + live.map((a) => `<div class="alert alert--${a.level}">
         <span class="alert__bar"></span>
         <div>
           <div class="alert__text">${esc(a.text)}</div>
           <div class="alert__where">${a.flat ? `Flat ${esc(a.flat)} · ` : ''}Floor ${esc(a.floor)}${a.since ? ` · ${esc(ago(a.since))}` : ''}</div>
           <div class="alert__do">${esc(a.do)}</div>
-          ${a.on_it ? `<div class="alert__onit">${esc(a.on_it)} is dealing with it</div>` : ''}
+          ${a.on_it ? `<div class="alert__onit">${esc(a.on_it)} is dealing with it</div>` : escalationText(a)}
         </div>
         <div class="alert__acts">
-          ${a.on_it ? '' : `<button type="button" class="btn btn--gold" data-act="on-it" data-key="${esc(a.key)}">I'm on it</button>`}
+          ${a.on_it || !can('alerts') ? '' : `<button type="button" class="btn btn--gold" data-act="on-it" data-key="${esc(a.key)}">I'm on it</button>`}
           ${a.flat ? `<a class="btn" href="#/flat/${encodeURIComponent(a.flat)}">Open flat ${esc(a.flat)}</a>` : ''}
+          ${jobForAlert(a)}
+          ${can('alerts') ? `<button type="button" class="btn btn--quiet" data-act="alert-snooze" data-key="${esc(a.key)}">Snooze</button>` : ''}
+          ${can('settings') && a.flat && !NO_MUTE.has(a.id) ? `<button type="button" class="btn btn--quiet" data-act="alert-mute" data-key="${esc(a.key)}">Mute</button>` : ''}
         </div>
       </div>`).join('');
+  const quietHtml = quiet.length || mutesAlone.length ? `<section class="quiet" aria-labelledby="quiet-h"><h2 id="quiet-h" class="quiet__head">Snoozed and muted</h2>
+      ${quiet.map((a) => `<div class="quiet__row">
+        <div><strong>${a.flat ? `Flat ${esc(a.flat)}: ` : ''}${esc(a.text)}</strong>
+          <div class="muted small">${a.quiet === 'muted' ? `Muted until ${esc(dateText(a.muted.until))} by ${esc(a.muted.by)}: “${esc(a.muted.reason)}”` : `Snoozed until ${esc(when(a.snoozed.until))} by ${esc(a.snoozed.by)}: “${esc(a.snoozed.reason)}”`}</div></div>
+        ${a.quiet === 'muted' ? (can('settings') ? `<button type="button" class="btn" data-act="alert-unmute" data-id="${esc(a.muted.id)}">Unmute</button>` : '') : (can('alerts') ? `<button type="button" class="btn" data-act="alert-wake" data-key="${esc(a.key)}">Wake it</button>` : '')}
+      </div>`).join('')}
+      ${mutesAlone.map((m) => `<div class="quiet__row"><div><strong>Flat ${esc(m.flat)}: ${esc((s.b.alert_names || {})[m.kind] || m.kind)}</strong>
+        <div class="muted small">Muted until ${esc(dateText(m.until))} by ${esc(m.by)}: “${esc(m.reason)}” (not showing now)</div></div>
+        ${can('settings') ? `<button type="button" class="btn" data-act="alert-unmute" data-id="${esc(m.id)}">Unmute</button>` : ''}</div>`).join('')}
+    </section>` : '';
+  $('page').innerHTML = top + quietHtml;
+}
+
+async function alertsClick(act, el) {
+  if (act === 'alert-snooze') {
+    const a = s.b.alerts.find((x) => x.key === el.dataset.key);
+    if (!a) return true;
+    const hours = a.level === 'red' ? [['0.5', '30 minutes'], ['1', '1 hour'], ['2', '2 hours'], ['4', '4 hours']] : [['1', '1 hour'], ['4', '4 hours'], ['8', '8 hours'], ['24', 'A day']];
+    const v = await ask({ title: `Snooze “${a.text}”${a.flat ? ` in flat ${a.flat}` : ''}?`, ok: 'Snooze it',
+      fields: [{ html: `<p class="note">It stays on this page, apart, and phones aren't reminded or escalated until then. It comes back by itself.${a.level === 'red' ? ' An urgent alert can be snoozed for up to 4 hours.' : ''}</p>` },
+        { name: 'hours', label: 'For', options: hours.map(([v2, l]) => ({ value: v2, label: l })), value: hours[1][0] }, reasonField], check: needReason });
+    if (!v) return true;
+    const r = await api('POST', '/api/alerts/snooze', { key: a.key, hours: parseFloat(v.hours), reason: v.reason });
+    if (r.ok) { toast('Snoozed.'); await load(); } else toast(r.error);
+    return true;
+  }
+  if (act === 'alert-wake') {
+    const r = await api('POST', '/api/alerts/wake', { key: el.dataset.key });
+    if (r.ok) { toast('It\'s back on the list.'); await load(); } else toast(r.error || "That didn't work.");
+    return true;
+  }
+  if (act === 'alert-mute') {
+    const a = s.b.alerts.find((x) => x.key === el.dataset.key);
+    if (!a) return true;
+    const max = new Date(now().getTime() + 90 * 86400000);
+    const v = await ask({ title: `Mute “${a.text}” for flat ${a.flat}?`, ok: 'Mute it',
+      fields: [{ html: '<p class="note">For something known that will last a while (a flat being redecorated, a sensor waiting for a part). Only this kind of alert, only this flat. Urgent alerts about water can\'t be muted.</p>' },
+        { name: 'until', label: 'Until (up to 90 days)', type: 'date', min: todayISO(), max: new Intl.DateTimeFormat('en-CA', { timeZone: tz() }).format(max), value: '' }, reasonField],
+      check: (x) => (!x.until ? 'Choose the date.' : needReason(x)) });
+    if (!v) return true;
+    const r = await api('POST', '/api/alerts/mute', { flat: a.flat, kind: a.id, until: v.until, reason: v.reason });
+    if (r.ok) { toast(`Muted until ${dateText(v.until)}.`); await load(); } else toast(r.error);
+    return true;
+  }
+  if (act === 'alert-unmute') {
+    const r = await api('DELETE', `/api/alerts/mute/${encodeURIComponent(el.dataset.id)}`);
+    if (r.ok) { toast('No longer muted.'); await load(); } else toast(r.error || "That didn't work.");
+    return true;
+  }
+  return false;
 }
 
 function flatClass(fid) {
@@ -292,7 +403,7 @@ function flatPage(fid) {
     <div class="chips">
       <span class="chip ${st.occupied ? 'chip--gold' : ''}">${st.occupied ? 'Occupied' : 'Empty'}</span>
       <span class="chip">Floor ${esc(floorOf(fid))}</span>
-      ${tenancy ? `<span class="chip">Tenancy ${esc(tenancy.ref)} until ${esc(dateText(tenancy.end))}</span>` : '<span class="chip">No tenancy today</span>'}
+      ${!can('tenancies') ? '' : tenancy ? `<span class="chip">Tenancy ${esc(tenancy.ref)} until ${esc(dateText(tenancy.end))}</span>` : '<span class="chip">No tenancy today</span>'}
       ${st.offline ? `<span class="chip chip--red">${st.offline} device${st.offline === 1 ? '' : 's'} not responding</span>` : ''}
     </div>
     ${flatAlerts}
@@ -302,39 +413,39 @@ function flatPage(fid) {
         <dl class="facts"><dt>Valve</dt><dd>${esc({ open: 'On', closed: 'Off', opening: 'Turning on…', closing: 'Turning off…' }[w.valve] || 'Not responding')}</dd>
           <dt>Leak sensor</dt><dd>${w.leak ? 'Wet' : 'Dry'}${w.sensor_battery != null ? ` · battery ${Math.round(w.sensor_battery)}%` : ''}</dd>
           <dt>Flow</dt><dd>${w.flow == null ? '–' : `${w.flow} L/min`}</dd></dl>
-        <div class="actions">${waterOff
+        ${!can('water') ? '' : `<div class="actions">${waterOff
           ? `<button type="button" class="btn btn--gold${pend('water')}" data-act="water-on">Turn the water back on</button>`
-          : `<button type="button" class="btn btn--red${pend('water')}" data-act="water-off">Turn the water off</button>`}</div>
+          : `<button type="button" class="btn btn--red${pend('water')}" data-act="water-off">Turn the water off</button>`}</div>`}
       </section>
       <section class="card" aria-labelledby="c-heat"><h2 id="c-heat">Heating</h2>
         <dl class="facts"><dt>Now</dt><dd>${esc(deg(h.current))}</dd><dt>Set to</dt><dd>${esc(deg(h.target))}${h.heating ? ' · heating' : ''}</dd>
           <dt>Tenant can choose</dt><dd>${h.override && h.override.target != null ? 'No: set by you' : `${esc(deg(h.min))} to ${esc(deg(h.max))}`}</dd>
           ${h.online ? '' : '<dt>Radiator</dt><dd>Not responding</dd>'}</dl>
-        <div class="actions">
+        ${!can('control') ? '' : `<div class="actions">
           <button type="button" class="btn${pend('heat')}" data-act="heat-fixed">Set a temperature</button>
           <button type="button" class="btn${pend('heat')}" data-act="heat-max">Set a maximum</button>
           ${h.override ? `<button type="button" class="btn${pend('heat')}" data-act="heat-clear">Give control back</button>` : ''}
-        </div>
+        </div>`}
       </section>
       <section class="card" aria-labelledby="c-air"><h2 id="c-air">Ventilation</h2>
         <dl class="facts"><dt>Running</dt><dd>${v.online ? esc(MODES[v.mode] || v.mode || '–') : 'Not responding'}${v.boost_until ? ` · boost until ${esc(time(new Date(v.boost_until * 1000)))}` : ''}</dd>
           <dt>Set by</dt><dd>${v.override ? 'You' : st.occupied ? 'The tenant' : 'The empty-flat setting'}</dd></dl>
-        <div class="actions">
+        ${!can('control') ? '' : `<div class="actions">
           <button type="button" class="btn${pend('air')}" data-act="air-set">Set the ventilation</button>
           ${v.override ? `<button type="button" class="btn${pend('air')}" data-act="air-clear">Give control back</button>` : ''}
-        </div>
+        </div>`}
       </section>
       <section class="card" aria-labelledby="c-lights"><h2 id="c-lights">Lights</h2>
-        <div class="toggles">${st.lights.map((l) => `<button type="button" class="toggle${pend(`light:${l.circuit}`)}" data-act="light" data-circuit="${l.circuit}" aria-pressed="${l.on ? 'true' : 'false'}">
+        <div class="toggles">${st.lights.map((l) => `<button type="button" class="toggle${pend(`light:${l.circuit}`)}" data-act="light" data-circuit="${l.circuit}" aria-pressed="${l.on ? 'true' : 'false'}"${can('control') ? '' : ' disabled'}>
           <span>${esc(l.name)}</span><span class="toggle__state">${l.on === null ? 'Not responding' : l.on ? 'On' : 'Off'}</span></button>`).join('')}</div>
-        <button type="button" class="btn${pend('lights')}" data-act="lights-off">All off</button>
+        ${can('control') ? `<button type="button" class="btn${pend('lights')}" data-act="lights-off">All off</button>` : ''}
       </section>
       <section class="card" aria-labelledby="c-screen"><h2 id="c-screen">Screen</h2>
         <p class="note">${st.screen ? 'Set up. It shows "This flat is empty" when nobody lives here, and comes back by itself with the next tenancy.' : 'Not set up yet. The screen shows a code to type in here.'}</p>
-        <div class="actions">
+        ${!can('screens') ? '' : `<div class="actions">
           <button type="button" class="btn${st.screen ? '' : ' btn--gold'}${pend('screen')}" data-act="screen-pair">${st.screen ? 'Set up a replacement' : 'Set up its screen'}</button>
           ${st.screen ? `<button type="button" class="btn btn--red${pend('screen')}" data-act="screen-stop">Stop this screen</button>` : ''}
-        </div>
+        </div>`}
       </section>
       <section class="card" aria-labelledby="c-env"><h2 id="c-env">Inside and power</h2>
         <dl class="facts"><dt>Temperature</dt><dd>${esc(deg(env.temperature))}</dd><dt>Humidity</dt><dd>${env.humidity == null ? '–' : `${Math.round(env.humidity)}%`}</dd>
@@ -342,6 +453,7 @@ function flatPage(fid) {
           <dt>Whole flat</dt><dd>${esc(watts(p.whole_flat))}</dd><dt>Sockets</dt><dd>${esc(watts(p.sockets))}</dd>
           ${Object.entries(p.appliances || {}).map(([k, val]) => `<dt>${esc(k.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()))}</dt><dd>${esc(watts(val))}</dd>`).join('')}</dl>
       </section>
+      ${flatJobsCard(fid)}
       <section class="card" aria-labelledby="c-log"><h2 id="c-log">Recent</h2><ul class="loglist" id="flat-log">${
         s.flatLog && s.flatLog.fid === fid ? (s.flatLog.entries.slice(0, 12).map(logLine).join('') || '<li>Nothing yet.</li>') : '<li>Loading…</li>'}</ul></section>
     </div>`;
@@ -373,13 +485,173 @@ function tenanciesPage() {
   const list = (s.b.tenancies || []).filter((t) => !q || t.flat.includes(q) || t.ref.toLowerCase().includes(q))
     .sort((a, b) => a.flat.localeCompare(b.flat, undefined, { numeric: true }) || a.start.localeCompare(b.start));
   $('page').innerHTML = `<p class="lede">A flat is occupied while a tenancy covers today; its screen and the tenant's access follow.</p>
+    ${importCard()}
     <div class="toolbar"><label><span class="sr">Find</span> <input id="tfilter" type="search" placeholder="Find a flat or reference" value="${esc(s.tfilter || '')}" aria-label="Find a flat or reference"></label>
-      <button type="button" class="btn btn--gold" data-act="tenancy-add">Add a tenancy</button></div>
+      <span class="toolbar__end"><button type="button" class="btn" data-act="t-moveout">Move flats out</button><button type="button" class="btn" data-act="t-import">Import from a spreadsheet</button><button type="button" class="btn btn--gold" data-act="tenancy-add">Add a tenancy</button></span></div>
     ${list.length ? `<table class="table"><thead><tr><th>Flat</th><th>Reference</th><th>From</th><th>To</th><th></th><th></th></tr></thead><tbody>
       ${list.map((t) => `<tr><td><a href="#/flat/${encodeURIComponent(t.flat)}">${esc(t.flat)}</a></td><td>${esc(t.ref)}</td><td>${esc(dateText(t.start))}</td><td>${esc(dateText(t.end))}</td>
         <td>${esc(tenancyStatus(t))}</td><td><button type="button" class="link" data-act="tenancy-edit" data-id="${esc(t.id)}" aria-label="Change tenancy ${esc(t.ref)}">Change</button></td></tr>`).join('')}
-    </tbody></table>` : '<div class="card empty"><strong>No tenancies found</strong></div>'}`;
+    </tbody></table>` : '<div class="card empty"><strong>No tenancies found</strong></div>'}
+    ${turnoverCard()}`;
   $('tfilter').oninput = (e) => { s.tfilter = e.target.value; soon(); };
+}
+
+// --- importing tenancies and moving out (docs/tenancies.md) ----------------------------
+const IMPORT_TONE = { add: ['Will be added', 'gold'], here: ['Already here', ''], problem: ['Not added', 'red'] };
+function importCard() {
+  const p = s.importPreview;
+  if (!p) return '';
+  const rows = [...p.rows].sort((a, b) => (a.result === 'problem' ? 0 : 1) - (b.result === 'problem' ? 0 : 1) || a.line - b.line);
+  return `<section class="card import-card" aria-labelledby="t-imp"><h2 id="t-imp">Import from ${esc(p.name)}</h2>
+    <p class="lede">${p.counts.add} to add${p.counts.here ? ` · ${p.counts.here} already here` : ''}${p.counts.problem ? ` · <strong class="red">${p.counts.problem} with a problem</strong> (fix them in the spreadsheet and import it again, or add them by hand)` : ''}</p>
+    <div class="table-wrap import-rows"><table class="table"><thead><tr><th>Row</th><th>Flat</th><th>Reference</th><th>From</th><th>To</th><th>What happens</th></tr></thead><tbody>
+      ${rows.map((r) => { const [label, tone] = IMPORT_TONE[r.result]; return `<tr class="${r.result === 'problem' ? 'is-problem' : ''}"><td>${r.line}</td><td>${esc(r.flat)}</td><td>${esc(r.ref)}</td><td>${esc(r.start ? dateText(r.start) : '–')}</td><td>${esc(r.end ? dateText(r.end) : '–')}</td>
+        <td><span class="chip${tone ? ` chip--${tone}` : ''}">${label}</span>${r.why && r.result === 'problem' ? ` <span class="import-why">${esc(r.why)}</span>` : ''}</td></tr>`; }).join('')}
+    </tbody></table></div>
+    <div class="actions">${p.counts.add ? `<button type="button" class="btn btn--gold" data-act="t-import-go">Add ${p.counts.add} tenanc${p.counts.add === 1 ? 'y' : 'ies'}</button>` : ''}<button type="button" class="btn" data-act="t-import-cancel">${p.counts.add ? 'Cancel' : 'Close'}</button></div>
+  </section>`;
+}
+
+function turnoverCard() {
+  if (!can('settings') || !s.b.turnover || !s.b.turnover.clean_title) return '';
+  const t = s.b.turnover;
+  const pr = { P1: 'Urgent', P2: 'High', P3: 'Normal', P4: 'Low' };
+  return `<section class="card settings-card" aria-labelledby="t-set"><h2 id="t-set">When flats move out</h2>
+    <p class="note">Moving out ends each flat's tenancy, so the flat goes to its empty-flat settings and the tenant's access stops. It can also raise a job for each flat.</p>
+    <label class="setting" for="tv-on"><span class="setting__label">Raise a job for each flat</span><input id="tv-on" type="checkbox"${t.clean_job ? ' checked' : ''}></label>
+    <label class="setting" for="tv-title"><span class="setting__label">The job</span><input id="tv-title" type="text" maxlength="100" value="${esc(t.clean_title)}"></label>
+    <label class="setting" for="tv-detail"><span class="setting__label">What it involves</span><textarea id="tv-detail" rows="2" maxlength="1000">${esc(t.clean_detail)}</textarea></label>
+    <label class="setting" for="tv-pr"><span class="setting__label">How urgent</span><select id="tv-pr">${Object.entries(pr).map(([k, v]) => `<option value="${k}"${k === t.clean_priority ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
+    <label class="setting" for="tv-days"><span class="setting__label">Due this many days after the move-out</span><span class="unit"><input id="tv-days" type="number" min="0" max="60" step="1" value="${t.clean_days}"><span>days</span></span></label>
+    <div class="actions"><button type="button" class="btn btn--gold" data-act="t-turnover-save">Save</button></div></section>`;
+}
+
+async function moveOutDialog() {
+  const today = todayISO();
+  const current = (s.b.tenancies || []).filter((t) => t.start <= today && t.end >= today);
+  if (!current.length) { toast('No flats have a tenancy today.'); return; }
+  const byFloor = s.b.floors.map((f) => [f.id, current.filter((t) => f.flats.includes(t.flat)).sort((a, b) => a.flat.localeCompare(b.flat, undefined, { numeric: true }))]).filter(([, l]) => l.length);
+  const pick = `<fieldset class="pick"><legend>Flats moving out</legend>${byFloor.map(([fl, l]) => `<div class="pick__floor"><span class="pick__head">Floor ${esc(fl)}</span>
+      ${l.map((t) => `<label class="check"><input type="checkbox" name="flats" value="${esc(t.flat)}" data-multi><span>Flat ${esc(t.flat)} <span class="who">· ${esc(t.ref)}, to ${esc(dateText(t.end))}</span></span></label>`).join('')}</div>`).join('')}</fieldset>`;
+  const job = s.b.turnover && s.b.turnover.clean_job ? ` and a job (“${esc(s.b.turnover.clean_title)}”) is raised for each` : '';
+  const v = await ask({
+    title: 'Move flats out',
+    fields: [
+      { name: 'on', label: 'Empty from', type: 'date', value: today },
+      { html: pick },
+      { name: 'reason', label: 'Why (for the log, optional: end of term, early release)', value: '' },
+      { html: `<p class="note">Each tenancy then ends the day before. The flats go to their empty-flat settings and the tenants' access stops on that day${job}.</p>` },
+    ],
+    ok: 'Move them out',
+    check: (x) => (!(x.flats || []).length ? 'Choose the flats moving out.' : !x.on ? 'Give the day they move out.' : ''),
+  });
+  if (!v) return;
+  const r = await api('POST', '/api/move-out', { flats: v.flats, on: v.on, reason: v.reason });
+  if (r.tenancies) s.b.tenancies = r.tenancies;
+  if (!r.ok && !(r.done || []).length) { toast(r.error || (r.problems || []).join(' ') || "That didn't work."); return; }
+  const jobs = r.done.filter((d) => d.job).map((d) => d.job);
+  toast(`${r.done.length} flat${r.done.length === 1 ? '' : 's'} moved out${jobs.length ? `; ${jobs.length === 1 ? jobs[0] : `${jobs.length} jobs`} raised` : ''}.${r.problems.length ? ` Not moved: ${r.problems.join(' ')}` : ''}`);
+  await loadJobs();
+  render();
+}
+
+async function importDialog() {
+  const v = await ask({
+    title: 'Import tenancies from a spreadsheet',
+    fields: [
+      { html: '<p class="note">Save the spreadsheet as CSV with the columns Flat, Reference, Start and End (Email too, if you have them). Dates like 29/01/2027. <a href="/api/tenancies-template.csv" download>Download an example</a>.</p>' },
+      { html: '<label class="field"><span>The spreadsheet (CSV)</span><input type="file" name="file" accept=".csv,text/csv"></label>' },
+    ],
+    ok: 'Check it',
+    check: (x) => (x.file && x.file.size ? (x.file.size > 2000000 ? 'That file is too big: split it.' : '') : 'Choose the file.'),
+  });
+  if (!v) return;
+  const text = await v.file.text();
+  const r = await api('POST', '/api/tenancies-import', { csv: text });
+  if (!r.ok) { toast(r.error || "That file couldn't be read."); return; }
+  s.importPreview = { ...r, name: v.file.name, text };
+  render();
+  $('t-imp').scrollIntoView({ block: 'start' });
+}
+
+async function tenanciesClick(act) {
+  if (act === 't-moveout') await moveOutDialog();
+  else if (act === 't-import') await importDialog();
+  else if (act === 't-import-cancel') { s.importPreview = null; render(); }
+  else if (act === 't-import-go') {
+    const r = await api('POST', '/api/tenancies-import', { csv: s.importPreview.text, go: true });
+    if (!r.ok) { toast(r.error || "That didn't work."); return true; }
+    s.importPreview = null;
+    const b = await api('GET', '/api/building');
+    if (b.ok) s.b.tenancies = b.tenancies;
+    toast(`${r.added} tenanc${r.added === 1 ? 'y' : 'ies'} added.`);
+    render();
+  } else if (act === 't-turnover-save') {
+    const r = await api('PUT', '/api/turnover', { clean_job: $('tv-on').checked, clean_title: $('tv-title').value, clean_detail: $('tv-detail').value, clean_priority: $('tv-pr').value, clean_days: Number($('tv-days').value) });
+    if (r.ok) { s.b.turnover = r.turnover; toast('Saved.'); render(); } else toast(r.error);
+  } else return false;
+  return true;
+}
+
+// --- messages to tenants' screens (docs/messages.md) -----------------------------------
+function toWords(to) { return to === 'building' ? 'Every flat' : to.startsWith('floor:') ? `Floor ${to.slice(6)}` : `Flat ${to.slice(5)}`; }
+function messagesPage() {
+  $('title').textContent = 'Messages';
+  if (!s.msgs) {
+    $('page').innerHTML = '<p class="lede">Loading…</p>';
+    api('GET', '/api/messages').then((r) => { if (route().page !== 'messages') return; if (r.ok) { s.msgs = r; render(); } else $('page').innerHTML = `<div class="card empty"><strong>Messages can't be opened</strong>${esc(r.error || '')}</div>`; });
+    return;
+  }
+  const groups = [['showing', 'Showing now'], ['scheduled', 'Starting later'], ['ended', 'Ended']];
+  const row = (m) => `<li class="msg${m.level === 'important' ? ' msg--important' : ''}" data-msg="${esc(m.id)}">
+      <div class="msg__top"><strong>${esc(toWords(m.to))}</strong>${m.level === 'important' ? '<span class="chip chip--gold">Important</span>' : ''}
+        <span class="msg__when">${m.status === 'ended' ? `Ended ${esc(when(m.ended || m.until))}${m.ended_by ? ` by ${esc(m.ended_by)}` : ''}` : m.status === 'scheduled' ? `From ${esc(when(m.from))} until ${esc(when(m.until))}` : `Until ${esc(when(m.until))}`}</span></div>
+      <p class="msg__text">${esc(m.text)}</p>
+      <div class="msg__foot"><span class="who">Sent by ${esc(m.by)} · ${esc(when(m.at))}</span>${m.status !== 'ended' ? `<button type="button" class="btn btn--quiet-red" data-act="msg-end" aria-label="Take down the message to ${esc(toWords(m.to))}">Take it down</button>` : ''}</div></li>`;
+  $('page').innerHTML = `<p class="lede">Messages show on the flats' screens until their end time; a tenant taps one to read it all. Important ones stay up until they end.</p>
+    <div class="toolbar"><span></span><span class="toolbar__end"><button type="button" class="btn btn--gold" data-act="msg-new">Send a message</button></span></div>
+    ${groups.map(([k, label]) => { const l = s.msgs.messages.filter((m) => m.status === k).slice(0, k === 'ended' ? 20 : undefined); return k !== 'ended' || l.length ? `<section class="card" aria-labelledby="m-${k}"><h2 id="m-${k}">${label}${l.length ? ` <span class="count">${l.length}</span>` : ''}</h2>
+      ${l.length ? `<ul class="msgs">${l.map(row).join('')}</ul>` : `<p class="note">${k === 'showing' ? 'No messages on the screens right now.' : 'None.'}</p>`}</section>` : ''; }).join('')}`;
+}
+
+function localInput(sec) {
+  const d = new Date(sec * 1000);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+async function messageDialog() {
+  const opts = whereOptions().map((o) => ({ value: o.value, label: o.value === 'building' ? 'Every flat in the building' : o.value.startsWith('floor:') ? `Every flat on floor ${o.value.slice(6)}` : o.label }));
+  const nowSec = now().getTime() / 1000;
+  const v = await ask({
+    title: 'Send a message to the screens',
+    fields: [
+      { name: 'to', label: 'Who it\'s for', options: opts, value: opts[0].value },
+      { name: 'level', label: 'How it shows', options: [{ value: 'info', label: 'Information (goes once read)' }, { value: 'important', label: 'Important (stays until it ends)' }], value: 'info' },
+      { name: 'text', label: 'The message (up to 400 characters)', textarea: true, rows: 4 },
+      { name: 'from', label: 'Show from (leave empty: now)', type: 'datetime-local', value: '' },
+      { name: 'until', label: 'Until', type: 'datetime-local', value: localInput(nowSec + 86400) },
+      { html: '<p class="note">Plain words, as the tenants will read them. It\'s logged with your name.</p>' },
+    ],
+    ok: 'Send it',
+    check: (x) => (!x.text.trim() ? 'Write the message.' : x.text.trim().length > 400 ? 'Keep it to 400 characters, so it fits on the screen.' : !x.until ? 'Say until when.' : ''),
+  });
+  if (!v) return;
+  const r = await api('POST', '/api/messages', v);
+  if (!r.ok) { toast(r.error || "That couldn't be sent."); return; }
+  s.msgs = r;
+  toast(r.message.status === 'showing' ? `Sent: on the screens of ${toWords(r.message.to).toLowerCase()} now.` : `Saved: it shows from ${when(r.message.from)}.`);
+  render();
+}
+
+async function messagesClick(act, el) {
+  if (act === 'msg-new') await messageDialog();
+  else if (act === 'msg-end') {
+    const id = el.closest('[data-msg]').dataset.msg;
+    const r = await api('POST', `/api/messages/${id}/end`);
+    if (r.ok) { s.msgs = r; toast('Taken off the screens.'); render(); } else toast(r.error);
+  } else return false;
+  return true;
 }
 
 async function logPage() {
@@ -456,6 +728,17 @@ async function settingsPage() {
           <td><span class="m-label" aria-hidden="true">Remind every</span><span class="unit"><input type="number" data-f="repeat" min="0" max="1440" step="1" value="${r.repeat}" aria-label="Minutes between reminders for ${esc(n.names[k])} (0 for none)"><span>min</span></span></td>
         </tr>`).join('')}
       </tbody></table></div>
+      <h3 class="sub" id="s-escalate">If nobody says they're on it</h3>
+      <p class="note">Counted from when the alert is raised; 0 means never. Luxeia is emailed by Luxeia's update server${n.luxeia_ready ? '' : ' (once this building is set up with it)'}. Acting by itself happens only if nobody has said they're on it.</p>
+      <div class="table-wrap"><table class="table rules" aria-describedby="s-escalate"><thead><tr><th>Alert</th><th>Tell</th><th>After</th><th>Tell Luxeia after</th><th>Act by itself after</th></tr></thead><tbody>
+        ${Object.entries(n.rules).map(([k, r]) => `<tr data-esc="${esc(k)}">
+          <td class="rules__name">${esc(n.names[k])}</td>
+          <td><span class="m-label" aria-hidden="true">Tell</span><select data-f="escalate_to" aria-label="Who's told when nobody is on ${esc(n.names[k])}"><option value="all">Every phone</option>${phones.map(([id, name]) => `<option value="${esc(id)}"${!r.escalate_to.includes('all') && r.escalate_to[0] === id ? ' selected' : ''}>${esc(name)}</option>`).join('')}</select></td>
+          <td><span class="m-label" aria-hidden="true">After</span><span class="unit"><input type="number" data-f="escalate" min="0" max="10080" step="1" value="${r.escalate}" aria-label="Minutes before more phones are told about ${esc(n.names[k])} (0 for never)"><span>min</span></span></td>
+          <td><span class="m-label" aria-hidden="true">Tell Luxeia after</span><span class="unit"><input type="number" data-f="luxeia" min="0" max="10080" step="1" value="${r.luxeia}" aria-label="Minutes before Luxeia is told about ${esc(n.names[k])} (0 for never)"><span>min</span></span></td>
+          <td>${n.can_act[k] ? `<span class="m-label" aria-hidden="true">Act by itself after</span><span class="unit"><input type="number" data-f="auto" min="0" max="10080" step="1" value="${r.auto}" aria-label="Minutes before it ${esc(n.can_act[k])} by itself for ${esc(n.names[k])} (0 for never)"><span>min</span></span> <span class="muted small">${esc(n.can_act[k])}</span>` : '<span class="muted small">–</span>'}</td>
+        </tr>`).join('')}
+      </tbody></table></div>
       <div class="options">
         <label class="check"><input type="checkbox" id="opt-tell"${n.options.tell_others_when_on_it ? ' checked' : ''}> Tell everyone when someone says they're on it</label>
         <label class="field"><span>When an alert is resolved</span><select id="opt-resolved">${[['tell', 'Tell the phones it\'s resolved'], ['remove', 'Remove the notification'], ['nothing', 'Do nothing']].map(([v, l]) => `<option value="${v}"${n.options.when_resolved === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
@@ -464,10 +747,498 @@ async function settingsPage() {
       <button type="button" class="btn btn--gold" data-act="save-notify">Save phone alerts</button>
     </section>
     ${updatesCard()}
+    ${jobsSettingsCard()}
     ${groups.map((g) => `<section class="card settings-card" aria-labelledby="g-${esc(g)}"><h2 id="g-${esc(g)}">${esc(g)}</h2>
       ${s.settings.schema.filter((x) => x.group === g).map(fieldFor).join('')}</section>`).join('')}
     <div class="actions"><button type="button" class="btn btn--gold" data-act="save-settings">Save building settings</button>
       <button type="button" class="btn" data-act="reset-settings">Back to the defaults</button></div>`;
+}
+
+// --- jobs (docs/staff-and-jobs.md) ---------------------------------------------------
+const PR_TONE = { P1: 'red', P2: 'amber', P3: '', P4: '' };
+function overdue(j) { return !CLOSED.has(j.status) && j.due * 1000 < now().getTime(); }
+function jobWhere(j) { return j.flat ? `Flat ${j.flat}` : j.floor ? `Floor ${j.floor}` : 'The whole building'; }
+function dueText(j) {
+  if (j.status === 'done') return `Done ${when(j.closed)}`;
+  if (j.status === 'cancelled') return `Cancelled ${when(j.closed)}`;
+  return overdue(j) ? `Overdue: was due ${when(j.due)}` : `Due ${when(j.due)}`;
+}
+function prChip(j) { return `<span class="chip chip--${PR_TONE[j.priority] || 'plain'}">${esc(s.j.priorities[j.priority])}</span>`; }
+function jobLink(j) { return `#/job/${encodeURIComponent(j.id)}`; }
+function canWork(j) { return j.assignee === s.me.email && can('jobs.work') && !CLOSED.has(j.status); }
+
+function jobForAlert(a) {
+  if (!s.j || !a.flat) return '';
+  const j = s.j.jobs.find((x) => x.alert_key === a.key && !CLOSED.has(x.status));
+  if (j) return `<a class="btn" href="${jobLink(j)}">Job ${esc(j.id)}</a>`;
+  return can('jobs.manage') ? `<button type="button" class="btn" data-act="job-from-alert" data-key="${esc(a.key)}">Make a job</button>` : '';
+}
+
+function flatJobsCard(fid) {
+  if (!s.j) return '';
+  const list = s.j.jobs.filter((j) => j.flat === fid && !CLOSED.has(j.status));
+  if (!list.length && !can('jobs.manage')) return '';
+  return `<section class="card" aria-labelledby="c-jobs"><h2 id="c-jobs">Jobs</h2>
+    ${list.length ? `<ul class="joblist">${list.map((j) => `<li><a href="${jobLink(j)}">${esc(j.id)} · ${esc(j.title)}</a><span>${esc(s.j.statuses[j.status])} · ${esc(dueText(j))}</span></li>`).join('')}</ul>` : '<p class="note">No jobs open for this flat.</p>'}
+    ${can('jobs.manage') ? `<div class="actions"><button type="button" class="btn" data-act="job-new" data-where="flat:${esc(fid)}">Raise a job</button></div>` : ''}</section>`;
+}
+
+function jobsPage() {
+  $('title').textContent = 'Jobs';
+  if (!s.j) { $('page').innerHTML = '<p class="lede">Loading…</p>'; loadJobs().then(() => route().page === 'jobs' && render()); return; }
+  const all = s.j.jobs;
+  const mine = all.filter((j) => j.assignee === s.me.email && !CLOSED.has(j.status));
+  const open = all.filter((j) => !CLOSED.has(j.status));
+  const late = open.filter(overdue);
+  const done = all.filter((j) => CLOSED.has(j.status));
+  const filters = [['yours', 'Yours', mine], ...(can('view') || can('jobs.manage') ? [['open', 'All open', open], ['overdue', 'Overdue', late]] : []), ['done', 'Done', done.filter((j) => can('view') || j.assignee === s.me.email)]];
+  if (!s.jfilter || !filters.some(([k]) => k === s.jfilter)) s.jfilter = mine.length || filters.length === 2 ? 'yours' : 'open';
+  const q = (s.jq || '').trim().toLowerCase();
+  let list = filters.find(([k]) => k === s.jfilter)[2];
+  if (q) list = list.filter((j) => `${j.id} ${j.title} ${j.flat} ${j.assignee_name}`.toLowerCase().includes(q));
+  list = [...list].sort(s.jfilter === 'done' ? (a, b) => b.closed - a.closed : (a, b) => a.priority.localeCompare(b.priority) || a.due - b.due);
+  $('page').innerHTML = `<p class="lede">${mine.length ? `${mine.length} job${mine.length === 1 ? '' : 's'} for you` : 'No jobs for you right now'}${can('view') ? ` · ${open.length} open in all${late.length ? ` · <strong class="red">${late.length} overdue</strong>` : ''}` : ''}</p>
+    <div class="toolbar">
+      <div class="seg" role="group" aria-label="Show">${filters.map(([k, label, l]) => `<button type="button" class="seg__btn" data-act="jobs-filter" data-f="${k}" aria-pressed="${s.jfilter === k}">${label} <span class="count">${l.length}</span></button>`).join('')}</div>
+      <span class="toolbar__end"><label><span class="sr">Find a job</span><input id="jq" type="search" placeholder="Find a job, flat or person" value="${esc(s.jq || '')}" aria-label="Find a job, flat or person"></label>
+      ${can('jobs.manage') ? '<button type="button" class="btn btn--gold" data-act="job-new">Raise a job</button>' : ''}</span>
+    </div>
+    ${list.length ? `<div class="jobs">${list.map((j) => `<a class="job${overdue(j) ? ' job--late' : ''} job--${j.priority}" href="${jobLink(j)}">
+        <span class="job__top">${prChip(j)}<span class="job__id">${esc(j.id)}</span><span class="job__status">${esc(s.j.statuses[j.status])}</span></span>
+        <span class="job__title">${esc(j.title)}</span>
+        <span class="job__meta">${esc(jobWhere(j))} · ${esc(j.assignee_name || 'Not given out')} · <span class="${overdue(j) ? 'red' : ''}">${esc(dueText(j))}</span></span>
+      </a>`).join('')}</div>`
+    : `<div class="card empty"><strong>${s.jfilter === 'yours' ? 'Nothing for you' : s.jfilter === 'overdue' ? 'Nothing overdue' : 'No jobs here'}</strong>${s.jfilter === 'yours' ? 'Jobs given to you show here.' : ''}</div>`}`;
+  $('jq').oninput = (e) => { s.jq = e.target.value; soon(); };
+}
+
+function jobPage(id) {
+  if (!s.j) { $('page').innerHTML = '<p class="lede">Loading…</p>'; loadJobs().then(() => route().page === 'job' && render()); return; }
+  const j = s.j.jobs.find((x) => x.id === id);
+  $('title').textContent = id;
+  if (!j) { $('page').innerHTML = '<div class="card empty"><strong>That job isn\'t one of yours</strong>It may have been given to someone else.</div>'; return; }
+  const manage = can('jobs.manage');
+  const work = canWork(j);
+  const closed = CLOSED.has(j.status);
+  const flatLink = j.flat && s.b.flats[j.flat] !== undefined ? `<a href="#/flat/${encodeURIComponent(j.flat)}">Flat ${esc(j.flat)}</a>` : esc(jobWhere(j));
+  const acts = [];
+  if (work && j.status !== 'in_progress') acts.push('<button type="button" class="btn btn--gold btn--big" data-act="job-start">Start</button>');
+  if (work && j.status !== 'waiting') acts.push('<button type="button" class="btn btn--big" data-act="job-wait">Waiting</button>');
+  if (work || (manage && !closed)) acts.push('<button type="button" class="btn btn--big" data-act="job-done">Done</button>');
+  if (manage && !closed) acts.push('<button type="button" class="btn" data-act="job-give">Give to…</button>');
+  if (manage) acts.push('<button type="button" class="btn" data-act="job-edit">Change</button>');
+  if (manage && !closed) acts.push('<button type="button" class="btn btn--quiet-red" data-act="job-cancel">Cancel the job</button>');
+  if (manage && closed) acts.push('<button type="button" class="btn" data-act="job-reopen">Open it again</button>');
+  const mayNote = manage || (j.assignee === s.me.email && can('jobs.work'));
+  $('page').innerHTML = `
+    <div class="card job-card">
+      <div class="chips">${prChip(j)}<span class="chip${closed ? '' : ' chip--gold'}">${esc(s.j.statuses[j.status])}</span><span class="chip${overdue(j) ? ' chip--red' : ''}">${esc(dueText(j))}</span></div>
+      <h2 class="job-card__title">${esc(j.title)}</h2>
+      ${j.detail ? `<p class="job-card__detail">${esc(j.detail)}</p>` : ''}
+      <dl class="facts"><dt>Where</dt><dd>${flatLink}</dd><dt>Given to</dt><dd>${esc(j.assignee_name || 'Nobody yet')}</dd>
+        <dt>Raised</dt><dd>${esc(when(j.created))} by ${esc(j.by)} · ${esc(s.j.sources[j.source] || j.source)}</dd>
+        ${j.closed ? `<dt>${j.status === 'done' ? 'Done' : 'Cancelled'}</dt><dd>${esc(when(j.closed))} by ${esc(j.closed_by)}</dd>` : ''}</dl>
+      ${acts.length ? `<div class="actions job-actions">${acts.join('')}</div>` : ''}
+    </div>
+    <section class="card" aria-labelledby="j-notes"><h2 id="j-notes">Notes</h2>
+      ${j.notes.length ? `<ul class="loglist">${[...j.notes].reverse().map((n) => `<li><time>${esc(when(n.at))}</time><span></span><span>${esc(n.text)} <span class="who">· ${esc(n.by)}</span></span></li>`).join('')}</ul>` : '<p class="note">No notes yet.</p>'}
+      ${mayNote ? `<label class="field"><span>Add a note</span><textarea id="job-note" rows="3" maxlength="2000" placeholder="What you found, what you did, what's needed"></textarea></label>
+        <div class="actions"><button type="button" class="btn" data-act="job-note">Add the note</button></div>` : ''}
+    </section>`;
+}
+
+function whereOptions() {
+  const opts = [];
+  if (!s.me.scope.length) opts.push({ value: 'building', label: 'The whole building' });
+  for (const f of s.b.floors) {
+    opts.push({ value: `floor:${f.id}`, label: `Floor ${f.id} (the floor itself)` });
+    for (const fid of f.flats) opts.push({ value: `flat:${fid}`, label: `Flat ${fid}` });
+  }
+  return opts;
+}
+function workerOptions(where) {
+  const floor = where.startsWith('flat:') ? floorOf(where.slice(5)) : where.startsWith('floor:') ? where.slice(6) : '';
+  return [{ value: '', label: 'Nobody yet' }, ...s.j.workers.filter((w) => w.active && (!w.scope.length || w.scope.includes(floor)) && !(where === 'building' && w.role_label === 'Contractor'))
+    .map((w) => ({ value: w.email, label: `${w.name} · ${w.company || w.role_label}` }))];
+}
+const isoOf = (sec) => new Intl.DateTimeFormat('en-CA', { timeZone: tz() }).format(new Date(sec * 1000));
+
+async function jobDialog(job, preset = {}) {
+  const where = job ? (job.flat ? `flat:${job.flat}` : job.floor ? `floor:${job.floor}` : 'building') : preset.where || (s.me.scope.length ? `floor:${s.me.scope[0]}` : 'building');
+  const fields = [
+    { name: 'title', label: 'What needs doing', value: job ? job.title : preset.title || '' },
+    { name: 'where', label: 'Where', options: whereOptions(), value: where },
+    { name: 'priority', label: 'How urgent', options: Object.entries(s.j.priorities).map(([k, v]) => ({ value: k, label: `${v} (${Math.round(s.j.settings.due_hours[k] / 24 * 10) / 10 >= 1 ? `${Math.round(s.j.settings.due_hours[k] / 24 * 10) / 10} days` : `${s.j.settings.due_hours[k]} hours`})` })), value: job ? job.priority : preset.priority || 'P3' },
+    { name: 'due', label: 'Due by (leave empty: by how urgent it is)', type: 'date', value: job ? isoOf(job.due) : '' },
+    ...(job ? [] : [{ name: 'assignee', label: 'Give it to', options: workerOptions(where), value: '' }]),
+    { name: 'source', label: 'Where it came from', options: Object.entries(s.j.sources).filter(([k]) => k !== 'rule' || (job && job.source === 'rule')).map(([k, v]) => ({ value: k, label: v })), value: job ? job.source : preset.source || 'resident' },
+    { name: 'detail', label: 'Details', textarea: true, value: job ? job.detail : preset.detail || '' },
+  ];
+  const v = await ask({ title: job ? `Change ${job.id}` : 'Raise a job', fields, ok: job ? 'Save' : 'Raise it', check: (x) => (x.title.trim() ? '' : 'Say what needs doing.') });
+  if (!v) return;
+  if (!v.due) delete v.due;
+  const r = await api(job ? 'PUT' : 'POST', job ? `/api/jobs/${job.id}` : '/api/jobs', { ...v, ...(preset.alert_key ? { alert_key: preset.alert_key } : {}) });
+  if (!r.ok) { toast(r.error || "That couldn't be saved."); return; }
+  s.j = r;
+  toast(job ? `${r.job.id} saved.` : `${r.job.id} raised${r.job.assignee_name ? ` and given to ${r.job.assignee_name}` : ''}.`);
+  if (!job) location.hash = jobLink(r.job); else render();
+}
+
+async function jobUpdate(j, body, said) {
+  const r = await api('PUT', `/api/jobs/${j.id}`, body);
+  if (!r.ok) { toast(r.error || "That didn't work."); return false; }
+  s.j = r;
+  toast(said);
+  render();
+  return true;
+}
+
+// --- planned maintenance and compliance (docs/maintenance.md) ----------------------
+const CHECK_STATUS = { overdue: ['Overdue', 'red'], soon: ['Due soon', 'amber'], never: ['Not recorded yet', ''], ok: ['Up to date', ''] };
+const CHECK_ORDER = { overdue: 0, soon: 1, never: 2, ok: 3 };
+function checkWhere(c) { return c.where === 'building' ? 'Whole building' : c.where.startsWith('flat:') ? `Flat ${c.where.slice(5)}` : `Floor ${c.where.slice(6)}`; }
+function everyText(n) {
+  if (n % 365 === 0 || n === 1826) return n === 365 ? 'Every year' : `Every ${Math.round(n / 365)} years`;
+  if (n === 30 || n === 31) return 'Every month';
+  if (n === 91 || n === 92) return 'Every 3 months';
+  if (n === 182 || n === 183) return 'Every 6 months';
+  if (n % 7 === 0) return n === 7 ? 'Every week' : `Every ${n / 7} weeks`;
+  return n === 1 ? 'Every day' : `Every ${n} days`;
+}
+
+async function loadMaintenance() {
+  const r = await api('GET', '/api/maintenance');
+  if (r.ok) s.m = r;
+  return r;
+}
+
+function maintenancePage() {
+  $('title').textContent = 'Maintenance';
+  if (!s.m) {
+    $('page').innerHTML = '<p class="lede">Loading…</p>';
+    loadMaintenance().then((r) => { if (route().page !== 'maintenance') return; if (r.ok) render(); else $('page').innerHTML = `<div class="card empty"><strong>The register can't be opened</strong>${esc(r.error || '')}</div>`; });
+    return;
+  }
+  const m = s.m;
+  const manage = can('maintenance');
+  const checks = [...m.checks].sort((a, b) => CHECK_ORDER[a.status] - CHECK_ORDER[b.status] || a.due.localeCompare(b.due) || a.task.localeCompare(b.task));
+  const n = (st) => checks.filter((c) => c.status === st).length;
+  const statLate = checks.filter((c) => c.status === 'overdue' && c.statutory).length;
+  const low = m.batteries.filter((b) => b.low);
+  const flushJob = (fid) => s.j && s.j.jobs.find((j) => j.flush && j.flat === fid && !CLOSED.has(j.status));
+  const checkJob = (c) => s.j && s.j.jobs.find((j) => j.check_id === c.id && !CLOSED.has(j.status));
+  const tile = (label, value, sub, tone) => `<div class="tile${tone ? ` tile--${tone}` : ''}"><span class="tile__label">${esc(label)}</span><strong class="tile__value">${value}</strong><span class="tile__sub">${sub}</span></div>`;
+  s.mfilter = s.mfilter || 'all';
+  const shown = checks.filter((c) => s.mfilter === 'all' || (s.mfilter === 'todo' ? c.status !== 'ok' : c.statutory));
+  $('page').innerHTML = `<p class="lede">${statLate ? `<strong class="red">${statLate} statutory check${statLate === 1 ? '' : 's'} overdue</strong> · ` : ''}${checks.length} checks in the register · reminders ${m.settings.remind_days} days before</p>
+    <div class="tiles">
+      ${tile('Overdue', n('overdue'), statLate ? `${statLate} statutory` : 'past their date', n('overdue') ? 'bad' : '')}
+      ${tile('Due soon', n('soon'), `within ${m.settings.remind_days} days`, n('soon') ? 'warn' : '')}
+      ${tile('Not recorded yet', n('never'), 'give the date last done', '')}
+      ${tile('Outlets to flush', m.flush.length, `no water for ${m.settings.stagnation_days} days`, m.flush.length ? 'warn' : '')}
+      ${tile('Batteries low', low.length, m.batteries.length ? `of ${m.batteries.length} leak sensors` : 'none reporting yet', low.some((b) => b.critical) ? 'bad' : low.length ? 'warn' : '')}
+    </div>
+    <section class="card" aria-labelledby="m-reg"><h2 id="m-reg">The register</h2>
+      <p class="note">Every recurring check, when it's next due and who looks after it. A check's job is raised by itself ${m.settings.remind_days} days before it's due; finishing the job records it here. These are a starting point: change them to match the building's own risk assessments.</p>
+      <div class="toolbar">
+        <div class="seg" role="group" aria-label="Show">${[['all', 'All', checks.length], ['todo', 'Needs doing', checks.filter((c) => c.status !== 'ok').length], ['statutory', 'Statutory', checks.filter((c) => c.statutory).length]]
+          .map(([k, label, c]) => `<button type="button" class="seg__btn" data-act="mt-filter" data-f="${k}" aria-pressed="${s.mfilter === k}">${label} <span class="count">${c}</span></button>`).join('')}</div>
+        <span class="toolbar__end"><a class="btn" href="/api/maintenance.csv" download>Download the register (CSV)</a>${manage ? '<button type="button" class="btn btn--gold" data-act="mt-add">Add a check</button>' : ''}</span>
+      </div>
+      ${shown.length ? `<div class="table-wrap"><table class="table register"><thead><tr><th>Check</th><th>Where</th><th>How often</th><th>Last done</th><th>Next due</th><th>Status</th><th><span class="sr">Actions</span></th></tr></thead><tbody>
+        ${shown.map((c) => { const [label, tone] = CHECK_STATUS[c.status]; const job = checkJob(c); return `<tr data-check="${esc(c.id)}">
+          <td class="register__task"><strong>${esc(c.task)}</strong>${c.statutory ? ' <span class="chip">Statutory</span>' : ''}${c.scope ? `<span class="register__scope">${esc(c.scope)}</span>` : ''}${c.owner_name ? `<span class="register__scope">Looked after by ${esc(c.owner_name)}</span>` : ''}</td>
+          <td><span class="m-label" aria-hidden="true">Where: </span>${esc(checkWhere(c))}</td>
+          <td><span class="m-label" aria-hidden="true">How often: </span>${esc(everyText(c.every))}</td>
+          <td><span class="m-label" aria-hidden="true">Last done: </span>${c.last ? esc(dateText(c.last)) : '–'}</td>
+          <td><span class="m-label" aria-hidden="true">Next due: </span>${c.last ? esc(dateText(c.due)) : '–'}</td>
+          <td><span class="chip${tone ? ` chip--${tone}` : ''}">${label}</span>${job ? ` <a href="${jobLink(job)}">${esc(job.id)}</a>` : ''}</td>
+          <td class="register__acts">${manage ? `<button type="button" class="btn" data-act="mt-record" aria-label="Record ${esc(c.task)} as done">Record it</button><button type="button" class="btn" data-act="mt-edit" aria-label="Change ${esc(c.task)}">Change</button>` : ''}<button type="button" class="btn" data-act="mt-history" aria-label="History of ${esc(c.task)}">History${c.count ? ` (${c.count})` : ''}</button>${manage ? `<button type="button" class="btn btn--quiet-red" data-act="mt-remove" aria-label="Remove ${esc(c.task)}">Remove</button>` : ''}</td>
+        </tr>`; }).join('')}</tbody></table></div>` : '<div class="empty"><strong>Nothing here</strong>Every check is up to date.</div>'}
+    </section>
+    <section class="card" aria-labelledby="m-flush"><h2 id="m-flush">Outlets to flush</h2>
+      <p class="note">Flats where the water meter has seen no water drawn for ${m.settings.stagnation_days} days or more: water standing in the pipes is a legionella risk. ${m.settings.flush_jobs ? 'Each gets a job, which closes itself once water is drawn.' : 'Jobs for these are switched off in the settings below.'}</p>
+      ${m.flush.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Flat</th><th>Last water drawn</th><th>The flat</th><th>Job</th></tr></thead><tbody>
+        ${m.flush.map((x) => { const j = flushJob(x.flat); return `<tr><td><a href="#/flat/${encodeURIComponent(x.flat)}">Flat ${esc(x.flat)}</a></td><td><span class="m-label" aria-hidden="true">Last water drawn: </span>${esc(when(x.last_flow))} (${x.days} days)</td><td>${x.occupied ? 'Occupied' : 'Empty'}</td><td>${j ? `<a href="${jobLink(j)}">${esc(j.id)}</a>` : '–'}</td></tr>`; }).join('')}
+      </tbody></table></div>` : '<p class="note"><strong>None.</strong> Water has been drawn in every flat recently.</p>'}
+    </section>
+    <section class="card" aria-labelledby="m-bat"><h2 id="m-bat">Leak sensor batteries</h2>
+      ${m.batteries.length ? `<p class="note">Lowest first. ${low.length ? `${low.length} low: change ${low.length === 1 ? 'it' : 'them'} before the sensor stops reporting.` : 'None are low.'}</p>
+        <ul class="batteries">${m.batteries.slice(0, s.mbatAll ? undefined : 8).map((b) => `<li class="${b.critical ? 'red' : b.low ? 'amber' : ''}"><a href="#/flat/${encodeURIComponent(b.flat)}">Flat ${esc(b.flat)}</a><span class="battery" role="img" aria-label="${b.battery}%"><span class="battery__fill" data-pct="${b.battery}"></span></span><span>${b.battery}%</span></li>`).join('')}</ul>
+        ${m.batteries.length > 8 ? `<div class="actions"><button type="button" class="btn" data-act="mt-batteries">${s.mbatAll ? 'Show the lowest only' : `Show all ${m.batteries.length}`}</button></div>` : ''}`
+      : '<p class="note">No leak sensors are reporting their batteries yet.</p>'}
+    </section>
+    ${can('settings') ? `<section class="card settings-card" aria-labelledby="m-set"><h2 id="m-set">Maintenance settings</h2>
+      <label class="setting" for="mt-remind"><span class="setting__label">Raise a check's job this many days before it's due</span><span class="unit"><input id="mt-remind" type="number" min="0" max="90" step="1" value="${m.settings.remind_days}"><span>days</span></span></label>
+      <label class="setting" for="mt-auto"><span class="setting__label">Raise jobs for checks coming due</span><input id="mt-auto" type="checkbox"${m.settings.auto_jobs ? ' checked' : ''}></label>
+      <label class="setting" for="mt-stag"><span class="setting__label">Flush a flat's outlets after no water for</span><span class="unit"><input id="mt-stag" type="number" min="0.5" max="60" step="0.5" value="${m.settings.stagnation_days}"><span>days</span></span></label>
+      <label class="setting" for="mt-flush"><span class="setting__label">Raise a job for each flat to flush</span><input id="mt-flush" type="checkbox"${m.settings.flush_jobs ? ' checked' : ''}></label>
+      <div class="actions"><button type="button" class="btn btn--gold" data-act="mt-settings">Save maintenance settings</button></div></section>` : ''}`;
+  for (const f of document.querySelectorAll('.battery__fill')) f.style.width = `${Math.max(0, Math.min(100, Number(f.dataset.pct)))}%`;
+}
+
+async function checkDialog(c) {
+  const box = (name, label, on) => ({ html: `<label class="check"><input type="checkbox" name="${name}"${on ? ' checked' : ''}><span>${esc(label)}</span></label>` });
+  const people = [{ value: '', label: 'Nobody in particular' }, ...s.m.people.map((p) => ({ value: p.email, label: p.name }))];
+  const v = await ask({
+    title: c ? 'Change the check' : 'Add a check',
+    fields: [
+      { name: 'task', label: 'The check', value: c ? c.task : '' },
+      { name: 'scope', label: 'What it covers (optional)', value: c ? c.scope : '' },
+      { name: 'where', label: 'Where', options: whereOptions(), value: c ? c.where : s.me.scope.length ? `floor:${s.me.scope[0]}` : 'building' },
+      { name: 'every', label: 'How often, in days (7 a week, 30 a month, 365 a year)', type: 'number', min: 1, max: 3653, step: 1, value: c ? c.every : 30 },
+      { name: 'last', label: 'Last done (leave empty if you don\'t know)', type: 'date', max: todayISO(), value: c ? c.last : '' },
+      { name: 'owner', label: 'Looked after by', options: people, value: c ? c.owner : '' },
+      box('statutory', 'A legal requirement (statutory)', c ? c.statutory : false),
+    ],
+    ok: c ? 'Save' : 'Add it',
+    check: (x) => (!x.task.trim() ? 'Say what the check is.' : !(Number(x.every) >= 1) ? 'Say how often, in days.' : ''),
+  });
+  if (!v) return;
+  const body = { ...v, every: Number(v.every), statutory: v.statutory === 'on' };
+  const r = await api(c ? 'PUT' : 'POST', c ? `/api/maintenance/${c.id}` : '/api/maintenance', body);
+  if (!r.ok) { toast(r.error || "That couldn't be saved."); return; }
+  s.m = r;
+  toast(c ? 'Saved.' : 'Added to the register.');
+  render();
+}
+
+async function maintenanceClick(act, el) {
+  const row = el.closest('[data-check]');
+  const c = row && s.m && s.m.checks.find((x) => x.id === row.dataset.check);
+  if (act === 'mt-filter') { s.mfilter = el.dataset.f; render(); }
+  else if (act === 'mt-batteries') { s.mbatAll = !s.mbatAll; render(); }
+  else if (act === 'mt-add') await checkDialog(null);
+  else if (act === 'mt-edit' && c) await checkDialog(c);
+  else if (act === 'mt-record' && c) {
+    const v = await ask({ title: `Record: ${c.task}`, fields: [
+      { name: 'on', label: 'Done on', type: 'date', max: todayISO(), value: todayISO() },
+      { name: 'note', label: 'What was found (readings, faults, certificate number)', textarea: true, rows: 3 },
+    ], ok: 'Record it' });
+    if (!v) return true;
+    const r = await api('POST', `/api/maintenance/${c.id}/done`, v);
+    if (!r.ok) { toast(r.error || "That couldn't be recorded."); return true; }
+    s.m = r;
+    const now2 = r.checks.find((x) => x.id === c.id);
+    toast(`Recorded. Next due ${dateText(now2.due)}.`);
+    render();
+  } else if (act === 'mt-history' && c) {
+    const list = c.records.length ? `<ul class="loglist">${c.records.map((x) => `<li><time>${esc(dateText(x.on))}</time><span></span><span>${esc(x.note || 'Done')} <span class="who">· ${esc(x.by)}${x.job ? ` · ${esc(x.job)}` : ''}</span></span></li>`).join('')}</ul>${c.count > c.records.length ? `<p class="note">The latest ${c.records.length} of ${c.count}: the download has them all.</p>` : ''}` : '<p class="note">Not recorded here yet.</p>';
+    await ask({ title: c.task, fields: [{ html: list }], ok: 'Close', noCancel: true });
+  } else if (act === 'mt-remove' && c) {
+    const v = await ask({ title: `Remove “${c.task}”?`, fields: [{ html: '<p class="note">Its history goes with it. Download the register first if you need a copy.</p>' }], ok: 'Remove it', danger: true });
+    if (!v) return true;
+    const r = await api('DELETE', `/api/maintenance/${c.id}`);
+    if (r.ok) { s.m = r; toast('Removed from the register.'); render(); } else toast(r.error);
+  } else if (act === 'mt-settings') {
+    const r = await api('PUT', '/api/maintenance-settings', { remind_days: parseFloat($('mt-remind').value), stagnation_days: parseFloat($('mt-stag').value), auto_jobs: $('mt-auto').checked, flush_jobs: $('mt-flush').checked });
+    if (r.ok) { s.m = r; toast('Maintenance settings saved.'); render(); } else toast(r.error);
+  } else return false;
+  return true;
+}
+
+// --- staff and roles ---------------------------------------------------------------
+const ROLE_RANK = { owner: 0, manager: 1, technician: 2, contractor: 3 };
+function rolesICanGive() { return s.staff.roles.filter((r) => s.me.role === 'owner' || ROLE_RANK[r.key] > ROLE_RANK[s.me.role]); }
+function canChange(p) { return p.email !== s.me.email && (s.me.role === 'owner' || ROLE_RANK[p.role] > ROLE_RANK[s.me.role]); }
+function scopeText(scope) { return scope.length ? `Floor${scope.length === 1 ? '' : 's'} ${scope.join(', ')}` : 'Whole building'; }
+function accessText(p) {
+  if (p.status !== 'active') return 'Switched off';
+  if (p.from && p.until) return `${dateText(p.from)} to ${dateText(p.until)}`;
+  if (p.until) return `Until ${dateText(p.until)}`;
+  if (p.from) return `From ${dateText(p.from)}`;
+  return 'Active';
+}
+
+async function staffPage() {
+  $('title').textContent = 'Staff';
+  if (!s.staff) {
+    $('page').innerHTML = '<p class="lede">Loading…</p>';
+    const r = await api('GET', '/api/staff');
+    if (!r.ok) { $('page').innerHTML = `<p class="lede">${esc(r.error || "Staff couldn't be loaded.")}</p>`; return; }
+    s.staff = r;
+  }
+  if (route().page !== 'staff') return;
+  const st = s.staff;
+  const owner = s.me.role === 'owner';
+  const groups = [...new Set(st.rights.map((r) => r.group))];
+  $('page').innerHTML = `<p class="lede">Everyone has their own account. What they can do comes from their role; their floors limit where. Contractors only see the flats of the jobs they're given, between their dates.</p>
+    <div class="toolbar"><span></span><button type="button" class="btn btn--gold" data-act="staff-add">Add someone</button></div>
+    <div class="table-wrap"><table class="table staff-table"><thead><tr><th scope="col">Name</th><th scope="col">Role</th><th scope="col">Floors</th><th scope="col">Access</th><th scope="col">Last signed in</th><th scope="col"><span class="sr">Change</span></th></tr></thead><tbody>
+      ${st.people.map((p) => `<tr class="${p.status !== 'active' ? 'is-off' : ''}">
+        <td><strong>${esc(p.name)}</strong>${p.company ? ` · ${esc(p.company)}` : ''}<div class="muted small">${esc(p.email)}</div></td>
+        <td>${esc(p.role_label)}</td><td>${esc(scopeText(p.scope))}</td>
+        <td>${esc(accessText(p))}${p.access && p.status === 'active' ? `<div class="muted small">${esc(p.access)}</div>` : ''}</td>
+        <td>${p.last ? esc(when(p.last)) : 'Never'}</td>
+        <td>${canChange(p) ? `<button type="button" class="link" data-act="staff-edit" data-email="${esc(p.email)}" aria-label="Change ${esc(p.name)}'s account">Change</button>` : p.email === s.me.email ? '<span class="muted small">You</span>' : ''}</td></tr>`).join('')}
+    </tbody></table></div>
+    <section class="card settings-card roles-card" aria-labelledby="s-roles"><h2 id="s-roles">What each role can do</h2>
+      <p class="note">${owner ? 'Tick what each role can do. Luxeia\'s own role always has everything.' : 'Only Luxeia can change these.'}</p>
+      <div class="table-wrap"><table class="table matrix"><thead><tr><th scope="col">Can</th>${st.roles.map((r) => `<th scope="col">${esc(r.label)}</th>`).join('')}</tr></thead><tbody>
+        ${groups.map((g) => `<tr class="matrix__group"><th colspan="${st.roles.length + 1}" scope="colgroup">${esc(g)}</th></tr>${st.rights.filter((x) => x.group === g).map((x) => `<tr><td>${esc(x.label)}</td>${st.roles.map((r) => `<td class="matrix__cell"><input type="checkbox" data-role="${r.key}" data-right="${x.key}" aria-label="${esc(r.label)}: ${esc(x.label)}"${r.rights.includes(x.key) ? ' checked' : ''}${!owner || r.fixed ? ' disabled' : ''}></td>`).join('')}</tr>`).join('')}`).join('')}
+      </tbody></table></div>
+      ${owner ? '<div class="actions"><button type="button" class="btn btn--gold" data-act="roles-save">Save what each role can do</button></div>' : ''}
+    </section>`;
+}
+
+function floorsField(scope) {
+  return { html: `<fieldset class="field"><legend>Floors (none ticked: the whole building)</legend><div class="floor-checks">${s.staff.floors.map((f) => `<label class="check"><input type="checkbox" name="scope" value="${esc(f)}" data-multi${scope.includes(f) ? ' checked' : ''}> Floor ${esc(f)}</label>`).join('')}</div></fieldset>` };
+}
+
+async function staffDialog(p) {
+  const st = s.staff;
+  const phones = Object.entries(st.phones);
+  const fields = [
+    { name: 'name', label: 'Name', value: p ? p.name : '' },
+    ...(p ? [] : [{ name: 'email', label: 'Email (they sign in with it)', type: 'email', value: '' }]),
+    { name: 'role', label: 'What they do', options: rolesICanGive().map((r) => ({ value: r.key, label: `${r.label}: ${r.about}` })), value: p ? p.role : 'technician' },
+    floorsField(p ? p.scope : []),
+    { name: 'company', label: 'Company (for contractors)', value: p ? p.company : '' },
+    { name: 'from', label: 'Access from (optional)', type: 'date', value: p ? p.from : '' },
+    { name: 'until', label: 'Access until (needed for contractors)', type: 'date', value: p ? p.until : '' },
+    { name: 'phone', label: 'Their phone, to be told about jobs given to them', options: [{ value: '', label: phones.length ? 'None' : 'No phones signed in to the facilities NUC yet' }, ...phones.map(([id, name]) => ({ value: id, label: name }))], value: p ? p.phone : '' },
+  ];
+  if (p) fields.push({ html: `<div class="dialog__more"><button type="button" class="link" id="staff-reset">Give them a new temporary password</button>
+      <button type="button" class="link" id="staff-toggle">${p.status === 'active' ? 'Switch their account off' : 'Switch their account back on'}</button>
+      <button type="button" class="link link--red" id="staff-remove">Remove their account</button></div>` });
+  const pr = ask({ title: p ? `${p.name}'s account` : 'Add someone', fields, ok: p ? 'Save' : 'Add them',
+    check: (x) => (!x.name.trim() ? 'Give their name.' : x.role === 'contractor' && !x.until ? 'Give the date a contractor\'s access ends.' : '') });
+  if (p) {
+    $('staff-reset').onclick = async () => {
+      $('dialog').close();
+      const r = await api('POST', `/api/staff/${encodeURIComponent(p.email)}/password`);
+      if (r.ok) showPassword(p.name, r.password); else toast(r.error);
+    };
+    $('staff-toggle').onclick = async () => {
+      $('dialog').close();
+      const r = await api('PUT', `/api/staff/${encodeURIComponent(p.email)}`, { status: p.status === 'active' ? 'suspended' : 'active' });
+      if (r.ok) { s.staff = r; toast(p.status === 'active' ? `${p.name}'s account is switched off. They're signed out at once.` : `${p.name} can sign in again.`); render(); } else toast(r.error);
+    };
+    $('staff-remove').onclick = async () => {
+      $('dialog').close();
+      const sure = await ask({ title: `Remove ${p.name}'s account?`, fields: [{ html: '<p class="note">They\'re signed out at once and can\'t sign in again. What they did stays in the log. To stop them for a while, switch the account off instead.</p>' }], ok: 'Remove it', danger: true });
+      if (!sure) return;
+      const r = await api('DELETE', `/api/staff/${encodeURIComponent(p.email)}`);
+      if (r.ok) { s.staff = r; toast(`${p.name}'s account is removed.`); render(); } else toast(r.error);
+    };
+  }
+  const v = await pr;
+  if (!v) return;
+  const r = await api(p ? 'PUT' : 'POST', p ? `/api/staff/${encodeURIComponent(p.email)}` : '/api/staff', v);
+  if (!r.ok) { toast(r.error || "That couldn't be saved."); return; }
+  s.staff = r;
+  render();
+  if (p) toast(`${r.person.name}'s account is saved.`); else showPassword(r.person.name, r.password);
+}
+
+function showPassword(name, password) {
+  ask({ title: `${name}'s temporary password`, ok: 'Done', noCancel: true,
+    fields: [{ html: `<p class="temp-pass" aria-label="Temporary password">${esc(password)}</p><p class="note">Give it to them yourself. They choose their own password the first time they sign in. It isn't shown again.</p>` }] });
+}
+
+async function changePassword(forced = false) {
+  const v = await ask({ title: forced ? 'Choose your own password' : 'Change your password', ok: 'Save it', noCancel: forced,
+    fields: [...(forced ? [{ html: '<p class="note">You signed in with a temporary password. Choose one only you know (at least 10 characters).</p>' }] : []),
+      { name: 'old', label: forced ? 'The temporary password' : 'Your current password', type: 'password', auto: 'current-password' },
+      { name: 'new', label: 'Your new password', type: 'password', auto: 'new-password' },
+      { name: 'again', label: 'The new password again', type: 'password', auto: 'new-password' }],
+    check: (x) => (x.new.length < 10 ? 'Choose a password of at least 10 characters.' : x.new !== x.again ? 'The two new passwords don\'t match.' : '') });
+  if (!v) return;
+  const r = await api('PUT', '/api/me/password', { old: v.old, new: v.new });
+  if (!r.ok) { toast(r.error); if (forced) changePassword(true); return; }
+  s.me = r.me;
+  toast('Your password is changed.');
+}
+
+function morePage() {
+  $('title').textContent = 'More';
+  const items = [...document.querySelectorAll('.nav__item--wide')].filter((a) => !a.hidden);
+  $('page').innerHTML = `<div class="card more">${items.map((a) => `<a class="more__item" href="${a.getAttribute('href')}">${esc(a.textContent.trim())}</a>`).join('')}</div>
+    <div class="card more"><p class="note">Signed in as <strong>${esc(s.me.name)}</strong> · ${esc(s.me.role_label)}${s.me.scope.length ? ` · ${esc(scopeText(s.me.scope))}` : ''}</p>
+      <button type="button" class="more__item" data-act="change-password">Change your password</button>
+      <button type="button" class="more__item" data-act="sign-out">Sign out</button></div>`;
+}
+
+function jobsSettingsCard() {
+  if (!s.j || !can('settings')) return '';
+  const set = s.j.settings;
+  return `<section class="card settings-card" aria-labelledby="g-jobs"><h2 id="g-jobs">Jobs</h2>
+    <p class="note">How long each kind of job has when no date is given, and which alerts raise a job by themselves once they've lasted a while.</p>
+    ${Object.entries(s.j.priorities).map(([k, v]) => `<label class="setting" for="due-${k}"><span class="setting__label">${esc(v)}</span><span class="unit"><input id="due-${k}" data-due="${k}" type="number" min="0.5" max="8760" step="0.5" value="${set.due_hours[k]}"><span>hours</span></span></label>`).join('')}
+    <div class="table-wrap"><table class="table rules"><thead><tr><th>Alert</th><th>Raise a job</th><th>Once it has lasted</th><th>How urgent</th></tr></thead><tbody>
+      ${Object.entries(set.auto).map(([k, r]) => `<tr data-auto="${esc(k)}"><td class="rules__name">${esc(s.j.auto_names[k] || k)}</td>
+        <td><span class="m-label" aria-hidden="true">Raise a job</span><input type="checkbox" data-f="on" aria-label="Raise a job for ${esc(s.j.auto_names[k])}"${r.on ? ' checked' : ''}></td>
+        <td><span class="m-label" aria-hidden="true">Once it has lasted</span><span class="unit"><input type="number" data-f="after" min="0" max="1440" step="0.5" value="${r.after}" aria-label="Hours ${esc(s.j.auto_names[k])} lasts first"><span>hours</span></span></td>
+        <td><span class="m-label" aria-hidden="true">How urgent</span><select data-f="priority" aria-label="How urgent a job for ${esc(s.j.auto_names[k])} is">${Object.entries(s.j.priorities).map(([p, l]) => `<option value="${p}"${p === r.priority ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></td></tr>`).join('')}
+    </tbody></table></div>
+    <div class="actions"><button type="button" class="btn btn--gold" data-act="save-jobs-settings">Save job settings</button></div></section>`;
+}
+
+async function jobsClick(act, el) {
+  const id = route().id;
+  const j = s.j && s.j.jobs.find((x) => x.id === id);
+  if (act === 'jobs-filter') { s.jfilter = el.dataset.f; render(); return true; }
+  if (act === 'job-new') { await jobDialog(null, { where: el.dataset.where }); return true; }
+  if (act === 'job-from-alert') {
+    const a = s.b.alerts.find((x) => x.key === el.dataset.key);
+    if (a) await jobDialog(null, { where: `flat:${a.flat}`, title: `${a.text}`, detail: a.do, source: 'alert', priority: a.level === 'red' ? 'P1' : 'P2', alert_key: a.key });
+    return true;
+  }
+  if (act === 'change-password') { changePassword(); return true; }
+  if (act === 'sign-out') { await api('POST', '/api/sign-out'); signedOut(); return true; }
+  if (act === 'staff-add') { staffDialog(null); return true; }
+  if (act === 'staff-edit') { staffDialog(s.staff.people.find((p) => p.email === el.dataset.email)); return true; }
+  if (act === 'roles-save') {
+    for (const role of s.staff.roles.filter((r) => !r.fixed)) {
+      const rights = [...document.querySelectorAll(`input[data-role="${role.key}"]:checked`)].map((x) => x.dataset.right);
+      const r = await api('PUT', `/api/roles/${role.key}`, { rights });
+      if (!r.ok) { toast(r.error); return true; }
+      s.staff = r;
+    }
+    toast('Saved. It counts from each person\'s next click.');
+    render();
+    return true;
+  }
+  if (act === 'save-jobs-settings') {
+    const due_hours = Object.fromEntries([...document.querySelectorAll('[data-due]')].map((x) => [x.dataset.due, parseFloat(x.value)]));
+    const auto = {};
+    for (const row of document.querySelectorAll('tr[data-auto]')) {
+      const f = (n) => row.querySelector(`[data-f="${n}"]`);
+      auto[row.dataset.auto] = { on: f('on').checked, after: parseFloat(f('after').value || '0'), priority: f('priority').value };
+    }
+    const r = await api('PUT', '/api/jobs-settings', { due_hours, auto });
+    if (r.ok) { s.j = r; toast('Job settings saved.'); render(); } else toast(r.error);
+    return true;
+  }
+  if (!j) return act.startsWith('job-');
+  if (act === 'job-start') await jobUpdate(j, { status: 'in_progress' }, `${j.id} started. Everyone can see you're on it.`);
+  else if (act === 'job-wait') {
+    const v = await ask({ title: `What is ${j.id} waiting for?`, fields: [{ name: 'text', label: 'Waiting for (parts, access, a decision)', textarea: true, rows: 2 }], ok: 'Save' });
+    if (!v) return true;
+    if (v.text.trim()) await api('POST', `/api/jobs/${j.id}/notes`, { text: `Waiting: ${v.text.trim()}` });
+    await jobUpdate(j, { status: 'waiting' }, `${j.id} is waiting.`);
+  } else if (act === 'job-done') {
+    const v = await ask({ title: `Is ${j.id} done?`, fields: [{ name: 'text', label: 'What was done (for the log)', textarea: true, rows: 3 }], ok: 'It\'s done', check: (x) => (x.text.trim() ? '' : 'Say what was done, for the log.') });
+    if (!v) return true;
+    await api('POST', `/api/jobs/${j.id}/notes`, { text: v.text.trim() });
+    await jobUpdate(j, { status: 'done' }, `${j.id} is done. Thank you.`);
+  } else if (act === 'job-give') {
+    const v = await ask({ title: `Give ${j.id} to`, fields: [{ name: 'assignee', label: 'Who', options: workerOptions(j.flat ? `flat:${j.flat}` : j.floor ? `floor:${j.floor}` : 'building'), value: j.assignee }], ok: 'Give it to them' });
+    if (v) await jobUpdate(j, { assignee: v.assignee }, v.assignee ? `${j.id} given out. They can see it now${s.j.workers.find((w) => w.email === v.assignee) ? '' : ''}.` : `${j.id} isn't given to anyone now.`);
+  } else if (act === 'job-edit') await jobDialog(j);
+  else if (act === 'job-cancel') {
+    const v = await ask({ title: `Cancel ${j.id}?`, fields: [{ name: 'text', label: 'Why (for the log)', textarea: true, rows: 2 }], ok: 'Cancel the job', danger: true, check: (x) => (x.text.trim() ? '' : 'Say why, for the log.') });
+    if (!v) return true;
+    await api('POST', `/api/jobs/${j.id}/notes`, { text: `Cancelled: ${v.text.trim()}` });
+    await jobUpdate(j, { status: 'cancelled' }, `${j.id} is cancelled.`);
+  } else if (act === 'job-reopen') await jobUpdate(j, { status: j.assignee ? 'assigned' : 'open' }, `${j.id} is open again.`);
+  else if (act === 'job-note') {
+    const text = $('job-note').value.trim();
+    if (!text) { $('job-note').focus(); toast('Write the note first.'); return true; }
+    const r = await api('POST', `/api/jobs/${j.id}/notes`, { text });
+    if (r.ok) { s.j = r; toast('Note added.'); render(); } else toast(r.error);
+  } else return false;
+  return true;
 }
 
 // --- actions -----------------------------------------------------------------------
@@ -476,6 +1247,11 @@ document.addEventListener('click', async (e) => {
   if (!el || !s.b) return;
   const act = el.dataset.act;
   if (act.startsWith('report-') && reportsClick(act, el)) return;
+  if (await jobsClick(act, el)) return;
+  if (act.startsWith('mt-') && await maintenanceClick(act, el)) return;
+  if (act.startsWith('t-') && await tenanciesClick(act)) return;
+  if (act.startsWith('msg-') && await messagesClick(act, el)) return;
+  if (await alertsClick(act, el)) return;
   const fid = route().id;
   const st = s.b.flats[fid];
   if (act === 'screen-pair' || act === 'pair-go') {
@@ -534,6 +1310,11 @@ document.addEventListener('click', async (e) => {
       const f = (n) => row.querySelector(`[data-f="${n}"]`);
       rules[row.dataset.rule] = { send: f('send').checked, phones: [f('phones').value], critical: f('critical').checked,
         delay: parseInt(f('delay').value || '0', 10), repeat: parseInt(f('repeat').value || '0', 10) };
+    }
+    for (const row of document.querySelectorAll('tr[data-esc]')) {
+      const f = (n) => row.querySelector(`[data-f="${n}"]`);
+      Object.assign(rules[row.dataset.esc], { escalate_to: [f('escalate_to').value], escalate: parseInt(f('escalate').value || '0', 10),
+        luxeia: parseInt(f('luxeia').value || '0', 10), auto: f('auto') ? parseInt(f('auto').value || '0', 10) : 0 });
     }
     const options = { tell_others_when_on_it: $('opt-tell').checked, when_resolved: $('opt-resolved').value, app_url: $('opt-url').value.trim() };
     const r = await api('PUT', '/api/notify', { rules, options });
@@ -622,11 +1403,14 @@ function signedOut() {
 function signedIn(me) {
   s.me = me;
   $('me-name').textContent = me.name;
+  $('me-role').textContent = `${me.role_label}${me.scope.length ? ` · ${scopeText(me.scope)}` : ''}`;
+  s.staff = null; s.j = null; s.jfilter = ''; s.m = null; s.msgs = null; s.importPreview = null;
   $('signin').hidden = true;
   $('shell').hidden = false;
-  if (!location.hash) location.replace('#/alerts');
+  if (!location.hash) location.replace(can('view') ? '#/alerts' : '#/jobs');
   connect();
   render();
+  if (me.must_change) changePassword(true);
 }
 
 $('signin-form').addEventListener('submit', async (e) => {
@@ -643,7 +1427,8 @@ $('signin-form').addEventListener('submit', async (e) => {
 });
 
 $('sign-out').addEventListener('click', async () => { await api('POST', '/api/sign-out'); signedOut(); });
-window.addEventListener('hashchange', () => { reportsReset(); render(); $('page').focus({ preventScroll: true }); window.scrollTo(0, 0); });
+$('change-password').addEventListener('click', () => changePassword());
+window.addEventListener('hashchange', () => { reportsReset(); if (route().page === 'staff') s.staff = null; if (route().page === 'maintenance') s.m = null; if (route().page === 'messages') s.msgs = null; render(); $('page').focus({ preventScroll: true }); window.scrollTo(0, 0); });
 setInterval(() => { if (s.me) render(); }, 30000);
 
 (async () => {

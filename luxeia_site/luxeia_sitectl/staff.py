@@ -1,5 +1,17 @@
 """Facilities staff: their own accounts on the site controller, passwords
-kept only as salted scrypt hashes, sessions as random cookies."""
+kept only as salted scrypt hashes, sessions as random cookies.
+
+Who may do what (docs/staff-and-jobs.md): every person has a role, which
+gives a set of rights, and a scope, the floors they work on (none listed:
+the whole building). The site controller checks both on every request and
+every live update, so what someone can't see never reaches their browser.
+
+  owner       Luxeia: everything, and the only one who changes what a role can do
+  manager     the facilities manager: everything on site, and adds technicians and contractors
+  technician  works on flats and jobs; no tenancies, settings or staff
+  contractor  a third party: only the jobs given to them, only between their dates,
+              and only those jobs' flats (never tenants' details)
+"""
 
 from __future__ import annotations
 
@@ -7,42 +19,299 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import time
+from datetime import date
 from pathlib import Path
 
 SESSION_SECONDS = 12 * 3600
 MIN_PASSWORD = 10
+EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+# (right, group, what it lets someone do)
+RIGHTS = [
+    ("view", "The building", "See the building: every flat in their floors, alerts and the log"),
+    ("alerts", "The building", "Say “I'm on it” to an alert"),
+    ("control", "Flats", "Switch lights, change heating and ventilation"),
+    ("water", "Flats", "Turn a flat's water off and back on"),
+    ("screens", "Flats", "Set up and stop flats' screens"),
+    ("tenancies", "Tenancies", "See and change tenancies (references and tenants' emails), import them and move flats out"),
+    ("messages", "Tenancies", "Send messages to tenants' screens"),
+    ("jobs.work", "Jobs", "Work the jobs given to them"),
+    ("jobs.manage", "Jobs", "Raise, give out, change and close any job"),
+    ("maintenance", "Maintenance", "Record maintenance checks and change the register"),
+    ("reports", "Reports", "See reports and download the figures"),
+    ("settings", "Settings", "Change the building's settings, phone alerts and job timings"),
+    ("updates", "Settings", "Hold Luxeia's updates"),
+    ("staff", "Staff", "Add staff, and change and switch off their accounts"),
+]
+RIGHT_KEYS = [r[0] for r in RIGHTS]
+
+ROLES = {
+    "owner": {"label": "Luxeia", "rank": 0, "rights": RIGHT_KEYS,
+              "about": "Everything, including what each role can do. The account Luxeia holds."},
+    "manager": {"label": "Facilities manager", "rank": 1, "rights": RIGHT_KEYS,
+                "about": "Runs the building day to day, and adds technicians and contractors."},
+    "technician": {"label": "Technician", "rank": 2,
+                   "rights": ["view", "alerts", "control", "water", "screens", "jobs.work", "jobs.manage", "maintenance", "reports"],
+                   "about": "Works on flats and jobs. No tenancies, settings or staff."},
+    "contractor": {"label": "Contractor", "rank": 3, "rights": ["jobs.work"],
+                   "about": "Only the jobs given to them and those jobs' flats, between their dates. Never sees tenants' details."},
+}
+LEGACY = {"facilities": "manager"}  # accounts from before roles
 
 
 def _hash(password: str, salt: bytes) -> str:
     return hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1, dklen=32).hex()
 
 
+def temporary_password() -> str:
+    """Easy to read out and type: three groups of letters and numbers, no look-alikes."""
+    alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
+    return "-".join("".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(3))
+
+
+def _date(v) -> str:
+    if not v:
+        return ""
+    try:
+        return date.fromisoformat(str(v)).isoformat()
+    except ValueError:
+        raise ValueError("Give the dates as day, month and year.")
+
+
+def _long_date(iso: str) -> str:
+    d = date.fromisoformat(iso)
+    return f"{d.day} {d.strftime('%B %Y')}"
+
+
 class Staff:
-    def __init__(self, folder: Path):
+    def __init__(self, folder: Path, today=date.today, floors: list[str] | None = None):
         self.path = Path(folder) / "staff.json"
-        self.people: dict[str, dict] = json.loads(self.path.read_text()) if self.path.exists() else {}
+        saved = json.loads(self.path.read_text()) if self.path.exists() else {}
+        # Before roles, the file was only {email: person}
+        if "people" not in saved:
+            saved = {"people": saved, "roles": {}}
+        self.people: dict[str, dict] = saved["people"]
+        for p in self.people.values():
+            p["role"] = LEGACY.get(p.get("role", ""), p.get("role", "manager"))
+            if p["role"] not in ROLES:
+                p["role"] = "technician"
+        self.role_rights: dict[str, list[str]] = saved.get("roles", {})
+        self.today = today
+        self.floors = floors or []
         self.sessions: dict[str, dict] = {}
         self.failures: dict[str, list[float]] = {}
 
     def save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.people, indent=1))
+        tmp.write_text(json.dumps({"people": self.people, "roles": self.role_rights}, indent=1))
         os.replace(tmp, self.path)
 
-    def add(self, email: str, name: str, password: str, role: str = "facilities") -> None:
+    # --- roles ---------------------------------------------------------------------
+    def rights_of(self, role: str) -> list[str]:
+        if role == "owner":
+            return list(RIGHT_KEYS)
+        return [r for r in RIGHT_KEYS if r in self.role_rights.get(role, ROLES[role]["rights"])]
+
+    def roles(self) -> list[dict]:
+        return [{"key": k, "label": v["label"], "about": v["about"], "rights": self.rights_of(k), "default": ROLES[k]["rights"],
+                 "fixed": k == "owner"} for k, v in ROLES.items()]
+
+    def set_role_rights(self, role: str, rights: list[str], actor: dict) -> str:
+        if actor.get("role") != "owner":
+            return "Only Luxeia can change what a role can do."
+        if role not in ROLES or role == "owner":
+            return "That role can't be changed."
+        clean = [r for r in RIGHT_KEYS if r in (rights or [])]
+        if role == "manager" and "staff" not in clean:
+            return "The facilities manager keeps “Add staff”, so the building is never left with nobody to add people."
+        if clean == ROLES[role]["rights"]:
+            self.role_rights.pop(role, None)
+        else:
+            self.role_rights[role] = clean
+        self.save()
+        return ""
+
+    # --- accounts --------------------------------------------------------------------
+    def add(self, email: str, name: str, password: str, role: str = "manager", **more) -> None:
+        """For the command line (python -m luxeia_sitectl add-staff) and set-up."""
         email = email.strip().lower()
         if len(password) < MIN_PASSWORD:
             raise ValueError(f"the password needs at least {MIN_PASSWORD} characters")
+        role = LEGACY.get(role, role)
+        if role not in ROLES:
+            raise ValueError(f"the role is one of {', '.join(ROLES)}")
         salt = secrets.token_bytes(16)
-        self.people[email] = {"name": name.strip() or email, "role": role, "salt": salt.hex(), "hash": _hash(password, salt)}
+        self.people[email] = {"name": name.strip() or email, "role": role, "salt": salt.hex(), "hash": _hash(password, salt),
+                              "scope": [], "status": "active", "from": "", "until": "", "phone": "", "company": "",
+                              "added": time.time(), "by": more.get("by", "set-up"), "must_change": bool(more.get("must_change"))}
         self.save()
+
+    def _check(self, data: dict, existing: dict | None) -> dict:
+        out = {}
+        if "name" in data or not existing:
+            name = str(data.get("name") or "").strip()[:80]
+            if not name:
+                raise ValueError("Give their name.")
+            out["name"] = name
+        if "role" in data or not existing:
+            role = str(data.get("role") or "")
+            if role not in ROLES:
+                raise ValueError("Choose what they do.")
+            out["role"] = role
+        if "scope" in data:
+            scope = [str(f) for f in (data.get("scope") or [])]
+            bad = [f for f in scope if self.floors and f not in self.floors]
+            if bad:
+                raise ValueError("Choose floors this building has.")
+            out["scope"] = sorted(set(scope), key=lambda f: (len(f), f)) if set(scope) != set(self.floors) else []
+        for k in ("from", "until"):
+            if k in data:
+                out[k] = _date(data.get(k))
+        if out.get("from") and out.get("until") and out["until"] < out["from"]:
+            raise ValueError("Their access ends before it starts.")
+        if "status" in data:
+            if data["status"] not in ("active", "suspended"):
+                raise ValueError("Their account is either on or off.")
+            out["status"] = data["status"]
+        for k, n in (("phone", 80), ("company", 80)):
+            if k in data:
+                out[k] = str(data.get(k) or "").strip()[:n]
+        role = out.get("role") or (existing or {}).get("role")
+        until = out.get("until", (existing or {}).get("until"))
+        if role == "contractor" and not until:
+            raise ValueError("Give the date a contractor's access ends.")
+        return out
+
+    def _may_manage(self, actor: dict, role: str) -> str:
+        if "staff" not in actor.get("rights", []):
+            return "You can't change staff accounts."
+        if actor.get("role") != "owner" and ROLES[role]["rank"] <= ROLES[actor["role"]]["rank"]:
+            return f"Only Luxeia can add or change a {ROLES[role]['label'].lower()}."
+        return ""
+
+    def _keeps_someone(self, email: str, after: dict | None) -> bool:
+        """Someone active must always be able to add staff."""
+        def can(p):
+            return p and p.get("status", "active") == "active" and "staff" in self.rights_of(p["role"])
+        return any(can(after if e == email else p) for e, p in self.people.items() if not (e == email and after is None))
+
+    def create(self, data: dict, actor: dict) -> tuple[dict | None, str, str]:
+        """(person, temporary password, error)"""
+        email = str(data.get("email") or "").strip().lower()
+        if not EMAIL.match(email):
+            return None, "", "That email address doesn't look right."
+        if email in self.people:
+            return None, "", "Someone with that email already has an account."
+        try:
+            clean = self._check(data, None)
+        except ValueError as e:
+            return None, "", str(e)
+        err = self._may_manage(actor, clean["role"])
+        if err:
+            return None, "", err
+        password = temporary_password()
+        salt = secrets.token_bytes(16)
+        self.people[email] = {"scope": [], "status": "active", "from": "", "until": "", "phone": "", "company": "", **clean,
+                              "salt": salt.hex(), "hash": _hash(password, salt), "added": time.time(), "by": actor["name"], "must_change": True}
+        self.save()
+        return self.public(email), password, ""
+
+    def update(self, email: str, data: dict, actor: dict) -> tuple[dict | None, str]:
+        email = email.strip().lower()
+        p = self.people.get(email)
+        if not p:
+            return None, "That account isn't here any more."
+        try:
+            clean = self._check({k: v for k, v in data.items() if k in ("name", "role", "scope", "from", "until", "status", "phone", "company")}, p)
+        except ValueError as e:
+            return None, str(e)
+        if email == actor.get("email") and any(k in clean and clean[k] != p.get(k) for k in ("role", "scope", "status", "from", "until")):
+            return None, "You can't change your own role, floors or access. Ask someone else who can add staff."
+        err = self._may_manage(actor, p["role"])
+        if err:
+            return None, err
+        if "role" in clean and clean["role"] != p["role"]:
+            err = self._may_manage(actor, clean["role"])
+            if err:
+                return None, err
+        after = {**p, **clean}
+        if not self._keeps_someone(email, after):
+            return None, "Someone active must always be able to add staff, so this can't be changed."
+        p.update(clean)
+        self.save()
+        return self.public(email), ""
+
+    def reset_password(self, email: str, actor: dict) -> tuple[str, str]:
+        p = self.people.get(email.strip().lower())
+        if not p:
+            return "", "That account isn't here any more."
+        err = self._may_manage(actor, p["role"])
+        if err:
+            return "", err
+        password = temporary_password()
+        salt = secrets.token_bytes(16)
+        p.update({"salt": salt.hex(), "hash": _hash(password, salt), "must_change": True})
+        self.sessions = {k: v for k, v in self.sessions.items() if v["email"] != email.strip().lower()}
+        self.save()
+        return password, ""
+
+    def change_password(self, email: str, old: str, new: str) -> str:
+        p = self.people.get(email)
+        if not p or not hmac.compare_digest(_hash(str(old or ""), bytes.fromhex(p["salt"])), p["hash"]):
+            return "Your current password isn't right."
+        if len(str(new or "")) < MIN_PASSWORD:
+            return f"Choose a password of at least {MIN_PASSWORD} characters."
+        if new == old:
+            return "Choose a new password, not the same one."
+        salt = secrets.token_bytes(16)
+        p.update({"salt": salt.hex(), "hash": _hash(new, salt), "must_change": False})
+        self.save()
+        return ""
+
+    def delete(self, email: str, actor: dict) -> str:
+        email = email.strip().lower()
+        p = self.people.get(email)
+        if not p:
+            return "That account isn't here any more."
+        if email == actor.get("email"):
+            return "You can't remove your own account."
+        err = self._may_manage(actor, p["role"])
+        if err:
+            return err
+        if not self._keeps_someone(email, None):
+            return "Someone active must always be able to add staff, so this account can't be removed."
+        self.remove(email)
+        return ""
 
     def remove(self, email: str) -> None:
         self.people.pop(email.strip().lower(), None)
         self.sessions = {k: v for k, v in self.sessions.items() if v["email"] != email.strip().lower()}
         self.save()
+
+    def public(self, email: str) -> dict:
+        p = self.people[email]
+        return {"email": email, **{k: p.get(k, d) for k, d in (("name", email), ("role", "manager"), ("scope", []), ("status", "active"),
+                                                                 ("from", ""), ("until", ""), ("phone", ""), ("company", ""), ("added", 0),
+                                                                 ("by", ""), ("last", 0), ("must_change", False))},
+                "role_label": ROLES[p["role"]]["label"], "access": self.access(p)[1]}
+
+    def list(self) -> list[dict]:
+        return sorted((self.public(e) for e in self.people), key=lambda p: (ROLES[p["role"]]["rank"], p["name"].lower()))
+
+    # --- signing in ------------------------------------------------------------------
+    def access(self, p: dict) -> tuple[bool, str]:
+        """(may sign in now, why not)"""
+        if p.get("status", "active") != "active":
+            return False, "Your account is switched off, so you can't sign in. Whoever looks after staff accounts can switch it back on."
+        today = self.today().isoformat()
+        if p.get("from") and today < p["from"]:
+            return False, f"Your access starts on {_long_date(p['from'])}."
+        if p.get("until") and today > p["until"]:
+            return False, f"Your access ended on {_long_date(p['until'])}."
+        return True, ""
 
     def sign_in(self, email: str, password: str) -> tuple[str, str]:
         """(session, "") or ("", why). Five wrong passwords in 10 minutes pause that email."""
@@ -56,17 +325,27 @@ class Staff:
         if not ok:
             self.failures[email] = recent + [now]
             return "", "That email and password don't match."
+        may, why = self.access(p)
+        if not may:
+            return "", why
         self.failures.pop(email, None)
         token = secrets.token_urlsafe(32)
         self.sessions[token] = {"email": email, "until": now + SESSION_SECONDS}
+        p["last"] = now
+        self.save()
         return token, ""
 
     def who(self, token: str) -> dict | None:
+        """The signed-in person as the site controller checks them, or None. Read
+        afresh each time, so a change of role or a switched-off account counts at once."""
         s = self.sessions.get(token or "")
-        if not s or s["until"] < time.time() or s["email"] not in self.people:
+        p = self.people.get(s["email"]) if s else None
+        if not s or s["until"] < time.time() or not p or not self.access(p)[0]:
             self.sessions.pop(token or "", None)
             return None
-        return {"email": s["email"], **{k: v for k, v in self.people[s["email"]].items() if k in ("name", "role")}}
+        return {"email": s["email"], "name": p["name"], "role": p["role"], "role_label": ROLES[p["role"]]["label"],
+                "rights": self.rights_of(p["role"]), "scope": list(p.get("scope") or []), "phone": p.get("phone", ""),
+                "contractor": p["role"] == "contractor", "must_change": bool(p.get("must_change"))}
 
     def sign_out(self, token: str) -> None:
         self.sessions.pop(token or "", None)

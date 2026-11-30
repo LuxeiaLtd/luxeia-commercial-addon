@@ -3,9 +3,11 @@ it's occupied (docs/site-bus.md › Tenancies). Pure."""
 
 from __future__ import annotations
 
+import csv
+import io
 import re
 import secrets
-from datetime import date
+from datetime import date, timedelta
 
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 KEEP_EMAIL_DAYS = 30  # a tenant's email is deleted this long after their tenancy ends
@@ -55,3 +57,104 @@ def forget_old_emails(tenancies: list[dict], today: date) -> bool:
             t["email"] = ""
             changed = True
     return changed
+
+
+# --- importing from a spreadsheet (docs/tenancies.md › Importing) -------------------
+HEADINGS = {
+    "flat": ("flat", "flat number", "unit", "room", "flat no", "flat no."),
+    "ref": ("ref", "reference", "tenancy", "tenancy ref", "tenancy reference", "booking", "booking ref", "contract"),
+    "start": ("start", "start date", "from", "move in", "move-in", "check in", "check-in"),
+    "end": ("end", "end date", "to", "until", "move out", "move-out", "check out", "check-out"),
+    "email": ("email", "e-mail", "email address", "tenant email"),
+}
+MAX_ROWS = 2000
+
+
+def parse_date(value: str) -> str:
+    """2027-01-29, 29/01/2027, 29/1/27 or 29-01-2027 (UK order) → 2027-01-29; '' if it isn't a date."""
+    v = str(value or "").strip()
+    try:
+        return date.fromisoformat(v[:10]).isoformat()
+    except ValueError:
+        pass
+    m = re.match(r"^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})$", v)
+    if m:
+        d, mo, y = (int(x) for x in m.groups())
+        y += 2000 if y < 100 else 0
+        try:
+            return date(y, mo, d).isoformat()
+        except ValueError:
+            return ""
+    return ""
+
+
+def read_sheet(text: str) -> tuple[list[dict], str]:
+    """A spreadsheet saved as CSV → rows {line, flat, ref, start, end, email}, or why it can't be read."""
+    text = (text or "").lstrip("\ufeff")
+    if not text.strip():
+        return [], "The file is empty."
+    try:
+        dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t")
+    except csv.Error:
+        dialect = csv.excel
+    rows = list(csv.reader(io.StringIO(text), dialect))
+    head = [" ".join(h.strip().lower().split()) for h in rows[0]] if rows else []
+    cols = {}
+    for field, names in HEADINGS.items():
+        for i, h in enumerate(head):
+            if h in names and field not in cols:
+                cols[field] = i
+    missing = [f for f in ("flat", "ref", "start", "end") if f not in cols]
+    if missing:
+        return [], ("The first row needs the columns Flat, Reference, Start and End (and Email if you have them). "
+                    f"Missing: {', '.join(m.capitalize() if m != 'ref' else 'Reference' for m in missing)}.")
+    out = []
+    for n, r in enumerate(rows[1:], start=2):
+        if not any(c.strip() for c in r):
+            continue
+        get = lambda f: r[cols[f]].strip() if f in cols and cols[f] < len(r) else ""
+        out.append({"line": n, "flat": get("flat"), "ref": get("ref"), "start_text": get("start"), "end_text": get("end"),
+                    "start": parse_date(get("start")), "end": parse_date(get("end")), "email": get("email")})
+        if len(out) > MAX_ROWS:
+            return [], f"That's more than {MAX_ROWS} tenancies: split the file."
+    if not out:
+        return [], "There are no tenancies under the first row."
+    return out, ""
+
+
+def check_import(rows: list[dict], flats: set[str], existing: list[dict]) -> list[dict]:
+    """Each row: will be added, already here (same reference and flat), or why not. Rows are
+    checked against the tenancies already here and against each other."""
+    taken = list(existing)
+    out = []
+    for r in rows:
+        flat = r["flat"]
+        if flat not in flats and flat.lstrip("0") in flats:
+            flat = flat.lstrip("0")
+        row = {k: r[k] for k in ("line", "ref", "start", "end", "email")} | {"flat": flat}
+        same = next((t for t in existing if t["ref"] == r["ref"] and t["flat"] == flat and t["start"] == r["start"] and t["end"] == r["end"]), None)
+        if same:
+            out.append({**row, "result": "here", "why": "Already here."})
+            continue
+        if r["start_text"] and not r["start"] or r["end_text"] and not r["end"]:
+            out.append({**row, "result": "problem", "why": "The dates aren't readable: use 29/01/2027 or 2027-01-29."})
+            continue
+        clean, error = check(row, flats, taken)
+        if error:
+            out.append({**row, "result": "problem", "why": error})
+            continue
+        taken.append(clean)
+        out.append({**clean, "line": r["line"], "result": "add", "why": ""})
+    return out
+
+
+# --- moving out (docs/tenancies.md › Moving out) ----------------------------------
+def move_out(tenancies: list[dict], flat: str, on: date) -> tuple[str, dict | None, str]:
+    """The flat is empty from `on`: its tenancy then ends the day before (or goes, if it
+    starts that day). (what: "ended"|"removed", the tenancy, why not)."""
+    t = next((x for x in tenancies if x["flat"] == flat and date.fromisoformat(x["start"]) <= on <= date.fromisoformat(x["end"])), None)
+    if not t:
+        return "", None, f"Flat {flat} has no tenancy on that day."
+    if date.fromisoformat(t["start"]) >= on:
+        return "removed", t, ""
+    return "ended", t, ""

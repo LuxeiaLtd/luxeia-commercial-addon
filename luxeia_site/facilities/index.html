@@ -27,20 +27,27 @@
     <nav class="nav" aria-label="Facilities">
       <div class="nav__brand"><img src="app/mark.svg" alt=""><span id="building-name">Building</span></div>
       <a class="nav__item" href="#/alerts" data-page="alerts"><span>Alerts</span><span class="badge" id="alert-count" hidden></span></a>
+      <a class="nav__item" href="#/jobs" data-page="jobs" data-need="view jobs.work jobs.manage"><span>Jobs</span><span class="badge badge--amber" id="job-count" hidden></span></a>
       <a class="nav__item" href="#/flats" data-page="flats"><span>Flats</span></a>
-      <a class="nav__item" href="#/tenancies" data-page="tenancies"><span>Tenancies</span></a>
-      <a class="nav__item" href="#/reports" data-page="reports"><span>Reports</span></a>
-      <a class="nav__item" href="#/log" data-page="log"><span>Log</span></a>
-      <a class="nav__item" href="#/settings" data-page="settings"><span>Settings</span></a>
+      <a class="nav__item nav__item--wide" href="#/maintenance" data-page="maintenance" data-need="view"><span>Maintenance</span></a>
+      <a class="nav__item nav__item--wide" href="#/messages" data-page="messages" data-need="messages"><span>Messages</span></a>
+      <a class="nav__item nav__item--wide" href="#/tenancies" data-page="tenancies" data-need="tenancies"><span>Tenancies</span></a>
+      <a class="nav__item nav__item--wide" href="#/reports" data-page="reports" data-need="reports"><span>Reports</span></a>
+      <a class="nav__item nav__item--wide" href="#/log" data-page="log"><span>Log</span></a>
+      <a class="nav__item nav__item--wide" href="#/staff" data-page="staff" data-need="staff"><span>Staff</span></a>
+      <a class="nav__item nav__item--wide" href="#/settings" data-page="settings" data-need="settings"><span>Settings</span></a>
+      <a class="nav__item nav__item--phone" href="#/more" data-page="more"><span>More</span></a>
       <div class="nav__me">
         <span id="me-name"></span>
+        <span class="nav__role" id="me-role"></span>
+        <button type="button" class="link" id="change-password">Change password</button>
         <button type="button" class="link" id="sign-out">Sign out</button>
       </div>
     </nav>
     <div class="main">
       <header class="topbar">
         <div class="topbar__left">
-          <a class="back" id="back" href="#/flats" hidden aria-label="Back to all flats">‹</a>
+          <a class="back" id="back" href="#/flats" hidden aria-label="Back">‹</a>
           <h1 class="topbar__title" id="title"></h1>
         </div>
         <div class="topbar__right">

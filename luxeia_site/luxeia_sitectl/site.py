@@ -22,7 +22,10 @@ from luxeia_site import Building
 from luxeia_site import settings as site_settings
 
 from . import tenancies as tn
-from .notify import ALERT_NAMES, Notifier, check_rules, key_of, payload, title_of
+from .jobs import Jobs
+from .maintenance import Maintenance
+from .messages import Messages
+from .notify import ALERT_NAMES, AUTO_ACTIONS, Notifier, check_rules, key_of, payload, title_of
 
 log = logging.getLogger(__name__)
 COMMAND_SECONDS = 12
@@ -30,6 +33,16 @@ REPORT_SECONDS = 150  # a floor's figures for a year can take a while
 ALERT_HISTORY_KEEP = 20000
 ALERT_SECONDS = 5  # how often phone alerts are checked
 LOG_KEEP = 5000
+
+
+# What a move-out does besides ending the tenancy (docs/tenancies.md › Moving out)
+TURNOVER_DEFAULTS = {
+    "clean_job": True,                   # raise a job for each flat
+    "clean_title": "Deep clean and check the flat",
+    "clean_detail": "Clean throughout, check for damage and anything left behind, test the lights, heating and water, and note the meter readings.",
+    "clean_priority": "P2",
+    "clean_days": 3,                     # due this many days after the move-out
+}
 
 
 class Site:
@@ -54,6 +67,14 @@ class Site:
         self.alert_history: list[dict] = self._read("alert_history.json", [])
         self._open_alerts = {a["key"]: a for a in self.alert_history if not a.get("resolved")}
         self._reports_cache: dict = {}
+        self.jobs = Jobs(self.folder, building.timezone, clock)
+        self.maintenance = Maintenance(self.folder, building.timezone, clock)
+        self.messages = Messages(self.folder, building.timezone, clock)
+        self.turnover = {**TURNOVER_DEFAULTS, **self._read("turnover.json", {})}
+        self.staff = None  # staff.Staff, set by web.make_app
+        self.watched = None  # luxeia_site.watched.Watched, when set up with Luxeia's update server
+        # Snoozed alerts {key: {until, by, reason}} and muted ones [{id, flat, kind, until (date), by, reason}] (docs/alarms.md)
+        self.quiet: dict = {"snoozes": {}, "mutes": [], **self._read("quiet.json", {})}
         self.listeners: set = set()
         self.waiting: dict[str, asyncio.Future] = {}
         self.loop = asyncio.get_running_loop()
@@ -114,6 +135,7 @@ class Site:
         self._set_bus(True)
         self.loop.call_soon_threadsafe(self.publish_occupancy, True)
         self.loop.call_soon_threadsafe(self.publish_settings)
+        self.loop.call_soon_threadsafe(self.publish_messages)
 
     def _message(self, client, userdata, msg) -> None:
         try:
@@ -290,6 +312,88 @@ class Site:
         self.publish_occupancy()
         return True
 
+    def import_tenancies(self, rows: list[dict], by: str) -> int:
+        """Rows already checked (tn.check_import, result "add"): saved together, one log line each."""
+        added = 0
+        for r in rows:
+            clean, error = tn.check(r, self.flat_ids, self.tenancies)
+            if error:
+                continue
+            self.tenancies.append(clean)
+            self.note(f"Tenancy {clean['ref']} added from a spreadsheet: {clean['start']} to {clean['end']}", by, clean["flat"])
+            added += 1
+        if added:
+            self._write("tenancies.json", self.tenancies)
+            self.publish_occupancy()
+        return added
+
+    def move_out(self, flats: list[str], on: date, by: str, reason: str, people: dict) -> tuple[list[dict], list[str]]:
+        """Several flats empty from `on`: tenancies ended, so each flat goes to its empty-flat
+        settings and its tenant's key stops (the floors do that when the flat goes empty), and a
+        deep-clean job each if the building wants one. (done [{flat, ref, what, job}], problems)."""
+        from datetime import timedelta
+
+        done, problems = [], []
+        for fid in flats:
+            what, t, error = tn.move_out(self.tenancies, fid, on)
+            if error:
+                problems.append(error)
+                continue
+            if what == "removed":
+                self.tenancies.remove(t)
+                self.note(f"Moved out ({on.isoformat()}): tenancy {t['ref']} removed, as it began that day. {reason}", by, fid)
+            else:
+                t["end"] = (on - timedelta(days=1)).isoformat()
+                self.note(f"Moved out ({on.isoformat()}): tenancy {t['ref']} now ends {t['end']}. {reason}", by, fid)
+            item = {"flat": fid, "ref": t["ref"], "what": what, "job": ""}
+            tv = self.turnover
+            if tv["clean_job"]:
+                due = on + timedelta(days=int(tv["clean_days"]))
+                job, _ = self.jobs.create({"title": f"{tv['clean_title']}: flat {fid}", "detail": f"Moved out on {on.isoformat()}. {tv['clean_detail']}",
+                                           "where": f"flat:{fid}", "priority": tv["clean_priority"], "due": due.isoformat(), "source": "turnover"},
+                                          by, self.flat_ids, set(self.floors), people)
+                if job:
+                    item["job"] = job["id"]
+                    self.note(f"Raised {job['id']}: {job['title']}", by, fid, job=job["id"])
+                    self.tell_job(job)
+            done.append(item)
+        if done:
+            self._write("tenancies.json", self.tenancies)
+            self.publish_occupancy()
+        return done, problems
+
+    def save_turnover(self, data: dict, by: str) -> str:
+        new = dict(self.turnover)
+        if "clean_job" in data:
+            new["clean_job"] = bool(data["clean_job"])
+        for k, n in (("clean_title", 100), ("clean_detail", 1000)):
+            if k in data:
+                v = " ".join(str(data[k] or "").split())[:n]
+                if k == "clean_title" and not v:
+                    return "Say what the move-out job is."
+                new[k] = v
+        if "clean_priority" in data:
+            if data["clean_priority"] not in ("P1", "P2", "P3", "P4"):
+                return "Choose how urgent it is."
+            new["clean_priority"] = data["clean_priority"]
+        if "clean_days" in data:
+            try:
+                d = int(data["clean_days"])
+            except (TypeError, ValueError):
+                return "Give the days as a number."
+            if not 0 <= d <= 60:
+                return "Due between the same day and 60 days after."
+            new["clean_days"] = d
+        if new != self.turnover:
+            self.turnover = new
+            self._write("turnover.json", {k: v for k, v in new.items() if TURNOVER_DEFAULTS.get(k) != v})
+            self.note("Move-out settings changed", by)
+        return ""
+
+    # --- messages to tenants' screens (messages.py, docs/messages.md) -------------------
+    def publish_messages(self) -> None:
+        self.client.publish(f"{self.base}/site/messages", json.dumps({"messages": self.messages.live()}, sort_keys=True), qos=1, retain=True)
+
     # --- settings ------------------------------------------------------------------
     def settings(self) -> dict:
         merged, _ = site_settings.apply(self.default_settings, self.settings_changes)
@@ -316,6 +420,8 @@ class Site:
     # --- phone alerts ----------------------------------------------------------------
     def save_notify(self, rules: dict | None, options: dict | None, by: str) -> str:
         if rules is not None:
+            # What isn't sent keeps its value (an older page knows nothing of escalation, and mustn't switch it off)
+            rules = {k: {**self.notifier.rules.get(k, {}), **v} if isinstance(v, dict) else v for k, v in rules.items()}
             clean, error = check_rules(rules)
             if error:
                 return error
@@ -343,7 +449,13 @@ class Site:
         return dict(self.phones.phones) if self.phones else {}
 
     async def send_actions(self, actions: list[dict]) -> None:
-        if not self.phones or not self.phones.connected:
+        for a in [x for x in actions if x.get("kind")]:
+            try:
+                await self.escalation_step(a)
+            except Exception:
+                log.exception("an escalation step failed")
+        actions = [x for x in actions if not x.get("kind")]
+        if not actions or not self.phones or not self.phones.connected:
             return
         names = self.phone_list()
         firsts: dict[str, list[str]] = {}
@@ -353,6 +465,137 @@ class Site:
                 firsts.setdefault(a["title"], []).append(names.get(a["phone"], a["phone"]))
         for title, who in firsts.items():
             self.note(f"Phone alert sent to {', '.join(who)}: {title}", "system")
+
+    # --- escalation, snoozing and muting (docs/alarms.md) --------------------------------
+    async def escalation_step(self, step: dict) -> None:
+        a = step["alert"]
+        title = title_of(a)
+        if step["kind"] == "escalated":
+            self.note(f"Nobody said they were on it after {step['minutes']} min, so more phones were told: {title}", "the site controller", a.get("flat", ""))
+        elif step["kind"] == "luxeia":
+            error = await self.tell_luxeia(a, step["since"], step["minutes"])
+            self.note(f"Nobody said they were on it after {step['minutes']} min, so Luxeia was told: {title}" if not error
+                      else f"Luxeia couldn't be told about “{title}”: {error}", "the site controller", a.get("flat", ""))
+        elif step["kind"] == "auto":
+            body, done = AUTO_ACTIONS[a["id"]]
+            body = {k: v for k, v in body.items() if k != "command"}
+            result = await self.command(a["flat"], AUTO_ACTIONS[a["id"]][0]["command"], body, "the site controller")
+            self.note(f"Nobody responded in {step['minutes']} min, so the site controller {done}: {title}" if result.get("ok")
+                      else f"The site controller tried to act on “{title}” but couldn't: {result.get('error', 'no answer')}", "the site controller", a["flat"])
+        self._tell("alerts", self.notifier.view())
+
+    async def tell_luxeia(self, alert: dict, since: float, minutes: int) -> str:
+        """'' or why not. Through Luxeia's update server, which emails Luxeia at once."""
+        import aiohttp
+
+        w = self.watched
+        if not w:
+            return "this building isn't set up with Luxeia's update server"
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as http:
+                key = await w.key(http)
+                if not key:
+                    return "this building hasn't finished setting up with Luxeia's update server"
+                body = {"key": key_of(alert), "since": since, "minutes": minutes, "level": alert.get("level", ""), "flat": alert.get("flat", ""),
+                        "floor": alert.get("floor", ""), "text": alert.get("text", ""), "do": alert.get("do", ""), "name": ALERT_NAMES.get(alert["id"], "")}
+                async with http.post(f"{w.server}/v1/building-alert", json=body, headers={**w._ua(), "Authorization": f"Bearer {key}"}) as r:
+                    return "" if r.status == 200 else f"the update server answered {r.status}"
+        except Exception as e:  # noqa: BLE001
+            return f"the update server couldn't be reached ({type(e).__name__})"
+
+    NO_MUTE = {"leak", "water_off", "floor_offline", "valve_offline", "flood_unplugged", "leak_guard", "water_running"}
+    NO_LONG_SNOOZE = 4  # hours, for a red alert
+
+    def _end_of(self, day: str) -> float:
+        d = date.fromisoformat(day)
+        return datetime(d.year, d.month, d.day, 23, 59, 59, tzinfo=ZoneInfo(self.building.timezone)).timestamp()
+
+    def _save_quiet(self) -> None:
+        self._write("quiet.json", self.quiet)
+
+    def mark_quiet(self, alerts: list[dict]) -> None:
+        """Marks snoozed and muted alerts (they still show, apart), and lets go of ended ones."""
+        now = self.clock()
+        changed = False
+        for k, sn in list(self.quiet["snoozes"].items()):
+            if sn["until"] <= now:
+                self.quiet["snoozes"].pop(k)
+                changed = True
+        for m in list(self.quiet["mutes"]):
+            if self._end_of(m["until"]) <= now:
+                self.quiet["mutes"].remove(m)
+                self.note(f"No longer muted: {ALERT_NAMES.get(m['kind'], m['kind'])}", "the site controller", m["flat"])
+                changed = True
+        if changed:
+            self._save_quiet()
+        for a in alerts:
+            sn = self.quiet["snoozes"].get(a["key"])
+            mute = next((m for m in self.quiet["mutes"] if m["flat"] == a.get("flat") and m["kind"] == a["id"]), None)
+            if mute:
+                a["quiet"], a["muted"] = "muted", mute
+            elif sn and sn.get("since") in (None, a.get("since")):
+                a["quiet"], a["snoozed"] = "snoozed", sn
+
+    def snooze(self, key: str, hours: float, reason: str, by: str) -> str:
+        alert = self.alert(key)
+        if not alert:
+            return "That alert has already cleared."
+        reason = " ".join(str(reason or "").split())[:200]
+        if not reason:
+            return "Say why, for the log."
+        try:
+            hours = float(hours)
+        except (TypeError, ValueError):
+            return "Choose how long."
+        most = self.NO_LONG_SNOOZE if alert["level"] == "red" else 24
+        if not 0.25 <= hours <= most:
+            return f"{'An urgent alert can be snoozed for up to 4 hours' if alert['level'] == 'red' else 'Snooze for between 15 minutes and a day'}."
+        self.quiet["snoozes"][key] = {"until": self.clock() + hours * 3600, "by": by, "reason": reason, "since": alert.get("since")}
+        self._save_quiet()
+        self.note(f"Snoozed for {hours:g} hour{'s' if hours != 1 else ''}: {title_of(alert)} · “{reason}”", by, alert.get("flat", ""))
+        self._tell("alerts", self.notifier.view())
+        return ""
+
+    def wake(self, key: str, by: str) -> bool:
+        sn = self.quiet["snoozes"].pop(key, None)
+        if not sn:
+            return False
+        self._save_quiet()
+        alert = self.alert(key)
+        self.note(f"No longer snoozed: {title_of(alert) if alert else key}", by, (alert or {}).get("flat", ""))
+        self._tell("alerts", self.notifier.view())
+        return True
+
+    def mute(self, flat: str, kind: str, until: str, reason: str, by: str) -> str:
+        if flat not in self.flat_ids:
+            return "Choose a flat in this building."
+        if kind not in ALERT_NAMES or kind in self.NO_MUTE:
+            return "That alert can't be muted: it always needs someone. Snooze it for a while instead."
+        reason = " ".join(str(reason or "").split())[:200]
+        if not reason:
+            return "Say why, for the log."
+        try:
+            day = date.fromisoformat(str(until))
+        except ValueError:
+            return "Choose the date it's muted until."
+        if not self.today() <= day <= self.today().fromordinal(self.today().toordinal() + 90):
+            return "Mute it for up to 90 days, starting today."
+        self.quiet["mutes"] = [m for m in self.quiet["mutes"] if not (m["flat"] == flat and m["kind"] == kind)]
+        self.quiet["mutes"].append({"id": uuid.uuid4().hex[:10], "flat": flat, "kind": kind, "until": day.isoformat(), "by": by, "reason": reason})
+        self._save_quiet()
+        self.note(f"Muted until {day.day} {day.strftime('%b')}: {ALERT_NAMES[kind]} · “{reason}”", by, flat)
+        self._tell("alerts", self.notifier.view())
+        return ""
+
+    def unmute(self, mid: str, by: str) -> bool:
+        m = next((x for x in self.quiet["mutes"] if x["id"] == mid), None)
+        if not m:
+            return False
+        self.quiet["mutes"].remove(m)
+        self._save_quiet()
+        self.note(f"No longer muted: {ALERT_NAMES.get(m['kind'], m['kind'])}", by, m["flat"])
+        self._tell("alerts", self.notifier.view())
+        return True
 
     def alert(self, key: str) -> dict | None:
         return next((a for a in self.snapshot()["alerts"] if a["key"] == key), None)
@@ -372,20 +615,47 @@ class Site:
         await self.send_actions(actions)
         return True
 
+    # --- jobs (jobs.py) ------------------------------------------------------------------
+    def tell_job(self, job: dict) -> None:
+        self._tell("job", job)
+
+    def auto_jobs(self, alerts: list[dict]) -> None:
+        new, cleared = self.jobs.auto(alerts, self.clock())
+        for job in new:
+            self.note(f"Raised {job['id']} by itself: {job['title']}", "system", job["flat"], job=job["id"])
+            self.tell_job(job)
+        for job in cleared:
+            self.tell_job(job)
+
     async def alert_loop(self) -> None:
         while True:
             try:
                 alerts = self.snapshot()["alerts"]
                 self.track_alerts(alerts)
+                self.auto_jobs(alerts)
                 await self.send_actions(self.notifier.step(alerts, list(self.phone_list()) if self.phones and self.phones.connected else [], self.clock()))
             except Exception:
                 log.exception("phone alerts failed")
             await asyncio.sleep(ALERT_SECONDS)
 
+    def maintenance_step(self) -> None:
+        """Checks coming due raise their jobs; flats to flush raise theirs, which close themselves once water is drawn."""
+        new, closed = self.maintenance.step(self.jobs, self.flats, self.clock())
+        for job in new:
+            self.note(f"Raised {job['id']} by itself: {job['title']}", "system", job["flat"], job=job["id"])
+            self.tell_job(job)
+        for job, why in closed:
+            self.note(f"{job['id']} done by itself: {why}", "system", job["flat"], job=job["id"])
+            self.tell_job(job)
+
     async def run(self) -> None:
         asyncio.create_task(self.alert_loop())
         while True:
-            await asyncio.sleep(60)
+            await asyncio.sleep(float(os.environ.get("LUXEIA_MAINTENANCE_EVERY", "60")))
+            try:
+                self.maintenance_step()
+            except Exception:
+                log.exception("maintenance failed")
             self.publish_occupancy()  # a tenancy starting or ending today
             if tn.forget_old_emails(self.tenancies, self.today()):
                 self._write("tenancies.json", self.tenancies)
@@ -407,6 +677,11 @@ class Site:
             a["key"] = key_of(a)
             if a["key"] in on_it:
                 a["on_it"] = on_it[a["key"]]
+            st = self.notifier.active.get(a["key"])
+            for f in ("escalated", "luxeia", "auto"):
+                if st and st.get(f):
+                    a[f] = st[f]
+        self.mark_quiet(alerts)
         return {
             "building": {"name": self.building.name, "key": self.building.key, "timezone": self.building.timezone},
             "floors": [{"id": f.id, "flats": [x.id for x in self.building.flats_on(f.id)], **self.floors[f.id]} for f in self.building.floors],
@@ -424,8 +699,11 @@ class Site:
         alerts = snap["alerts"]
         occ = snap["occupancy"]
         return {
-            "red": sum(1 for a in alerts if a.get("level") == "red"),
-            "amber": sum(1 for a in alerts if a.get("level") != "red"),
+            "red": sum(1 for a in alerts if a.get("level") == "red" and not a.get("quiet")),
+            "amber": sum(1 for a in alerts if a.get("level") != "red" and not a.get("quiet")),
+            "quiet": sum(1 for a in alerts if a.get("quiet")),
+            "unanswered": sum(1 for a in alerts if a.get("luxeia") and not a.get("on_it")),
+            "checks_overdue": sum(1 for c in self.maintenance.checks if c["statutory"] and self.maintenance.status(c) == "overdue"),
             "leaks": sum(1 for st in self.flats.values() if (st.get("water") or {}).get("leak") or (st.get("water") or {}).get("latched")),
             "water_off": sum(1 for st in self.flats.values() if (st.get("water") or {}).get("valve") == "closed"),
             "floors": len(self.building.floors), "floors_online": sum(1 for f in self.floors.values() if f.get("online")),

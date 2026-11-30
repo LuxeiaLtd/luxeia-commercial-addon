@@ -136,7 +136,7 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
     }
 
 
-TENANT_FIELDS = ("flat", "occupied", "lights", "heating", "ventilation", "water", "environment", "power", "alerts")
+TENANT_FIELDS = ("flat", "occupied", "lights", "heating", "ventilation", "water", "environment", "power", "alerts", "messages")
 
 
 def tenant_view(state: dict) -> dict:
