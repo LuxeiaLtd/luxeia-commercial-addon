@@ -81,6 +81,7 @@ class FloorBus:
         self.connected = True
         for fid in self.ctl.flats:
             client.subscribe(f"{self.base}/flat/{fid}/command", qos=1)
+            client.subscribe(f"{self.base}/flat/{fid}/tenant", qos=1)
         client.subscribe(f"{self.base}/site/occupancy", qos=1)
         client.subscribe(f"{self.base}/site/settings", qos=1)
         client.subscribe(f"{self.base}/site/messages", qos=1)
@@ -106,6 +107,9 @@ class FloorBus:
             self.loop.call_soon_threadsafe(self.ctl.apply_messages, data.get("messages") or [])
         elif msg.topic == f"{self.base}/floor/{self.floor}/ask" and isinstance(data, dict):
             self._run(self._answer(data))
+        elif msg.topic.endswith("/tenant") and isinstance(data, dict):
+            fid = msg.topic.split("/")[-2]
+            self._run(self._tenant(fid, data))
         elif msg.topic.endswith("/command") and isinstance(data, dict):
             fid = msg.topic.split("/")[-2]
             self._run(self._command(fid, data))
@@ -119,6 +123,12 @@ class FloorBus:
     async def _command(self, fid: str, data: dict) -> None:
         by = str(data.get("by") or "building management")[:80]
         result = await self.ctl.command(fid, str(data.get("command")), data, "facilities", by)
+        self.client.publish(f"{self.base}/flat/{fid}/result", json.dumps({"id": data.get("id"), **result}), qos=1)
+
+    async def _tenant(self, fid: str, data: dict) -> None:
+        """A tenant's own command from their phone app (docs/tenant-app.md), relayed by the site
+        controller, which has checked their tenancy. Judged here exactly as from the flat's screen."""
+        result = await self.ctl.command(fid, str(data.get("command")), data, "tenant", f"flat {fid} (phone)")
         self.client.publish(f"{self.base}/flat/{fid}/result", json.dumps({"id": data.get("id"), **result}), qos=1)
 
     async def _answer(self, data: dict) -> None:

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.14.0
+
+- Takes tenants' commands from their phone app (relayed by the site controller) and judges them exactly as from the flat's screen.
+
+## 0.13.0
+
+- Follows the building's empty-flat policies (heating set back, ventilation low, lights off), each of which can now be switched off.
+- Sends each device's model, firmware and battery, whether newer firmware is waiting, and each flat's CO₂, for the facilities app.
+
 ## 0.12.0
 
 - Shows facilities' messages on each flat's screen (a banner that opens to read), kept through restarts and timed by the floor's own clock, so they still appear without the site controller.

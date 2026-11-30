@@ -64,6 +64,24 @@ def offline_devices(fe: FlatEntities, states: dict) -> list[str]:
     return out
 
 
+def device_list(fe: FlatEntities, states: dict) -> list[dict]:
+    """Each of the flat's devices for facilities (docs/devices.md): online, battery, firmware, and
+    whether its maker has newer firmware (Home Assistant's update entity, where it has one)."""
+    out = []
+    for mac, d in fe.devices.items():
+        ents = d["entities"]
+        battery = next((_num(states, e) for e in ents if e.startswith("sensor.") and "battery" in e and _num(states, e) is not None), None)
+        upd = _st(states, d.get("update", ""))
+        uattr = upd.get("attributes") or {}
+        sleepy = d["type"] in ("shelly_flood_gen4", "shelly_wall_display")
+        online = any(available(states, e) for e in ents if not e.startswith("update.")) if ents else False
+        out.append({"mac": mac, "name": d["name"], "type": d["type"], "model": d.get("model", ""),
+                    "firmware": uattr.get("installed_version") or d.get("firmware", ""),
+                    "latest": uattr.get("latest_version") or "", "update": upd.get("state") == "on",
+                    "battery": battery, "online": online, "sleeps": sleepy})
+    return sorted(out, key=lambda x: x["name"])
+
+
 def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: dict, now: float) -> dict:
     lo, hi = rules.heating_limits(rec, settings)
     climate = _st(states, fe.climate)
@@ -126,12 +144,14 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
             "humidity": _num(states, fe.humidity),
             "light": _num(states, fe.light_level),
             "presence": _on(states, fe.presence),
+            "co2": _num(states, fe.co2),
         },
         "power": {
             **{name: _num(states, eid) for name, eid in fe.power.items()},
             "appliances": {name: _num(states, eid) for name, eid in fe.appliances.items()},
         },
         "offline": len(offline_devices(fe, states)),
+        "devices": device_list(fe, states),
         "missing": list(fe.missing),
     }
 
