@@ -101,7 +101,7 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
         if body["occupied"] == bool(rec.get("occupied")):
             return {}, [], ""
         changes = rules.going_occupied_changes(settings) if body["occupied"] else rules.going_void_changes(settings)
-        actions = [] if body["occupied"] else [("lights_all", False)]
+        actions = [] if body["occupied"] or not rules.policy_on(settings, "void_lights_off") else [("lights_all", False)]
         if not body["occupied"] and settings["void_water"] == "closed":
             actions.append(("leak", {"type": "close"}))
         return changes, actions, ""

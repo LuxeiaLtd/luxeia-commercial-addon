@@ -1,0 +1,253 @@
+"""The tenants' phone app (docs/tenant-app.md): its own little web server on
+its own port (LUXEIA_TENANT_PORT, 8701), so the building's Cloudflare Tunnel
+can carry it to the internet without the facilities app. A tenant signs in
+with the email on their tenancy and a code, and sees and controls only their
+own flat: their floor judges every command exactly as from the flat's screen.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+from datetime import date, timedelta
+from pathlib import Path
+
+from aiohttp import WSMsgType, web
+
+from luxeia_floor.policy import TENANT
+from luxeia_floor.state import tenant_view
+
+from .site import Site
+
+SITE = web.AppKey("site", Site)
+APP_DIR = web.AppKey("tenant_app_dir", Path)
+COOKIE = "luxeia_tenant"
+EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
+       "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; manifest-src 'self'")
+SENT = "If that email is on a tenancy here, a 6-digit code is on its way to it. It works for 15 minutes."
+
+
+@web.middleware
+async def headers(request: web.Request, handler):
+    try:
+        response = await handler(request)
+    except web.HTTPException as e:
+        response = e
+    response.headers["Content-Security-Policy"] = CSP
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if request.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    if isinstance(response, web.HTTPException) and not isinstance(response, web.HTTPSuccessful):
+        raise response
+    return response
+
+
+def _secure(request: web.Request) -> bool:
+    return request.secure or request.headers.get("X-Forwarded-Proto", "") == "https"
+
+
+def _tenant(request: web.Request) -> dict | None:
+    site = request.app[SITE]
+    return site.tenants.who(request.cookies.get(COOKIE, ""), site.tenancies, site.today())
+
+
+def _need(request: web.Request) -> dict:
+    t = _tenant(request)
+    if not t:
+        raise web.HTTPUnauthorized(text=json.dumps({"ok": False, "error": "Sign in again."}), content_type="application/json")
+    return t
+
+
+async def _body(request: web.Request) -> dict:
+    try:
+        b = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        b = {}
+    return b if isinstance(b, dict) else {}
+
+
+# --- signing in ---------------------------------------------------------------------
+async def ask_code(request: web.Request) -> web.Response:
+    """Always the same answer, so nobody can find out whose email is on a tenancy."""
+    site = request.app[SITE]
+    email = str((await _body(request)).get("email") or "").strip()[:120]
+    if not EMAIL.match(email):
+        return web.json_response({"ok": False, "error": "Give the email address on your tenancy."}, status=422)
+    t, code = site.tenants.start(email, site.tenancies, site.today())
+    if t and code:
+        why = await site.tenant_email("code", email, t["flat"], code)
+        if why:
+            # Not said to the person (it would say whose email is here); it's in the log for facilities
+            site.note(f"A sign-in code for the phone app couldn't be sent: {why}", "system", t["flat"])
+    return web.json_response({"ok": True, "said": SENT})
+
+
+async def give_code(request: web.Request) -> web.Response:
+    site = request.app[SITE]
+    body = await _body(request)
+    email = str(body.get("email") or "").strip()[:120]
+    token, why = site.tenants.finish(email, str(body.get("code") or "")[:12], site.tenancies, site.today())
+    if not token:
+        return web.json_response({"ok": False, "error": why}, status=422)
+    t = site.tenants.who(token, site.tenancies, site.today())
+    site.note("The tenant signed in to the phone app", f"flat {t['flat']}", t["flat"])
+    r = web.json_response({"ok": True, "flat": t["flat"]})
+    r.set_cookie(COOKIE, token, httponly=True, samesite="Strict", secure=_secure(request), max_age=120 * 86400, path="/")
+    return r
+
+
+async def sign_out(request: web.Request) -> web.Response:
+    request.app[SITE].tenants.sign_out(request.cookies.get(COOKIE, ""))
+    r = web.json_response({"ok": True})
+    r.del_cookie(COOKIE, path="/")
+    return r
+
+
+async def me(request: web.Request) -> web.Response:
+    t = _tenant(request)
+    site = request.app[SITE]
+    if not t:
+        return web.json_response({"ok": False, "building": site.building.name})
+    return web.json_response({"ok": True, "flat": t["flat"], "ends": t["ends"], "building": site.building.name,
+                              "tz": site.building.timezone, "now": site.clock()})
+
+
+# --- their flat ------------------------------------------------------------------------
+def _view(site: Site, flat: str) -> dict | None:
+    st = site.flats.get(flat)
+    if not st:
+        return None
+    v = tenant_view(st)
+    floor = site.building.flat(flat).floor
+    v["reachable"] = bool(site.floors.get(floor, {}).get("online")) and not st.get("stale")
+    return v
+
+
+async def flat(request: web.Request) -> web.Response:
+    t = _need(request)
+    site = request.app[SITE]
+    v = _view(site, t["flat"])
+    return web.json_response({"ok": True, "flat": v, "now": site.clock(), "tz": site.building.timezone})
+
+
+async def command(request: web.Request) -> web.Response:
+    t = _need(request)
+    site = request.app[SITE]
+    body = await _body(request)
+    cmd = str(body.get("command") or "")
+    if cmd not in TENANT:
+        return web.json_response({"ok": False, "error": "That isn't something the app can do."}, status=400)
+    result = await site.tenant_command(t["flat"], cmd, body)
+    return web.json_response(result, status=200 if result.get("ok") else 422)
+
+
+async def usage(request: web.Request) -> web.Response:
+    """Their own electricity and water, from the day their tenancy began (never the last tenant's),
+    against the building's average occupied flat over the same days."""
+    t = _need(request)
+    site = request.app[SITE]
+    days = 30 if request.query.get("days") == "30" else 7
+    today = site.today()
+    tenancy = next(x for x in site.tenancies if x["id"] == t["tenancy"])
+    first = max(today - timedelta(days=days - 1), date.fromisoformat(tenancy["start"]))
+    try:
+        rep = await site.report(first, today)
+    except Exception:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": "Your figures can't be worked out right now. Try again later."}, status=503)
+    row = next((r for r in rep.get("flats", []) if r["flat"] == t["flat"]), None)
+    occ = [r for r in rep.get("flats", []) if r.get("occupied_hours") and r["flat"] != t["flat"] and r.get("kwh") is not None]
+    avg = lambda key: round(sum(r[key] or 0 for r in occ) / len(occ), 2) if occ else None  # noqa: E731
+    if not row:
+        return web.json_response({"ok": True, "first": first.isoformat(), "last": today.isoformat(), "missing": True})
+    keep = ("kwh", "cost", "carbon_kg", "litres", "water_cost")
+    return web.json_response({"ok": True, "first": first.isoformat(), "last": today.isoformat(), "days": (today - first).days + 1,
+                              **{k: row.get(k) for k in keep},
+                              "series": {"kwh": row["series"]["kwh"], "litres": row["series"]["litres"]},
+                              "buckets": rep["range"].get("buckets") or [], "period": rep["range"].get("period", "day"),
+                              "average": {"kwh": avg("kwh"), "litres": avg("litres")},
+                              "missing": bool(rep.get("missing"))})
+
+
+async def live(request: web.Request) -> web.StreamResponse:
+    """Their flat's changes as they happen; closes when their tenancy (or session) ends."""
+    t = _need(request)
+    site = request.app[SITE]
+    ws = web.WebSocketResponse(heartbeat=30)
+    await ws.prepare(request)
+    queue: asyncio.Queue = asyncio.Queue(maxsize=100)
+
+    def listener(kind, data):
+        if kind in ("flat", "floor") and (kind == "floor" or data.get("flat") == t["flat"]):
+            try:
+                queue.put_nowait(kind)
+            except asyncio.QueueFull:
+                pass
+
+    site.listeners.add(listener)
+
+    async def pump():
+        await ws.send_str(json.dumps({"type": "flat", "flat": _view(site, t["flat"]), "now": site.clock()}))
+        while True:
+            await queue.get()
+            if not _tenant(request):
+                await ws.close(code=4001, message=b"signed out")
+                return
+            await ws.send_str(json.dumps({"type": "flat", "flat": _view(site, t["flat"]), "now": site.clock()}))
+
+    task = asyncio.create_task(pump())
+    try:
+        async for msg in ws:
+            if msg.type == WSMsgType.ERROR:
+                break
+    finally:
+        site.listeners.discard(listener)
+        task.cancel()
+    return ws
+
+
+# --- the app itself --------------------------------------------------------------------
+async def index(request: web.Request) -> web.StreamResponse:
+    return web.FileResponse(request.app[APP_DIR] / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+async def manifest(request: web.Request) -> web.Response:
+    site = request.app[SITE]
+    return web.json_response({"name": f"{site.building.name}", "short_name": "My flat", "start_url": "/", "display": "standalone",
+                              "background_color": "#161616", "theme_color": "#161616",
+                              "icons": [{"src": "/app/mark.svg", "sizes": "any", "type": "image/svg+xml"}]},
+                             content_type="application/manifest+json")
+
+
+def _app_dir() -> Path | None:
+    env = os.environ.get("LUXEIA_TENANT_APP")
+    here = Path(__file__).resolve().parent
+    for p in ([Path(env)] if env else []) + [here.parent / "tenant", here.parent.parent / "tenant-app"]:
+        if (p / "index.html").exists():
+            return p
+    return None
+
+
+def make_tenant_app(site: Site, app_dir: Path | None = None) -> web.Application:
+    app = web.Application(client_max_size=16 * 1024, middlewares=[headers])
+    app[SITE] = site
+    r = app.router
+    r.add_post("/api/code", ask_code)
+    r.add_post("/api/sign-in", give_code)
+    r.add_post("/api/sign-out", sign_out)
+    r.add_get("/api/me", me)
+    r.add_get("/api/flat", flat)
+    r.add_post("/api/command", command)
+    r.add_get("/api/usage", usage)
+    r.add_get("/api/live", live)
+    r.add_get("/manifest.webmanifest", manifest)
+    folder = app_dir or _app_dir()
+    if folder:
+        app[APP_DIR] = folder
+        r.add_get("/", index)
+        r.add_static("/app/", folder, follow_symlinks=False)
+    return app

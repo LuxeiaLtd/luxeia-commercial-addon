@@ -21,7 +21,8 @@ option() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(s
 
 LUXEIA_BUS="$(option bus)"
 LUXEIA_CODE="$(option luxeia_code)"
-export LUXEIA_BUS LUXEIA_CODE
+LUXEIA_TENANT_URL="$(option tenant_url)"
+export LUXEIA_BUS LUXEIA_CODE LUXEIA_TENANT_URL
 LUXEIA_VERSION="$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' "$APP/config.yaml" 2>/dev/null | head -n1 || true)"
 export LUXEIA_VERSION
 export LUXEIA_DATA="$DATA"

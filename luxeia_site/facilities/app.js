@@ -82,12 +82,13 @@ function connect() {
       if (!can('view')) load();
     }
     else if (m.type === 'log') {
-      s.log.unshift(m.data);
+      if (Object.values(s.logf || {}).some(Boolean)) s.logLoaded = false;  // filtered: asked again
+      else { s.log.unshift(m.data); s.logMatched = (s.logMatched || 0) + 1; }
       if (s.flatLog && m.data.flat === s.flatLog.fid) s.flatLog.entries.unshift(m.data);
     }
     rebuildAlerts();
     // Pages where someone may be typing or reading only get the menu's count updated
-    const typing = ['tenancies', 'log', 'settings', 'staff', 'maintenance', 'messages'].includes(route().page) || (route().page === 'job' && m.type !== 'job');
+    const typing = ['tenancies', 'log', 'settings', 'staff', 'maintenance', 'messages', 'support', 'devices', 'policies'].includes(route().page) || (route().page === 'job' && m.type !== 'job');
     soon(!typing || m.type === 'log' && route().page === 'log');
   };
   ws.onclose = (e) => {
@@ -257,6 +258,9 @@ function render(full = true) {
   else if (page === 'staff') staffPage();
   else if (page === 'maintenance') maintenancePage();
   else if (page === 'messages') messagesPage();
+  else if (page === 'policies') policiesPage();
+  else if (page === 'devices') devicesPage();
+  else if (page === 'support') supportPage();
   else if (page === 'more') morePage();
   else if (page === 'pair') pairPage(id, location.hash.split('/')[3] || '');
   else alertsPage();
@@ -371,20 +375,196 @@ function flatClass(fid) {
   };
 }
 
+// --- the live view (docs/live-view.md): flats coloured by what they're doing now ---------
+const LIVE = {
+  status: { label: 'Alerts and occupancy' },
+  lights: { label: 'Lights on', value: (st) => (st.lights || []).filter((l) => l.on).length, text: (v) => (v ? `${v} on` : 'Off'), bands: [[0, 'Off'], [1, '1 on'], [2, '2 on'], [3, '3 on'], [4, '4 or more']] },
+  power: { label: 'Power now', value: (st) => { const p = st.power || {}; return typeof p.whole_flat === 'number' ? p.whole_flat : null; }, text: (v) => watts(v), bands: [[0, 'Under 50 W'], [50, '50 to 200 W'], [200, '200 to 500 W'], [500, '500 W to 1 kW'], [1000, 'Over 1 kW']] },
+  temperature: { label: 'Temperature', value: (st) => (st.environment || {}).temperature, text: (v) => deg(v), bands: [[-99, 'Under 16°'], [16, '16° to 18°'], [18, '18° to 21°'], [21, '21° to 24°'], [24, 'Over 24°']] },
+  humidity: { label: 'Humidity', value: (st) => (st.environment || {}).humidity, text: (v) => `${Math.round(v)}%`, bands: [[0, 'Under 40%'], [40, '40% to 55%'], [55, '55% to 65%'], [65, '65% to 75%'], [75, 'Over 75%']] },
+  co2: { label: 'CO₂', value: (st) => (st.environment || {}).co2, text: (v) => `${Math.round(v)} ppm`, bands: [[0, 'Under 800 ppm'], [800, '800 to 1,000'], [1000, '1,000 to 1,500'], [1500, '1,500 to 2,000'], [2000, 'Over 2,000']] },
+};
+function band(spec, v) { let b = 0; spec.bands.forEach(([from], i) => { if (v >= from) b = i; }); return b; }
+const kw = (w) => (w >= 1000 ? `${(w / 1000).toFixed(1)} kW` : `${Math.round(w)} W`);
+const CIRCUIT_NAMES = { sockets: 'Sockets', lights: 'Lights', other: 'Everything else' };
+function circuitName(c) { return CIRCUIT_NAMES[c] || (c.startsWith('appliance:') ? c.slice(10).replace(/_/g, ' ').replace(/^./, (x) => x.toUpperCase()) : c); }
+
+function powerCard() {
+  const p = s.power;
+  if (!p) return '<section class="card power-card" aria-labelledby="pw-h"><h2 id="pw-h">Live power</h2><p class="note">Loading…</p></section>';
+  const price = (k) => `£${(k * p.price_p / 100).toFixed(2)}`;
+  const circuits = Object.entries(p.circuits_now).sort((a, b) => b[1] - a[1]);
+  return `<section class="card power-card" aria-labelledby="pw-h"><h2 id="pw-h">Live power</h2>
+    <div class="tiles">
+      <div class="tile"><span class="tile__label">Now</span><strong class="tile__value">${kw(p.now_w)}</strong><span class="tile__sub">every flat that reports</span></div>
+      <div class="tile"><span class="tile__label">Today so far</span><strong class="tile__value">${p.today_kwh.toFixed(1)} kWh</strong><span class="tile__sub">${price(p.today_kwh)} at ${p.price_p}p a kWh</span></div>
+      <div class="tile${p.void_kwh >= 0.5 ? ' tile--warn' : ''}"><span class="tile__label">Avoidable today</span><strong class="tile__value">£${p.void_pounds.toFixed(2)}</strong><span class="tile__sub">${p.void_kwh.toFixed(1)} kWh used in empty flats</span></div>
+    </div>
+    <div class="power-split">
+      <div><h3 class="mini">By floor, now</h3><ul class="bars">${p.floors.map((f) => `<li><span>Floor ${esc(f.floor)}</span><span class="bar" role="img" aria-label="${kw(f.now_w)}"><span class="bar__fill" data-pct="${p.now_w ? Math.round(f.now_w / Math.max(...p.floors.map((x) => x.now_w), 1) * 100) : 0}"></span></span><span>${kw(f.now_w)}</span></li>`).join('')}</ul></div>
+      <div><h3 class="mini">By circuit, now</h3><ul class="bars">${circuits.map(([c, w]) => `<li><span>${esc(circuitName(c))}</span><span class="bar" role="img" aria-label="${kw(w)}"><span class="bar__fill" data-pct="${Math.round(w / Math.max(circuits[0][1], 1) * 100)}"></span></span><span>${kw(w)}</span></li>`).join('') || '<li class="note">No circuits reporting.</li>'}</ul></div>
+    </div>
+    ${p.void_flats.length ? `<p class="note">Empty flats using the most today: ${p.void_flats.slice(0, 5).map((v) => `<a href="#/flat/${encodeURIComponent(v.flat)}">${esc(v.flat)}</a> ${v.kwh.toFixed(2)} kWh`).join(' · ')}</p>` : ''}
+  </section>`;
+}
+
+function loadPower(force) {
+  if (!force && s.powerAt && Date.now() - s.powerAt < 30000) return;
+  s.powerAt = Date.now();
+  api('GET', '/api/power').then((r) => { if (r.ok) { s.power = r; if (route().page === 'flats') render(); } });
+}
+
 function flatsPage() {
   $('title').textContent = 'Flats';
   const occ = Object.values(s.b.occupancy || {});
-  $('page').innerHTML = `<p class="lede">${occ.filter(Boolean).length} occupied · ${occ.filter((v) => !v).length} empty</p>`
-    + s.b.floors.map((f) => `<section class="floor" aria-labelledby="floor-${esc(f.id)}">
+  const metric = LIVE[s.live_by] ? s.live_by : 'status';
+  const spec = LIVE[metric];
+  const q = (s.flatq || '').trim().toLowerCase();
+  if (can('view')) loadPower();
+  $('page').innerHTML = `<p class="lede">${occ.filter(Boolean).length} occupied · ${occ.filter((v) => !v).length} empty</p>
+    ${can('view') ? powerCard() : ''}
+    <div class="toolbar">
+      <label><span class="sr">Find a flat</span><input id="flatq" type="search" placeholder="Find a flat (type its number)" value="${esc(s.flatq || '')}" aria-label="Find a flat"></label>
+      <span class="toolbar__end"><label class="inline-field" for="live-by"><span>Colour by</span><select id="live-by">${Object.entries(LIVE).map(([k, v]) => `<option value="${k}"${k === metric ? ' selected' : ''}>${esc(v.label)}</option>`).join('')}</select></label></span>
+    </div>
+    ${spec.bands ? `<ul class="legend" aria-label="What the colours mean">${spec.bands.map(([, label], i) => `<li><span class="legend__key band-${i}"></span>${esc(label)}</li>`).join('')}<li><span class="legend__key band-none"></span>No reading</li></ul>` : ''}`
+    + s.b.floors.map((f) => {
+      const list = f.flats.filter((fid) => !q || fid.toLowerCase().includes(q) || fid.replace('.', '').includes(q));
+      if (!list.length) return '';
+      return `<section class="floor" aria-labelledby="floor-${esc(f.id)}">
         <div class="floor__head"><h2 id="floor-${esc(f.id)}">Floor ${esc(f.id)}</h2><span>${f.online ? `${f.flats.length} flats` : "Its controller isn't answering"}</span></div>
-        <div class="flats">${f.flats.map((fid) => {
+        <div class="flats">${list.map((fid) => {
           const st = s.b.flats[fid];
           const c = flatClass(fid);
-          const temp = st && st.environment && st.environment.temperature;
-          return `<a class="flat ${c.cls}" href="#/flat/${encodeURIComponent(fid)}" aria-label="Flat ${esc(fid)}, ${esc(c.label)}${c.flag ? `, ${esc(c.flag)}` : ''}">
-            <span class="flat__id">${esc(fid)}</span><span class="flat__state">${esc(c.label)}</span><span class="flat__temp">${temp == null ? '' : esc(deg(temp))}</span>
-            ${c.flag ? `<span class="flat__flag">${esc(c.flag)}</span>` : ''}</a>`;
-        }).join('')}</div></section>`).join('');
+          let shown = st && st.environment && st.environment.temperature != null ? deg(st.environment.temperature) : '';
+          let cls = c.cls;
+          let extra = '';
+          if (spec.bands) {
+            const v = st ? spec.value(st) : null;
+            shown = v == null ? 'No reading' : spec.text(v);
+            cls = `${st && !st.occupied ? 'flat--void' : ''} live band-${v == null ? 'none' : band(spec, v)}`;
+            extra = `, ${spec.label} ${shown}`;
+          }
+          return `<a class="flat ${cls}" href="#/flat/${encodeURIComponent(fid)}" aria-label="Flat ${esc(fid)}, ${esc(c.label)}${c.flag ? `, ${esc(c.flag)}` : ''}${esc(extra)}">
+            <span class="flat__id">${esc(fid)}</span><span class="flat__state">${esc(c.label)}</span><span class="flat__temp">${esc(shown)}</span>
+            ${c.flag && !spec.bands ? `<span class="flat__flag">${esc(c.flag)}</span>` : ''}</a>`;
+        }).join('')}</div></section>`;
+    }).join('') + (q && !s.b.floors.some((f) => f.flats.some((fid) => fid.includes(q) || fid.replace('.', '').includes(q))) ? '<div class="card empty"><strong>No flat matches</strong>Try its number, like 3.04.</div>' : '');
+  for (const b of document.querySelectorAll('.bar__fill')) b.style.width = `${Math.max(2, Math.min(100, Number(b.dataset.pct)))}%`;
+  $('live-by').onchange = (e) => { s.live_by = e.target.value; render(); };
+  $('flatq').oninput = (e) => { s.flatq = e.target.value; soon(); };
+  $('flatq').onkeydown = (e) => {
+    if (e.key !== 'Enter') return;
+    const v = e.target.value.trim();
+    const all = s.b.floors.flatMap((f) => f.flats);
+    const hit = all.find((fid) => fid === v || fid.replace('.', '') === v.replace('.', '')) || (all.filter((fid) => fid.includes(v)).length === 1 && all.find((fid) => fid.includes(v)));
+    if (hit) location.hash = `#/flat/${encodeURIComponent(hit)}`;
+  };
+}
+
+// --- policies (docs/policies.md) ---------------------------------------------------------
+function policiesPage() {
+  $('title').textContent = 'Policies';
+  if (!s.pol) {
+    $('page').innerHTML = '<p class="lede">Loading…</p>';
+    api('GET', '/api/policies').then((r) => { if (route().page !== 'policies') return; if (r.ok) { s.pol = r; render(); } else $('page').innerHTML = `<div class="card empty"><strong>Policies can't be opened</strong>${esc(r.error || '')}</div>`; });
+    return;
+  }
+  const p = s.pol;
+  const groups = [...new Set(p.policies.map((x) => x.group))];
+  $('page').innerHTML = `<p class="lede">Everything the building does by itself, in one place. ${p.empty_flats} empty flat${p.empty_flats === 1 ? '' : 's'} now · £${p.void_today.pounds.toFixed(2)} of electricity used in empty flats today.</p>
+    ${groups.map((g) => `<section class="card" aria-labelledby="pg-${esc(g.replace(/\W/g, ''))}"><h2 id="pg-${esc(g.replace(/\W/g, ''))}">${esc(g)}</h2>
+      <ul class="policies">${p.policies.filter((x) => x.group === g).map((x) => `<li class="policy${x.on ? '' : ' is-off'}">
+        <div class="policy__head"><strong>${esc(x.name)}</strong>
+          ${x.setting && p.can_change ? `<label class="switch"><input type="checkbox" data-act="pol-toggle" data-setting="${esc(x.setting)}" data-choice="${x.choice ? '1' : ''}"${x.on ? ' checked' : ''} aria-label="${esc(x.name)}"><span>${x.on ? 'On' : 'Off'}</span></label>`
+            : `<span class="chip${x.on ? ' chip--gold' : ''}">${x.fixed ? 'Always on' : x.on ? 'On' : 'Off'}</span>`}</div>
+        <p class="policy__what">${esc(x.what)}</p>
+        ${x.now ? `<p class="policy__now">${esc(x.now)}</p>` : ''}
+        ${x.saves ? `<p class="note">${esc(x.saves)}</p>` : ''}
+        ${x.acted != null ? `<p class="note">${esc(x.acted_words.includes(':') ? `${x.acted_words.split(':')[0].replace(/^./, (c) => c.toUpperCase())}:` : 'In the last 30 days:')} <strong>${x.acted}</strong>${x.acted_words.includes(':') ? ` ${esc(x.acted_words.split(':')[1].trim())}` : ` time${x.acted === 1 ? '' : 's'}`}</p>` : ''}
+        ${x.link ? `<a class="policy__link" href="${esc(x.link)}">Change it in ${esc(x.linkword)}</a>` : ''}
+      </li>`).join('')}</ul></section>`).join('')}`;
+}
+
+async function policyToggle(el) {
+  const v = el.dataset.choice ? (el.checked ? 'closed' : 'open') : (el.checked ? 'on' : 'off');
+  const r = await api('PUT', '/api/settings', { values: { [el.dataset.setting]: v } });
+  if (!r.ok) { toast(r.error || (r.problems || []).join(' ') || "That couldn't be changed."); el.checked = !el.checked; return; }
+  toast('Changed. Every floor follows it within moments.');
+  s.pol = null;
+  render();
+}
+
+// --- devices (docs/devices.md) -----------------------------------------------------------
+function devicesPage() {
+  $('title').textContent = 'Devices';
+  if (!s.dev) {
+    $('page').innerHTML = '<p class="lede">Loading…</p>';
+    api('GET', '/api/devices').then((r) => { if (route().page !== 'devices') return; if (r.ok) { s.dev = r; render(); } else $('page').innerHTML = `<div class="card empty"><strong>Devices can't be listed</strong>${esc(r.error || '')}</div>`; });
+    return;
+  }
+  const d = s.dev;
+  const f = s.devf || 'all';
+  const q = (s.devq || '').trim().toLowerCase();
+  const pick = { all: () => true, offline: (x) => !x.online && !x.sleeps, battery: (x) => x.battery_low, update: (x) => x.update };
+  const list = d.devices.filter(pick[f] || pick.all).filter((x) => !q || `${x.flat} ${x.name} ${x.kind} ${x.model} ${x.firmware}`.toLowerCase().includes(q));
+  $('page').innerHTML = `<p class="lede">Every device in the flats you look after: whether it's answering, its battery and its firmware.</p>
+    <div class="toolbar">
+      <div class="seg" role="group" aria-label="Show">${[['all', 'All', d.counts.all], ['offline', 'Not answering', d.counts.offline], ['battery', 'Battery low', d.counts.battery], ['update', 'Firmware to update', d.counts.update]]
+        .map(([k, label, n]) => `<button type="button" class="seg__btn" data-act="dev-filter" data-f="${k}" aria-pressed="${f === k}">${label} <span class="count">${n}</span></button>`).join('')}</div>
+      <span class="toolbar__end"><label><span class="sr">Find a device</span><input id="devq" type="search" placeholder="Find a flat, device or model" value="${esc(s.devq || '')}" aria-label="Find a flat, device or model"></label></span>
+    </div>
+    ${list.length ? `<div class="table-wrap"><table class="table devices"><thead><tr><th>Flat</th><th>Device</th><th>Model</th><th>Firmware</th><th>Battery</th><th>Status</th></tr></thead><tbody>
+      ${list.slice(0, 600).map((x) => `<tr><td><a href="#/flat/${encodeURIComponent(x.flat)}">${esc(x.flat)}</a></td>
+        <td><strong>${esc(x.name)}</strong><span class="register__scope">${esc(x.kind)}</span></td>
+        <td><span class="m-label" aria-hidden="true">Model: </span>${esc(x.model || '–')}</td>
+        <td><span class="m-label" aria-hidden="true">Firmware: </span>${esc(x.firmware || '–')}${x.update ? ` <span class="chip chip--gold">${esc(x.latest || 'newer')} available</span>` : ''}</td>
+        <td><span class="m-label" aria-hidden="true">Battery: </span>${x.battery == null ? '–' : `<span class="${x.battery_low ? 'red' : ''}">${Math.round(x.battery)}%</span>`}</td>
+        <td>${x.missing ? '<span class="chip chip--red">Not found</span>' : x.online ? '<span class="chip">Answering</span>' : x.sleeps ? '<span class="chip">Asleep between reports</span>' : '<span class="chip chip--red">Not answering</span>'}</td></tr>`).join('')}
+    </tbody></table></div>${list.length > 600 ? `<p class="note">The first 600 of ${list.length}: narrow it with the search.</p>` : ''}` : '<div class="card empty"><strong>Nothing here</strong>No devices match.</div>'}
+    <p class="note">Firmware is updated in each floor's Home Assistant (Settings › Devices), or by Luxeia: ask for help if a device needs it.</p>`;
+  $('devq').oninput = (e) => { s.devq = e.target.value; soon(); };
+}
+
+// --- asking Luxeia for help (docs/support.md) ---------------------------------------------
+const SUPPORT_KINDS = { problem: "Something isn't working", question: 'A question', change: 'A change to the system', device: 'A device to replace or add' };
+const SUPPORT_URGENCY = { normal: 'Normal', soon: "Soon: it's affecting tenants", urgent: 'Urgent: safety or water' };
+function supportPage() {
+  $('title').textContent = 'Ask Luxeia';
+  if (!s.sup) {
+    $('page').innerHTML = '<p class="lede">Loading…</p>';
+    api('GET', '/api/support').then((r) => { if (route().page !== 'support') return; if (r.ok) { s.sup = r; render(); } else $('page').innerHTML = `<div class="card empty"><strong>Help can't be opened</strong>${esc(r.error || '')}</div>`; });
+    return;
+  }
+  const flats = s.b.floors.flatMap((f) => f.flats);
+  $('page').innerHTML = `<p class="lede">For anything the facilities team can't sort out here. It goes to Luxeia's support team as a ticket, with your name and email for the reply.</p>
+    <section class="card support-form" aria-labelledby="sup-h"><h2 id="sup-h">What do you need help with?</h2>
+      <label class="field"><span>It's about</span><select id="sup-kind">${Object.entries(SUPPORT_KINDS).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></label>
+      <label class="field"><span>How urgent</span><select id="sup-urgency">${Object.entries(SUPPORT_URGENCY).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></label>
+      <label class="field"><span>Which flat (optional)</span><select id="sup-flat"><option value="">Not one flat</option>${flats.map((f) => `<option value="${esc(f)}">Flat ${esc(f)}</option>`).join('')}</select></label>
+      <label class="field"><span>In a few words</span><input id="sup-subject" type="text" maxlength="120" placeholder="For example: flat 3.04's heating won't come on"></label>
+      <label class="field"><span>What's happening, and what you've tried</span><textarea id="sup-detail" rows="5" maxlength="4000"></textarea></label>
+      <p class="note">For a leak, water or anything unsafe, deal with it on site first: the app's alerts say what to do. This sends an email to Luxeia, so it isn't for emergencies.</p>
+      <div class="actions"><button type="button" class="btn btn--gold" data-act="sup-send">Send to Luxeia</button></div>
+    </section>
+    <section class="card" aria-labelledby="sup-list"><h2 id="sup-list">${can('staff') ? 'Requests from this building' : 'Your requests'}</h2>
+      ${s.sup.requests.length ? `<ul class="msgs">${s.sup.requests.map((r) => `<li class="msg"><div class="msg__top"><strong>${esc(r.subject)}</strong>
+        <span class="chip${r.status === 'sent' ? '' : ' chip--amber'}">${r.status === 'sent' ? 'Sent' : 'Waiting to send'}</span>${r.urgency !== 'normal' ? `<span class="chip">${esc(SUPPORT_URGENCY[r.urgency].split(':')[0])}</span>` : ''}
+        <span class="msg__when">${esc(r.id)} · ${esc(when(r.at))}</span></div>
+        <p class="msg__text">${esc(r.detail)}</p>
+        <div class="msg__foot"><span class="who">${esc(SUPPORT_KINDS[r.kind] || r.kind)}${r.flat ? ` · flat ${esc(r.flat)}` : ''} · ${esc(r.name)}</span>
+        ${r.status !== 'sent' ? `<span class="who">${esc(r.why || '')}. It tries again every 10 minutes.</span><button type="button" class="btn" data-act="sup-retry" data-id="${esc(r.id)}">Try again now</button>` : ''}</div></li>`).join('')}</ul>` : '<p class="note">None yet.</p>'}
+    </section>`;
+}
+
+async function supportSend(retry) {
+  const body = retry ? { retry } : { kind: $('sup-kind').value, urgency: $('sup-urgency').value, flat: $('sup-flat').value, subject: $('sup-subject').value, detail: $('sup-detail').value };
+  if (!retry && (!body.subject.trim() || !body.detail.trim())) { toast('Say what the problem is, and what\'s happening.'); (body.subject.trim() ? $('sup-detail') : $('sup-subject')).focus(); return; }
+  const r = await api('POST', '/api/support', body);
+  if (!r.ok) { toast(r.error || "That couldn't be sent."); return; }
+  s.sup = { ok: true, requests: r.requests };
+  toast(r.sent ? `Sent to Luxeia (${r.request.id}). The reply comes to your email.` : `Saved (${r.request.id}), but it couldn't go yet: ${r.request.why}. It tries again by itself.`);
+  render();
 }
 
 function flatPage(fid) {
@@ -654,16 +834,37 @@ async function messagesClick(act, el) {
   return true;
 }
 
+function logQuery() {
+  const f = s.logf || {};
+  const qs = new URLSearchParams();
+  for (const k of ['q', 'floor', 'flat', 'who', 'days']) if (f[k]) qs.set(k, f[k]);
+  return qs.toString();
+}
 async function logPage() {
   $('title').textContent = 'Log';
   if (!s.logLoaded) {
     $('page').innerHTML = '<p class="lede">Loading…</p>';
-    const r = await api('GET', '/api/log');
-    if (r.ok) { s.log = r.entries; s.logLoaded = true; }
+    const r = await api('GET', `/api/log?${logQuery()}`);
+    if (r.ok) { s.log = r.entries; s.logMatched = r.matched; s.logLoaded = true; }
   }
   if (route().page !== 'log') return;
+  const f = s.logf || {};
+  const focus = document.activeElement && document.activeElement.id;
   $('page').innerHTML = `<p class="lede">Everything facilities, Luxeia and the system did, newest first.</p>
-    <div class="card"><ul class="loglist">${s.log.slice(0, 300).map(logLine).join('') || '<li>Nothing yet.</li>'}</ul></div>`;
+    <div class="card log-filters">
+      <label class="field"><span>Words</span><input id="lf-q" type="search" value="${esc(f.q || '')}" placeholder="water, boost, a reference…"></label>
+      <label class="field"><span>Floor</span><select id="lf-floor"><option value="">Every floor</option>${s.b.floors.map((x) => `<option value="${esc(x.id)}"${f.floor === x.id ? ' selected' : ''}>Floor ${esc(x.id)}</option>`).join('')}</select></label>
+      <label class="field"><span>Flat</span><input id="lf-flat" type="search" value="${esc(f.flat || '')}" placeholder="3.04"></label>
+      <label class="field"><span>Who</span><select id="lf-who">${[['', 'Everyone'], ['people', 'Staff and Luxeia'], ['system', 'The system'], ['tenants', 'Tenants']].map(([k, v]) => `<option value="${k}"${(f.who || '') === k ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
+      <label class="field"><span>When</span><select id="lf-days">${[['', 'Any time'], ['1', 'Last 24 hours'], ['7', 'Last 7 days'], ['30', 'Last 30 days']].map(([k, v]) => `<option value="${k}"${(f.days || '') === k ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
+      <div class="log-filters__end"><a class="btn" href="/api/log.csv?${esc(logQuery())}" download>Download these (CSV)</a>${Object.values(f).some(Boolean) ? '<button type="button" class="btn" data-act="log-clear">Clear</button>' : ''}</div>
+    </div>
+    <p class="note">${s.logMatched > 500 ? `The newest 500 of ${s.logMatched}` : `${s.logMatched || s.log.length} entr${(s.logMatched || s.log.length) === 1 ? 'y' : 'ies'}`}${Object.values(f).some(Boolean) ? ' matching' : ''}.</p>
+    <div class="card"><ul class="loglist loglist--all">${s.log.slice(0, 500).map(logLine).join('') || '<li>Nothing matches.</li>'}</ul></div>`;
+  const set = (k, v) => { s.logf = { ...(s.logf || {}), [k]: v }; s.logLoaded = false; clearTimeout(s.logTimer); s.logTimer = setTimeout(() => render(), 250); };
+  for (const [id, k] of [['lf-q', 'q'], ['lf-flat', 'flat']]) $(id).oninput = (e) => set(k, e.target.value.trim());
+  for (const [id, k] of [['lf-floor', 'floor'], ['lf-who', 'who'], ['lf-days', 'days']]) $(id).onchange = (e) => set(k, e.target.value);
+  if (focus && $(focus)) { const el = $(focus); el.focus(); if (el.setSelectionRange && el.type === 'search') el.setSelectionRange(el.value.length, el.value.length); }
 }
 
 // --- Luxeia's updates for the building (docs/releases.md › Updating a whole building) ---
@@ -1251,6 +1452,10 @@ document.addEventListener('click', async (e) => {
   if (act.startsWith('mt-') && await maintenanceClick(act, el)) return;
   if (act.startsWith('t-') && await tenanciesClick(act)) return;
   if (act.startsWith('msg-') && await messagesClick(act, el)) return;
+  if (act === 'dev-filter') { s.devf = el.dataset.f; render(); return; }
+  if (act === 'sup-send') { await supportSend(); return; }
+  if (act === 'sup-retry') { await supportSend(el.dataset.id); return; }
+  if (act === 'log-clear') { s.logf = {}; s.logLoaded = false; render(); return; }
   if (await alertsClick(act, el)) return;
   const fid = route().id;
   const st = s.b.flats[fid];
@@ -1404,7 +1609,7 @@ function signedIn(me) {
   s.me = me;
   $('me-name').textContent = me.name;
   $('me-role').textContent = `${me.role_label}${me.scope.length ? ` · ${scopeText(me.scope)}` : ''}`;
-  s.staff = null; s.j = null; s.jfilter = ''; s.m = null; s.msgs = null; s.importPreview = null;
+  s.staff = null; s.j = null; s.jfilter = ''; s.m = null; s.msgs = null; s.importPreview = null; s.pol = null; s.dev = null; s.sup = null; s.power = null; s.logf = {};
   $('signin').hidden = true;
   $('shell').hidden = false;
   if (!location.hash) location.replace(can('view') ? '#/alerts' : '#/jobs');
@@ -1428,7 +1633,8 @@ $('signin-form').addEventListener('submit', async (e) => {
 
 $('sign-out').addEventListener('click', async () => { await api('POST', '/api/sign-out'); signedOut(); });
 $('change-password').addEventListener('click', () => changePassword());
-window.addEventListener('hashchange', () => { reportsReset(); if (route().page === 'staff') s.staff = null; if (route().page === 'maintenance') s.m = null; if (route().page === 'messages') s.msgs = null; render(); $('page').focus({ preventScroll: true }); window.scrollTo(0, 0); });
+document.addEventListener('change', (e) => { const el = e.target.closest('[data-act="pol-toggle"]'); if (el) policyToggle(el); });
+window.addEventListener('hashchange', () => { reportsReset(); if (route().page === 'staff') s.staff = null; if (route().page === 'maintenance') s.m = null; if (route().page === 'messages') s.msgs = null; if (route().page === 'policies') s.pol = null; if (route().page === 'devices') s.dev = null; if (route().page === 'support') s.sup = null; if (route().page === 'flats') loadPower(true); render(); $('page').focus({ preventScroll: true }); window.scrollTo(0, 0); });
 setInterval(() => { if (s.me) render(); }, 30000);
 
 (async () => {

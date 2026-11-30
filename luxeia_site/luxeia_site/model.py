@@ -48,6 +48,12 @@ DEFAULT_SETTINGS: dict = {
         "welfare_days": 3,         # no movement or water in an occupied flat (0: off)
     },
     "void_water": "open",
+    # What the floors do by themselves to an empty flat (docs/policies.md): each can be switched off
+    "policies": {
+        "void_heating": "on",      # heating set back to heating.void (off: kept at heating.start)
+        "void_ventilation": "on",  # ventilation runs low (off: its usual mode)
+        "void_lights_off": "on",   # lights switched off when the flat goes empty
+    },
     # Reports (docs/reports.md): prices and carbon to turn kWh and litres into
     # pounds and kilograms, and what counts as a problem. Defaults to change to
     # the building's own contract.

@@ -33,6 +33,7 @@ EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 RIGHTS = [
     ("view", "The building", "See the building: every flat in their floors, alerts and the log"),
     ("alerts", "The building", "Say “I'm on it” to an alert"),
+    ("support", "The building", "Ask Luxeia for help from the app"),
     ("control", "Flats", "Switch lights, change heating and ventilation"),
     ("water", "Flats", "Turn a flat's water off and back on"),
     ("screens", "Flats", "Set up and stop flats' screens"),
@@ -54,7 +55,7 @@ ROLES = {
     "manager": {"label": "Facilities manager", "rank": 1, "rights": RIGHT_KEYS,
                 "about": "Runs the building day to day, and adds technicians and contractors."},
     "technician": {"label": "Technician", "rank": 2,
-                   "rights": ["view", "alerts", "control", "water", "screens", "jobs.work", "jobs.manage", "maintenance", "reports"],
+                   "rights": ["view", "alerts", "support", "control", "water", "screens", "jobs.work", "jobs.manage", "maintenance", "reports"],
                    "about": "Works on flats and jobs. No tenancies, settings or staff."},
     "contractor": {"label": "Contractor", "rank": 3, "rights": ["jobs.work"],
                    "about": "Only the jobs given to them and those jobs' flats, between their dates. Never sees tenants' details."},

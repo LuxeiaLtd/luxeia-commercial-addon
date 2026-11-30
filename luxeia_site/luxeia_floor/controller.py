@@ -360,7 +360,7 @@ class Controller:
                 await self._send((fe.heating_switch, svc), lambda: self.ha.call("switch", svc, fe.heating_switch))
         # Ventilation: off before on, so two relays are never on together
         if len(fe.ventilation) == 3 and all(available(self.states, e) for e in fe.ventilation):
-            want = rules.relays_for(rules.ventilation_mode(rec, flat.ventilation, now), flat.ventilation)
+            want = rules.relays_for(rules.ventilation_mode(rec, flat.ventilation, now, self.settings), flat.ventilation)
             have = [self.states[e].get("state") == "on" for e in fe.ventilation]
             if want != have:
                 for e, w, h in zip(fe.ventilation, want, have):

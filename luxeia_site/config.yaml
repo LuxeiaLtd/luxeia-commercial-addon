@@ -3,7 +3,7 @@
 # Packaged by scripts/package-addon.sh site; published to
 # LuxeiaLtd/luxeia-commercial-addon from the owner's computer only.
 name: Luxeia site controller
-version: "0.12.0"
+version: "0.14.0"
 slug: luxeia_site
 description: The facilities app and the building's view, for Luxeia's building system.
 url: https://luxeia.co.uk
@@ -16,8 +16,10 @@ boot: auto
 # The facilities app, on the building's network
 ports:
   8700/tcp: 8700
+  8701/tcp: 8701
 ports_description:
   8700/tcp: The facilities app
+  8701/tcp: The tenants' phone app (point the building's Cloudflare Tunnel at this one only)
 watchdog: tcp://[HOST]:[PORT:8700]
 # Phone alerts go through this NUC's Home Assistant and its phone app
 homeassistant_api: true
@@ -32,9 +34,13 @@ map:
 options:
   bus: "mqtt://core-mosquitto:1883"
   luxeia_code: ""
+  tenant_url: ""
 schema:
   # The site bus: the Mosquitto add-on on this NUC, with this controller's user
   bus: str
   # From the update server's admin page (Buildings): Luxeia is told if this
   # NUC goes quiet. Swapped for this controller's key once, then kept.
   luxeia_code: password?
+  # The tenants' phone app's address on the internet (https://…), through the building's
+  # Cloudflare Tunnel: put in the invites. Empty: no invites are sent.
+  tenant_url: str?

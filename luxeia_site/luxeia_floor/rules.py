@@ -42,11 +42,16 @@ def heating_limits(rec: dict, settings: dict) -> tuple[float, float]:
     return float(h["min"]), float(hi)
 
 
+def policy_on(settings: dict, name: str) -> bool:
+    """The building's policies for empty flats (docs/policies.md); on unless switched off."""
+    return (settings.get("policies") or {}).get(name, "on") != "off"
+
+
 def heating_target(rec: dict, settings: dict) -> float:
     """What the radiator should be set to now."""
     h = settings["heating"]
     if not rec.get("occupied"):
-        return float(h["void"])
+        return float(h["void"] if policy_on(settings, "void_heating") else h["start"])
     ov = rec.get("heating_override") or {}
     if ov.get("target") is not None:
         return float(ov["target"])
@@ -69,13 +74,13 @@ def relay_should_heat(current: float | None, target: float, on: bool, seconds_si
     return on
 
 
-def ventilation_mode(rec: dict, ventilation: dict, now: float) -> str:
-    """override > void (background) > boost > the template's default."""
+def ventilation_mode(rec: dict, ventilation: dict, now: float, settings: dict | None = None) -> str:
+    """override > void (background, unless that policy is off) > boost > the template's default."""
     modes = ventilation.get("modes") or {}
     ov = rec.get("ventilation_override")
     if ov in modes:
         return ov
-    if not rec.get("occupied"):
+    if not rec.get("occupied") and policy_on(settings or {}, "void_ventilation"):
         return "background" if "background" in modes else ventilation["default"]
     if rec.get("boost_until", 0) > now and "boost" in modes:
         return "boost"

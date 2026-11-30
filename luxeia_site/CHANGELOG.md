@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.14.0
+
+- The tenants' phone app: served on its own port (8701) for the building's Cloudflare Tunnel. Tenants sign in with the email on their tenancy and an emailed code, and control their own flat's lights, heating and ventilation, see their electricity and water use and the building's messages. Access ends with the tenancy.
+- Tenants are invited by email when their tenancy starts, once the new "tenant_url" option has the app's address.
+
+## 0.13.0
+
+- Policies: everything the building does by itself on one page, with the empty-flat policies (heating set back, ventilation low, lights off) switched on or off there.
+- The live view: colour the flats by lights, power, temperature, humidity or CO₂, and find a flat by typing its number. Live power by floor and circuit, today's use and cost, and what empty flats used (avoidable spend).
+- Devices: every device, whether it's answering, its battery and firmware, and updates waiting.
+- Ask Luxeia: a request for help from the app, sent to Luxeia's support team (tried again by itself if it can't go).
+- The log: filter by words, floor, flat, who and when, and download what's shown.
+
 ## 0.12.0
 
 - Messages to tenants' screens: to a flat, a floor or the whole building, from now or later until a time, information or important, taken down at any time. The Messages page in the facilities app.

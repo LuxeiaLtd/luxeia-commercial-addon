@@ -18,6 +18,9 @@ SCHEMA: list[dict] = [
     {"path": "heating.start", "group": "Heating", "label": "Set for a new tenancy", "kind": "number", "min": 5, "max": 30, "step": 0.5, "unit": "°"},
     {"path": "heating.void", "group": "Empty flats", "label": "Heating in an empty flat (frost and damp protection)", "kind": "number", "min": 5, "max": 20, "step": 0.5, "unit": "°"},
     {"path": "void_water", "group": "Empty flats", "label": "Water in an empty flat", "kind": "choice", "choices": [["open", "Left on"], ["closed", "Turned off"]]},
+    {"path": "policies.void_heating", "group": "Policies", "label": "Set back the heating in an empty flat", "kind": "choice", "choices": [["on", "On"], ["off", "Off"]]},
+    {"path": "policies.void_ventilation", "group": "Policies", "label": "Run the ventilation low in an empty flat", "kind": "choice", "choices": [["on", "On"], ["off", "Off"]]},
+    {"path": "policies.void_lights_off", "group": "Policies", "label": "Switch the lights off when a flat goes empty", "kind": "choice", "choices": [["on", "On"], ["off", "Off"]]},
     {"path": "ventilation.boost_minutes", "group": "Ventilation", "label": "A tenant's boost lasts", "kind": "number", "min": 5, "max": 120, "step": 5, "unit": "min"},
     {"path": "ventilation.boost_max_minutes", "group": "Ventilation", "label": "Longest boost allowed", "kind": "number", "min": 5, "max": 240, "step": 5, "unit": "min"},
     {"path": "alerts.too_cold", "group": "Alerts", "label": "Too cold, in an occupied flat, below", "kind": "number", "min": 5, "max": 20, "step": 0.5, "unit": "°"},
@@ -69,7 +72,7 @@ def check(settings: dict) -> list[str]:
     h = settings["heating"]
     if not h["min"] <= h["start"] <= h["max"]:
         problems.append("The heating for a new tenancy must be within the range a tenant can choose.")
-    if h["void"] > h["min"]:
+    if h["void"] > h["min"] and (settings.get("policies") or {}).get("void_heating", "on") == "on":
         problems.append("An empty flat's heating can't be above the lowest a tenant can choose.")
     v = settings["ventilation"]
     if v["boost_minutes"] > v["boost_max_minutes"]:

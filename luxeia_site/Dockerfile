@@ -12,6 +12,7 @@ COPY keys/ /opt/luxeia/keys/
 COPY luxeia_floor/ /opt/luxeia/luxeia_floor/
 COPY luxeia_sitectl/ /opt/luxeia/luxeia_sitectl/
 COPY facilities/ /opt/luxeia/facilities/
+COPY tenant/ /opt/luxeia/tenant/
 RUN chmod a+x /opt/luxeia/run.sh
 
 CMD ["/opt/luxeia/run.sh"]

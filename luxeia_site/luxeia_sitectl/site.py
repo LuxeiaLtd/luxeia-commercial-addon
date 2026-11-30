@@ -25,6 +25,8 @@ from . import tenancies as tn
 from .jobs import Jobs
 from .maintenance import Maintenance
 from .messages import Messages
+from .power import PowerToday
+from .tenants import Tenants
 from .notify import ALERT_NAMES, AUTO_ACTIONS, Notifier, check_rules, key_of, payload, title_of
 
 log = logging.getLogger(__name__)
@@ -70,6 +72,11 @@ class Site:
         self.jobs = Jobs(self.folder, building.timezone, clock)
         self.maintenance = Maintenance(self.folder, building.timezone, clock)
         self.messages = Messages(self.folder, building.timezone, clock)
+        self.power = PowerToday(self.folder, building.timezone, clock)
+        self.support: list[dict] = self._read("support.json", [])
+        # Tenants' phone app (docs/tenant-app.md): sessions, codes, invites; its address, for the invite
+        self.tenants = Tenants(self.folder, clock)
+        self.tenant_url = os.environ.get("LUXEIA_TENANT_URL", "").rstrip("/")  # requests for Luxeia's help (docs/support.md)
         self.turnover = {**TURNOVER_DEFAULTS, **self._read("turnover.json", {})}
         self.staff = None  # staff.Staff, set by web.make_app
         self.watched = None  # luxeia_site.watched.Watched, when set up with Luxeia's update server
@@ -149,6 +156,7 @@ class Site:
             fid, kind = parts[1], parts[2]
             if kind == "state" and isinstance(data, dict):
                 self.flats[fid] = data
+                self.power.reading(fid, data)
                 self._tell("flat", data)
             elif kind == "result" and isinstance(data, dict):
                 f = self.waiting.pop(str(data.get("id")), None)
@@ -193,6 +201,57 @@ class Site:
             return {"ok": False, "error": f"Floor {floor}'s controller didn't answer. Try again in a moment."}
         finally:
             self.waiting.pop(cid, None)
+
+    async def tenant_command(self, flat: str, command: str, body: dict) -> dict:
+        """A tenant's own command from their phone app, judged by their floor exactly as from the
+        flat's screen (role tenant, over flat/<flat>/tenant on the site bus)."""
+        floor = self.building.flat(flat).floor
+        if not self.floors.get(floor, {}).get("online"):
+            return {"ok": False, "error": "The building's system for your floor isn't answering. Your flat keeps running as it was, and the wall switches work."}
+        cid = uuid.uuid4().hex
+        fut = self.loop.create_future()
+        self.waiting[cid] = fut
+        allowed = {k: v for k, v in body.items() if k in ("circuit", "on", "target")}
+        self.client.publish(f"{self.base}/flat/{flat}/tenant", json.dumps({**allowed, "command": command, "id": cid}), qos=1)
+        try:
+            return await asyncio.wait_for(fut, COMMAND_SECONDS)
+        except asyncio.TimeoutError:
+            return {"ok": False, "error": "The building's system didn't answer. Try again in a moment."}
+        finally:
+            self.waiting.pop(cid, None)
+
+    async def tenant_email(self, kind: str, to: str, flat: str, code: str = "") -> str:
+        """'' or why not. An invite to the phone app, or a sign-in code, emailed to a tenant through
+        Luxeia's update server (the building has no email of its own)."""
+        import aiohttp
+
+        w = self.watched
+        if not w:
+            return "this building isn't set up with Luxeia's update server"
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as http:
+                key = await w.key(http)
+                if not key:
+                    return "this building hasn't finished setting up with Luxeia's update server"
+                body = {"kind": kind, "to": to, "flat": flat, "code": code, "link": self.tenant_url, "building_name": self.building.name}
+                async with http.post(f"{w.server}/v1/building-tenant-email", json=body, headers={**w._ua(), "Authorization": f"Bearer {key}"}) as r:
+                    return "" if r.status == 200 else f"the update server answered {r.status}"
+        except Exception as e:  # noqa: BLE001
+            return f"the update server couldn't be reached ({type(e).__name__})"
+
+    async def invite_tenants(self) -> None:
+        """Each tenancy with an email is invited to the phone app once, when it starts (only once
+        the app has an address, LUXEIA_TENANT_URL)."""
+        if not self.tenant_url:
+            return
+        self.tenants.tidy(self.tenancies, self.today())
+        for t in self.tenants.to_invite(self.tenancies, self.today())[:20]:
+            why = await self.tenant_email("invite", t["email"], t["flat"])
+            if why:
+                log.warning("couldn't invite flat %s's tenant to the phone app: %s", t["flat"], why)
+                return
+            self.tenants.mark_invited(t["id"])
+            self.note(f"The tenant ({t['ref']}) was invited to the phone app", "system", t["flat"])
 
     # --- reports (reports.py, docs/reports.md) -------------------------------------------
     async def ask_floor(self, floor: str, question: dict, timeout: float = REPORT_SECONDS) -> dict:
@@ -503,6 +562,41 @@ class Site:
         except Exception as e:  # noqa: BLE001
             return f"the update server couldn't be reached ({type(e).__name__})"
 
+    async def ask_support(self, req: dict) -> str:
+        """'' or why not. A request for Luxeia's help, through the update server, which emails
+        Luxeia's support address (a Zoho Desk ticket), replying to the person who asked."""
+        import aiohttp
+
+        w = self.watched
+        if not w:
+            return "this building isn't set up with Luxeia's update server"
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as http:
+                key = await w.key(http)
+                if not key:
+                    return "this building hasn't finished setting up with Luxeia's update server"
+                body = {k: req.get(k, "") for k in ("id", "subject", "detail", "kind", "urgency", "flat", "name", "email")}
+                body["building_name"] = self.building.name
+                async with http.post(f"{w.server}/v1/building-support", json=body, headers={**w._ua(), "Authorization": f"Bearer {key}"}) as r:
+                    return "" if r.status == 200 else f"the update server answered {r.status}"
+        except Exception as e:  # noqa: BLE001
+            return f"the update server couldn't be reached ({type(e).__name__})"
+
+    async def retry_support(self) -> None:
+        """Requests that couldn't go (no internet, say) are sent again every 10 minutes, for a day."""
+        now = self.clock()
+        for r in self.support:
+            if r["status"] == "waiting" and now - r["at"] < 86400 and now - r.get("tried", r["at"]) >= 600:
+                r["tried"] = now
+                why = await self.ask_support(r)
+                r.update({"status": "sent" if not why else "waiting", "why": why, "sent": now if not why else 0})
+                if not why:
+                    self.note(f"Request for Luxeia's help {r['id']} sent: {r['subject']}", "system", r["flat"])
+                self.save_support()
+
+    def save_support(self) -> None:
+        self._write("support.json", self.support[-500:])
+
     NO_MUTE = {"leak", "water_off", "floor_offline", "valve_offline", "flood_unplugged", "leak_guard", "water_running"}
     NO_LONG_SNOOZE = 4  # hours, for a red alert
 
@@ -653,9 +747,18 @@ class Site:
         while True:
             await asyncio.sleep(float(os.environ.get("LUXEIA_MAINTENANCE_EVERY", "60")))
             try:
+                self.power.tick({x.id for f in self.building.floors if self.floors.get(f.id, {}).get("online") for x in self.building.flats_on(f.id)})
+            except Exception:
+                log.exception("live power failed")
+            try:
                 self.maintenance_step()
             except Exception:
                 log.exception("maintenance failed")
+            await self.retry_support()
+            try:
+                await self.invite_tenants()
+            except Exception:
+                log.exception("inviting tenants failed")
             self.publish_occupancy()  # a tenancy starting or ending today
             if tn.forget_old_emails(self.tenancies, self.today()):
                 self._write("tenancies.json", self.tenancies)

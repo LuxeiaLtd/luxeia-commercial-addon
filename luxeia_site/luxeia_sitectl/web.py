@@ -411,13 +411,208 @@ async def unmute(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "mutes": [x for x in site.quiet["mutes"] if x["flat"] in visible_flats(site, who)]})
 
 
+SYSTEM_BY = {"system", "tenancies", "tenancy", "the site controller"}
+
+
+def _log_filtered(request: web.Request, who: dict) -> list[dict]:
+    """The log as this person may see it, filtered (docs/live-view.md › The log): a flat, a floor,
+    words anywhere, who (people, the system, tenants) and how far back."""
+    site = request.app[SITE]
+    q = request.query
+    flat, floor = q.get("flat", ""), q.get("floor", "")
+    words = " ".join(q.get("q", "").lower().split())
+    kind = q.get("who", "")
+    try:
+        days = float(q.get("days", "0") or 0)
+    except ValueError:
+        days = 0
+    since = site.clock() - days * 86400 if days > 0 else 0
+    flats = visible_flats(site, who)
+    floor_flats = {f.id for f in site.building.flats_on(floor)} if floor else None
+    out = []
+    for e in site.log:
+        if not log_visible(site, who, e, flats) or e.get("at", 0) < since:
+            continue
+        if flat and e.get("flat") != flat:
+            continue
+        if floor_flats is not None and e.get("flat") not in floor_flats:
+            continue
+        by = str(e.get("by", ""))
+        if kind == "system" and by not in SYSTEM_BY:
+            continue
+        if kind == "tenants" and not by.startswith("flat "):
+            continue
+        if kind == "people" and (by in SYSTEM_BY or by.startswith("flat ")):
+            continue
+        if words and words not in f"{e.get('what', '')} {by} flat {e.get('flat', '')} {e.get('job', '')}".lower():
+            continue
+        out.append(e)
+    return out
+
+
 async def audit(request: web.Request) -> web.Response:
     who = _need(request)
+    entries = _log_filtered(request, who)
+    return web.json_response({"entries": entries[-500:][::-1], "matched": len(entries)})
+
+
+async def audit_csv(request: web.Request) -> web.Response:
+    import csv
+    import io
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    who = _need(request)
     site = request.app[SITE]
-    flat = request.query.get("flat")
+    tz = ZoneInfo(site.building.timezone)
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["When", "Flat", "What", "Who"])
+    for e in reversed(_log_filtered(request, who)):
+        w.writerow([datetime.fromtimestamp(e.get("at", 0), tz).strftime("%Y-%m-%d %H:%M:%S"), e.get("flat", ""), e.get("what", ""), e.get("by", "")])
+    return web.Response(body=("\ufeff" + buf.getvalue()).encode("utf-8"), content_type="text/csv", charset="utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{site.building.key.replace("/", "-")}-log.csv"'})
+
+
+# --- policies (docs/policies.md) -----------------------------------------------------
+async def get_policies(request: web.Request) -> web.Response:
+    """Everything the building does by itself, on or off, what it's doing now and what it did lately."""
+    who = _need(request, "view")
+    site = request.app[SITE]
+    st = site.settings()
+    pol = st.get("policies") or {}
+    flats = {k: v for k, v in site.flats.items() if k in visible_flats(site, who)}
+    empty = [k for k, v in flats.items() if not v.get("occupied")]
+    month = site.clock() - 30 * 86400
+    seen = [e for e in site.log if e.get("at", 0) >= month and log_visible(site, who, e)]
+    count = lambda *bits: sum(1 for e in seen if any(b in e.get("what", "") for b in bits))  # noqa: E731
+    rules = site.notifier.rules
+    lights_auto = (rules.get("lights_void") or {}).get("auto") or 0
+    water_auto = (rules.get("water_running") or {}).get("auto") or 0
+    pwr = site.power.view({f.id: [x.id for x in site.building.flats_on(f.id) if x.id in flats] for f in site.building.floors},
+                          st["reports"]["electricity_price"], {k: v.get("occupied", False) for k, v in flats.items()})
+    h = st["heating"]
+    items = [
+        {"id": "void_heating", "setting": "policies.void_heating", "on": pol.get("void_heating", "on") == "on", "group": "Empty flats",
+         "name": "Set back the heating in an empty flat",
+         "what": f"An empty flat's heating is held at {h['void']:g}° (frost and damp protection) instead of {h['start']:g}°.",
+         "now": f"{len(empty)} empty flat{'s' if len(empty) != 1 else ''} held at {h['void']:g}°" if pol.get("void_heating", "on") == "on" else "Off: empty flats are kept at the temperature for a new tenancy",
+         "saves": f"Each empty flat is {h['start'] - h['void']:g}° cooler than an occupied one would start."},
+        {"id": "void_ventilation", "setting": "policies.void_ventilation", "on": pol.get("void_ventilation", "on") == "on", "group": "Empty flats",
+         "name": "Run the ventilation low in an empty flat", "what": "An empty flat's ventilation runs at its lowest setting, enough to keep the air fresh.",
+         "now": f"{len(empty)} empty flat{'s' if len(empty) != 1 else ''} on low" if pol.get("void_ventilation", "on") == "on" else "Off: empty flats ventilate as usual",
+         "saves": "Less fan power, and less heat carried out of the flat."},
+        {"id": "void_lights_off", "setting": "policies.void_lights_off", "on": pol.get("void_lights_off", "on") == "on", "group": "Empty flats",
+         "name": "Switch the lights off when a flat goes empty", "what": "When a tenancy ends, every light in the flat is switched off.",
+         "now": "", "acted": count("The tenancy ended: flat marked empty"), "acted_words": "in the last 30 days: flats that went empty"},
+        {"id": "void_water", "setting": "void_water", "on": st.get("void_water") == "closed", "group": "Empty flats", "choice": True,
+         "name": "Turn the water off in an empty flat", "what": "When a flat goes empty its water is turned off at the valve, so a leak can't run unseen.",
+         "now": "On: empty flats' water is off" if st.get("void_water") == "closed" else "Off: empty flats' water is left on (outlets can still be flushed)"},
+        {"id": "lights_void_auto", "group": "Acting by itself", "on": bool(lights_auto), "link": "#/settings", "linkword": "Phone alerts",
+         "name": "Switch off lights left on in an empty flat",
+         "what": f"If lights are left on in an empty flat and nobody says they're on it, they're switched off {lights_auto:g} minutes after the alert." if lights_auto else "Lights left on in an empty flat raise an alert, but aren't switched off by themselves.",
+         "acted": count("so the site controller switched the lights off"), "acted_words": "in the last 30 days"},
+        {"id": "water_running_auto", "group": "Acting by itself", "on": bool(water_auto), "link": "#/settings", "linkword": "Phone alerts",
+         "name": "Turn off water running with nobody home",
+         "what": f"Water running with nobody in the flat is turned off {water_auto:g} minutes after the alert, if nobody says they're on it." if water_auto else "Water running with nobody home raises an alert, but isn't turned off by itself.",
+         "acted": count("so the site controller turned the water off"), "acted_words": "in the last 30 days"},
+        {"id": "leak_shutoff", "group": "Acting by itself", "on": True, "fixed": True,
+         "name": "Turn the water off on a leak", "what": "A leak sensor that gets wet turns the flat's water off at once, three ways over (the valve itself, the flat's own relay, and the floor). This can't be switched off.",
+         "acted": count("Leak detected under the shower"), "acted_words": "in the last 30 days: leaks"},
+        {"id": "heating_range", "group": "Tenants' choices", "on": True, "link": "#/settings", "linkword": "Building settings",
+         "name": "Limit the heating tenants can choose", "what": f"Tenants choose between {h['min']:g}° and {h['max']:g}°; a new tenancy starts at {h['start']:g}°."},
+        {"id": "boost_limit", "group": "Tenants' choices", "on": True, "link": "#/settings", "linkword": "Building settings",
+         "name": "Limit the ventilation boost", "what": f"A tenant's boost lasts {st['ventilation']['boost_minutes']:g} minutes, {st['ventilation']['boost_max_minutes']:g} at most."},
+        {"id": "flush_jobs", "group": "Jobs raised by themselves", "on": bool(site.maintenance.settings["flush_jobs"]), "link": "#/maintenance", "linkword": "Maintenance",
+         "name": "Flush outlets in flats with no water drawn", "what": f"A flat with no water drawn for {site.maintenance.settings['stagnation_days']:g} days gets a job to flush it, which closes itself once water is drawn."},
+        {"id": "check_jobs", "group": "Jobs raised by themselves", "on": bool(site.maintenance.settings["auto_jobs"]), "link": "#/maintenance", "linkword": "Maintenance",
+         "name": "Raise jobs for checks coming due", "what": f"A maintenance check's job is raised {site.maintenance.settings['remind_days']:g} days before it's due."},
+        {"id": "moveout_jobs", "group": "Jobs raised by themselves", "on": bool(site.turnover["clean_job"]), "link": "#/tenancies", "linkword": "Tenancies",
+         "name": "Raise a job when a flat moves out", "what": f"“{site.turnover['clean_title']}”, due {site.turnover['clean_days']} days after."},
+    ]
+    return web.json_response({"ok": True, "policies": items, "empty_flats": len(empty),
+                              "void_today": {"kwh": pwr["void_kwh"], "pounds": pwr["void_pounds"]}, "can_change": "settings" in who["rights"]})
+
+
+# --- live power and avoidable spend (power.py, docs/live-view.md) ------------------------
+async def get_power(request: web.Request) -> web.Response:
+    who = _need(request, "view")
+    site = request.app[SITE]
     flats = visible_flats(site, who)
-    entries = [e for e in site.log if (not flat or e.get("flat") == flat) and log_visible(site, who, e, flats)]
-    return web.json_response({"entries": entries[-500:][::-1]})
+    by_floor = {f.id: [x.id for x in site.building.flats_on(f.id) if x.id in flats] for f in site.building.floors}
+    by_floor = {k: v for k, v in by_floor.items() if v}
+    st = site.settings()
+    return web.json_response({"ok": True, **site.power.view(by_floor, st["reports"]["electricity_price"],
+                                                          {k: v.get("occupied", False) for k, v in site.flats.items() if k in flats})})
+
+
+# --- devices (docs/devices.md) ------------------------------------------------------
+TYPE_NAMES = {"shelly_pro_4pm": "Lights relay", "shelly_pro_3": "Ventilation relay", "shelly_pro_em_50": "Power meter",
+              "shelly_pm_mini_gen3": "Appliance meter", "shelly_flood_gen4": "Leak sensor", "watergate": "Water valve",
+              "tuya_radiator": "Radiator", "shelly_wall_display": "Screen", "shelly_ultimate_sensor": "Room sensor", "ultimate_sensor": "Room sensor"}
+
+
+async def get_devices(request: web.Request) -> web.Response:
+    who = _need(request, "view")
+    site = request.app[SITE]
+    low = site.settings()["alerts"]["battery_low"]
+    out = []
+    for fid in sorted(visible_flats(site, who), key=lambda x: [int(p) if p.isdigit() else p for p in x.split(".")]):
+        st = site.flats.get(fid) or {}
+        for d in st.get("devices") or []:
+            out.append({**d, "flat": fid, "kind": TYPE_NAMES.get(d["type"], d["type"].replace("_", " ").capitalize()),
+                        "battery_low": d.get("battery") is not None and d["battery"] < low})
+        for m in st.get("missing") or []:
+            out.append({"flat": fid, "name": m, "kind": "Not found in Home Assistant", "missing": True, "online": False, "type": "", "model": "", "firmware": "", "latest": "", "update": False, "battery": None})
+    return web.json_response({"ok": True, "devices": out, "battery_low": low,
+                              "counts": {"all": len(out), "offline": sum(1 for d in out if not d["online"] and not d.get("sleeps")),
+                                         "battery": sum(1 for d in out if d.get("battery_low")), "update": sum(1 for d in out if d.get("update"))}})
+
+
+# --- asking Luxeia for help (docs/support.md) ------------------------------------------
+async def get_support(request: web.Request) -> web.Response:
+    who = _need(request, "support")
+    site = request.app[SITE]
+    mine = [r for r in reversed(site.support) if "staff" in who["rights"] or r["email"] == who["email"]]
+    return web.json_response({"ok": True, "requests": mine[:50]})
+
+
+async def send_support(request: web.Request) -> web.Response:
+    import secrets as _s
+
+    who = _need(request, "support")
+    site = request.app[SITE]
+    body = await _body(request)
+    retry = str(body.get("retry") or "")
+    if retry:
+        req = next((r for r in site.support if r["id"] == retry), None)
+        if not req or req["status"] == "sent":
+            _refuse(404, "That request isn't waiting to go.")
+    else:
+        subject = " ".join(str(body.get("subject") or "").split())[:120]
+        detail = str(body.get("detail") or "").strip()[:4000]
+        if not subject or not detail:
+            return web.json_response({"ok": False, "error": "Say what the problem is, and what's happening."}, status=422)
+        flat = str(body.get("flat") or "")
+        if flat:
+            _flat_ok(request, who, flat)
+        kind = str(body.get("kind") or "problem")
+        urgency = str(body.get("urgency") or "normal")
+        if kind not in SUPPORT_KINDS or urgency not in SUPPORT_URGENCY:
+            return web.json_response({"ok": False, "error": "Choose what it's about and how urgent it is."}, status=422)
+        req = {"id": f"SUP-{_s.token_hex(4).upper()}", "subject": subject, "detail": detail, "kind": kind, "urgency": urgency, "flat": flat,
+               "name": who["name"], "email": who["email"], "at": site.clock(), "status": "waiting", "why": ""}
+        site.support.append(req)
+    why = await site.ask_support(req)
+    req.update({"status": "sent" if not why else "waiting", "why": why, "sent": site.clock() if not why else 0})
+    site.save_support()
+    site.note(f"Asked Luxeia for help ({req['id']}): {req['subject']}" + ("" if not why else f". Not sent yet: {why}"), who["name"], req["flat"])
+    return web.json_response({"ok": True, "request": req, "sent": not why,
+                              "requests": [r for r in reversed(site.support) if "staff" in who["rights"] or r["email"] == who["email"]][:50]})
+
+
+SUPPORT_KINDS = {"problem": "Something isn't working", "question": "A question", "change": "A change to the system", "device": "A device to replace or add"}
+SUPPORT_URGENCY = {"normal": "Normal", "soon": "Soon: it's affecting tenants", "urgent": "Urgent: safety or water"}
 
 
 # --- reports ---------------------------------------------------------------------------
@@ -1053,6 +1248,12 @@ def make_app(site: Site, staff: Staff, app_dir: Path | None = None) -> web.Appli
     r.add_put("/api/tenancies/{id}", save_tenancy)
     r.add_delete("/api/tenancies/{id}", remove_tenancy)
     r.add_get("/api/log", audit)
+    r.add_get("/api/log.csv", audit_csv)
+    r.add_get("/api/policies", get_policies)
+    r.add_get("/api/power", get_power)
+    r.add_get("/api/devices", get_devices)
+    r.add_get("/api/support", get_support)
+    r.add_post("/api/support", send_support)
     r.add_get("/api/settings", get_settings)
     r.add_put("/api/settings", put_settings)
     r.add_get("/api/notify", get_notify)

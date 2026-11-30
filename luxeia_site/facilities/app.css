@@ -459,9 +459,55 @@ fieldset.field legend { padding: 0; margin-bottom: 6px; }
 
 /* --- messages to tenants' screens (docs/messages.md) --- */
 .msgs { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
-.msg { border: 1px solid var(--border-subtle); border-radius: 12px; padding: 12px 14px; background: var(--surface-2); display: grid; gap: 6px; }
+.msg { border: 1px solid var(--border-strong); border-radius: 12px; padding: 12px 14px; background: var(--surface-1); display: grid; gap: 6px; }
 .msg--important { border-color: var(--accent-border); }
 .msg__top { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .msg__when { margin-left: auto; color: var(--text-secondary); font-size: 13px; }
 .msg__text { margin: 0; line-height: 1.45; white-space: pre-wrap; }
 .msg__foot { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; font-size: 13px; }
+
+/* --- the live view and live power (docs/live-view.md) --- */
+.power-card { margin-bottom: 16px; }
+.power-split { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+.mini { margin: 0 0 8px; font-size: 13px; font-weight: 700; color: var(--text-secondary); text-transform: none; letter-spacing: 0; }
+.bars { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.bars li { display: grid; grid-template-columns: 9em 1fr 5em; gap: 10px; align-items: center; font-size: 14px; }
+.bars li > span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.bar { height: 10px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.bar__fill { display: block; height: 100%; width: 0; background: var(--series-1); border-radius: 999px; }
+.inline-field { display: inline-flex; gap: 8px; align-items: center; font-weight: 600; font-size: 14px; }
+.legend { list-style: none; margin: 0 0 14px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--text-secondary); }
+.legend li { display: inline-flex; gap: 6px; align-items: center; }
+.legend__key { width: 18px; height: 14px; border-radius: 4px; border: 1px solid var(--border-strong); display: inline-block; }
+.band-0 { background: var(--surface-1); }
+.band-1 { background: color-mix(in srgb, var(--accent) 14%, var(--surface-1)); }
+.band-2 { background: color-mix(in srgb, var(--accent) 26%, var(--surface-1)); }
+.band-3 { background: color-mix(in srgb, var(--accent) 38%, var(--surface-1)); }
+.band-4 { background: color-mix(in srgb, var(--accent) 50%, var(--surface-1)); }
+.band-none { background: repeating-linear-gradient(45deg, var(--surface-2), var(--surface-2) 4px, var(--surface-1) 4px, var(--surface-1) 8px); }
+.flat.live { border-color: var(--border-strong); }
+.flat.live.flat--void .flat__state { font-style: italic; }
+
+/* --- policies (docs/policies.md) --- */
+.policies { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.policy { border: 1px solid var(--border-subtle); border-radius: 12px; padding: 12px 14px; background: var(--surface-2); display: grid; gap: 4px; }
+.policy.is-off { border-style: dashed; }
+.policy__head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.policy__what, .policy__now { margin: 0; line-height: 1.45; }
+.policy__now { font-weight: 600; }
+.policy__link { font-size: 14px; color: var(--accent-text); font-weight: 600; }
+.switch { display: inline-flex; gap: 8px; align-items: center; font-weight: 600; font-size: 14px; }
+.switch input { width: 22px; height: 22px; accent-color: var(--accent); }
+
+/* --- the log's filters --- */
+.log-filters { display: grid; gap: 10px 14px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); align-items: end; margin-bottom: 10px; }
+.log-filters .field { margin: 0; }
+.log-filters__end { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* --- asking Luxeia --- */
+.support-form { max-width: 720px; }
+
+/* The log page's own list shows each entry's flat (a flat's page leaves it out) */
+.card .loglist--all li { grid-template-columns: 112px 70px minmax(0, 1fr); gap: 12px; }
+.card .loglist--all li > span:nth-child(2) { display: block; font-weight: 600; }
+@media (max-width: 860px) { .card .loglist--all li { grid-template-columns: 1fr; gap: 2px; } }

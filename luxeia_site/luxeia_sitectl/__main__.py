@@ -5,6 +5,10 @@ Settings from the environment (the add-on's run.sh sets them):
   LUXEIA_SITE   the building's site file as JSON (/config/site.json)
   LUXEIA_BUS    the site bus, mqtt://user:password@host:1883
   LUXEIA_PORT   the facilities app's port (8700)
+  LUXEIA_TENANT_PORT  the tenants' phone app's own port (8701): only this one goes
+                through the building's Cloudflare Tunnel (docs/tenant-app.md)
+  LUXEIA_TENANT_URL   the phone app's address on the internet, for invites
+                ("https://…"); no invites until it's set
   LUXEIA_HA_URL     this NUC's Home Assistant (ws://supervisor/core/websocket),
   SUPERVISOR_TOKEN  and its token: for phone alerts through the Home Assistant app
   LUXEIA_CODE   the "Luxeia set-up code" option: watched by Luxeia's update
@@ -92,6 +96,13 @@ async def serve() -> int:
     port = int(os.environ.get("LUXEIA_PORT", "8700"))
     await web.TCPSite(runner, "0.0.0.0", port).start()
     log.info("%s: %d floors, %d flats; facilities app on port %d", building.key, len(building.floors), len(building.flats), port)
+    from .tenant_web import make_tenant_app
+
+    trunner = web.AppRunner(make_tenant_app(site), access_log=None)
+    await trunner.setup()
+    tport = int(os.environ.get("LUXEIA_TENANT_PORT", "8701"))
+    await web.TCPSite(trunner, "0.0.0.0", tport).start()
+    log.info("Tenants' phone app on port %d%s", tport, f" ({site.tenant_url})" if site.tenant_url else ": no address yet, so no invites")
     await site.run()
     return 0
 
