@@ -4,7 +4,7 @@
 # scripts/package-floor-addon.sh; published to LuxeiaLtd/luxeia-commercial-addon
 # from the owner's computer only.
 name: Luxeia floor controller
-version: "0.14.0"
+version: "0.15.0"
 slug: luxeia_floor
 description: Runs this floor's flats for Luxeia's building system.
 url: https://luxeia.co.uk

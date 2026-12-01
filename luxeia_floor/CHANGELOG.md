@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.0
+
+- The options have plain names and help in Home Assistant, and the set-up instructions follow Luxeia's set-up tool's files step by step.
+
 ## 0.14.0
 
 - Takes tenants' commands from their phone app (relayed by the site controller) and judges them exactly as from the flat's screen.

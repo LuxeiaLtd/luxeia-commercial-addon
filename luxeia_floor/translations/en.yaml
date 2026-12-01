@@ -1,0 +1,15 @@
+configuration:
+  floor:
+    name: Floor
+    description: Pasted from the set-up tool's options.yaml for this floor.
+  site_key:
+    name: Site key
+    description: Pasted from the set-up tool's options.yaml for this floor.
+  bus:
+    name: Site bus
+    description: Pasted from the set-up tool's options.yaml for this floor (it holds this floor's own password).
+  luxeia_code:
+    name: Luxeia set-up code
+    description: This floor's code from Luxeia's admin page (Buildings). Another floor's is refused. Used once, then kept as this controller's key.
+network:
+  8765/tcp: Gateway for the flats' screens and the site controller
