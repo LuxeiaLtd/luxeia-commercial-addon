@@ -172,6 +172,7 @@ def building_for(site: Site, who: dict) -> dict:
     snap["alerts"] = [a for a in snap["alerts"] if alert_visible(site, who, a, flats, floors)]
     snap["occupancy"] = {k: v for k, v in snap["occupancy"].items() if k in flats}
     snap["tenancies"] = [t for t in site.tenancies if t["flat"] in flats] if "tenancies" in who["rights"] else []
+    snap["tenant_app"] = {t["id"]: site.tenant_app_status(t) for t in snap["tenancies"]}
     snap["turnover"] = site.turnover if "tenancies" in who["rights"] else {}
     snap["mutes"] = [m for m in site.quiet["mutes"] if m["flat"] in flats]
     snap["alert_names"] = ALERT_NAMES
@@ -226,6 +227,36 @@ async def remove_tenancy(request: web.Request) -> web.Response:
         _flat_ok(request, who, t["flat"])
     ok = site.remove_tenancy(request.match_info["id"], who["name"])
     return web.json_response({"ok": ok}, status=200 if ok else 404)
+
+
+# --- the tenants' phone app, per tenancy (docs/tenant-app.md) ---------------------------
+def _tenancy(request: web.Request, who: dict) -> dict:
+    t = next((x for x in request.app[SITE].tenancies if x["id"] == request.match_info["id"]), None)
+    if not t:
+        _refuse(404, "That tenancy isn't here any more.")
+    _flat_ok(request, who, t["flat"])
+    return t
+
+
+async def resend_invite(request: web.Request) -> web.Response:
+    who = _need(request, "tenancies")
+    t = _tenancy(request, who)
+    ok, why = await request.app[SITE].resend_invite(t["id"], who["name"])
+    if not ok:
+        return web.json_response({"ok": False, "error": why}, status=422)
+    return web.json_response({"ok": True, "status": request.app[SITE].tenant_app_status(t)})
+
+
+async def sign_out_tenant(request: web.Request) -> web.Response:
+    who = _need(request, "tenancies")
+    t = _tenancy(request, who)
+    reason = str((await _body(request)).get("reason") or "").strip()[:200]
+    if not reason:
+        return web.json_response({"ok": False, "error": "Say why, for the log."}, status=422)
+    n, why = request.app[SITE].sign_out_tenant(t["id"], who["name"], reason)
+    if why:
+        return web.json_response({"ok": False, "error": why}, status=422)
+    return web.json_response({"ok": True, "signed_out": n, "status": request.app[SITE].tenant_app_status(t)})
 
 
 # --- importing tenancies and moving out (docs/tenancies.md) ----------------------------
@@ -609,6 +640,186 @@ async def send_support(request: web.Request) -> web.Response:
     site.note(f"Asked Luxeia for help ({req['id']}): {req['subject']}" + ("" if not why else f". Not sent yet: {why}"), who["name"], req["flat"])
     return web.json_response({"ok": True, "request": req, "sent": not why,
                               "requests": [r for r in reversed(site.support) if "staff" in who["rights"] or r["email"] == who["email"]][:50]})
+
+
+# --- commissioning (commissioning.py, docs/commissioning.md) -----------------------------
+STATUS_WORDS = {"todo": "Not started", "progress": "In progress", "ready": "Ready to sign off", "signed": "Signed off", "attention": "Signed off, needs a look"}
+
+
+def _flat_sheet(site: Site, fid: str) -> dict:
+    c = site.commissioning
+    floor = site.building.flat(fid).floor
+    auto = c.flat_auto(fid, site.flats.get(fid), site.floors.get(floor, {}))
+    proved = c.leak_proved(fid)
+    auto.append({"id": "proved", "text": "The leak shut-off has been seen working (the sensor wetted, the water off)", "ok": bool(proved),
+                 "why": "" if proved else "Not seen yet: do the leak test and the system ticks this by itself", "at": proved or None})
+    return {**c.sheet(f"flat:{fid}", auto), "flat": fid, "floor": floor}
+
+
+def _floor_sheet(site: Site, floor: str, flats: list[dict]) -> dict:
+    st = site.floors.get(floor, {})
+    signed = sum(1 for f in flats if f["status"] == "signed")
+    auto = [
+        {"id": "online", "text": "Its controller is answering", "ok": bool(st.get("online")), "why": "Its controller isn't answering"},
+        {"id": "ha", "text": "Its Home Assistant is answering", "ok": st.get("ha") == "ok", "why": f"Its Home Assistant is {st.get('ha') or 'not heard from'}"},
+        {"id": "ready", "text": "Every flat is mapped and its leak protection saved", "ok": bool(st.get("ready")), "why": "Not ready yet (its log says which flat)"},
+        {"id": "flats", "text": "Every flat on the floor is signed off", "ok": bool(flats) and signed == len(flats), "why": f"{signed} of {len(flats)} signed off"},
+    ]
+    return {**site.commissioning.sheet(f"floor:{floor}", auto), "floor": floor, "version": st.get("version", "")}
+
+
+def _building_sheet(site: Site, floors: list[dict]) -> dict:
+    signed = sum(1 for f in floors if f["status"] == "signed")
+    phones = len(site.phone_list())
+    with_email = sum(1 for t in site.tenancies if t.get("email"))
+    w = site.watched
+    auto = [
+        {"id": "bus", "text": "The site bus is connected", "ok": bool(site.bus_ok), "why": "The site bus isn't connected"},
+        {"id": "luxeia", "text": "Luxeia's update server hears from the building", "ok": bool(w and w.last_beat), "why": "Not yet: put the facilities controller's set-up code in its add-on"},
+        {"id": "phones", "text": "At least one phone is signed in for alerts", "ok": phones > 0, "why": "No phones yet: sign facilities' phones in to this NUC's Home Assistant app"},
+        {"id": "tenancies", "text": "Tenancies are in, with tenants' emails", "ok": with_email > 0, "why": "No tenancies with emails yet (Tenancies › Import from a spreadsheet)"},
+        {"id": "tenant_app", "text": "The tenants' app has its address (the tunnel)", "ok": bool(site.tenant_url), "why": "Not set: the site controller's tenant_url option, once the tunnel is set up"},
+        {"id": "floors", "text": "Every floor is signed off", "ok": bool(floors) and signed == len(floors), "why": f"{signed} of {len(floors)} floors signed off"},
+    ]
+    return site.commissioning.sheet("building", auto)
+
+
+def _commissioning_view(site: Site, who: dict) -> dict:
+    flats_ok = visible_flats(site, who)
+    floors_ok = visible_floors(site, who)
+    floors = []
+    every = []
+    for fl in site.building.floors:
+        if fl.id not in floors_ok:
+            continue
+        flats = [_flat_sheet(site, f.id) for f in site.building.flats_on(fl.id) if f.id in flats_ok]
+        every += flats
+        fs = _floor_sheet(site, fl.id, flats)
+        fs["flats"] = [{k: f[k] for k in ("flat", "status", "done", "total")} for f in flats]
+        floors.append(fs)
+    whole = not who.get("scope")
+    out = {"ok": True, "floors": floors, "words": STATUS_WORDS, "tests": site.commissioning.tests,
+           "counts": {"flats": len(every), "flats_signed": sum(1 for f in every if f["status"] == "signed"),
+                      "flats_ready": sum(1 for f in every if f["status"] == "ready"),
+                      "flats_attention": sum(1 for f in every if f["status"] == "attention"),
+                      "floors": len(floors), "floors_signed": sum(1 for f in floors if f["status"] == "signed")}}
+    if whole:
+        out["building"] = _building_sheet(site, floors)
+    return out
+
+
+def _scope_ok(request: web.Request, who: dict, scope: str) -> str:
+    site = request.app[SITE]
+    if scope.startswith("flat:"):
+        _flat_ok(request, who, scope[5:])
+    elif scope.startswith("floor:"):
+        if scope[6:] not in visible_floors(site, who):
+            _refuse(404, "That floor isn't one of yours.")
+    elif scope == "building":
+        if who.get("scope"):
+            _refuse(403, "Only someone who covers the whole building can sign off the building's tests.")
+    else:
+        _refuse(404, "Choose a flat, a floor or the building.")
+    return scope
+
+
+def _scope_words(scope: str) -> str:
+    return "the building" if scope == "building" else f"floor {scope[6:]}" if scope.startswith("floor:") else f"flat {scope[5:]}"
+
+
+async def get_commissioning(request: web.Request) -> web.Response:
+    who = _need(request, "view")
+    return web.json_response(_commissioning_view(request.app[SITE], who))
+
+
+async def get_commission_flat(request: web.Request) -> web.Response:
+    who = _need(request, "view")
+    fid = request.match_info["flat"]
+    _flat_ok(request, who, fid)
+    return web.json_response({"ok": True, "sheet": _flat_sheet(request.app[SITE], fid), "words": STATUS_WORDS})
+
+
+async def commission_tick(request: web.Request) -> web.Response:
+    who = _need(request, "commission")
+    site = request.app[SITE]
+    body = await _body(request)
+    scope = _scope_ok(request, who, str(body.get("scope") or ""))
+    test = str(body.get("test") or "")
+    done = bool(body.get("done"))
+    was_signed = scope in site.commissioning.signed
+    error = site.commissioning.tick(scope, test, done, who["name"], body.get("note", ""))
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    kind = scope.split(":")[0]
+    text = next(t["text"] for t in site.commissioning.tests[kind] if t["id"] == test)
+    site.note(f"Commissioning, {_scope_words(scope)}: {'passed' if done else 'not passed any more'}: {text}"
+              + (" (so it isn't signed off now)" if was_signed and not done else ""), who["name"], scope[5:] if scope.startswith("flat:") else "")
+    return web.json_response({"ok": True, **({"sheet": _flat_sheet(site, scope[5:])} if scope.startswith("flat:") else {}), **_commissioning_view(site, who)})
+
+
+async def commission_sign(request: web.Request) -> web.Response:
+    who = _need(request, "commission")
+    site = request.app[SITE]
+    body = await _body(request)
+    scope = _scope_ok(request, who, str(body.get("scope") or ""))
+    view = _commissioning_view(site, who)
+    if body.get("undo"):
+        if site.commissioning.unsign(scope):
+            site.note(f"Commissioning: {_scope_words(scope)} no longer signed off", who["name"], scope[5:] if scope.startswith("flat:") else "")
+    else:
+        if scope.startswith("flat:"):
+            sheet = _flat_sheet(site, scope[5:])
+        elif scope.startswith("floor:"):
+            sheet = next(f for f in view["floors"] if f["floor"] == scope[6:])
+        else:
+            sheet = view["building"]
+        if sheet["status"] != "ready":
+            left = [a["text"] for a in sheet["auto"] if not a["ok"]] + [h["text"] for h in sheet["hand"] if not h["done"]]
+            return web.json_response({"ok": False, "error": "Not everything has passed yet: " + "; ".join(left[:4]) + ("…" if len(left) > 4 else "")}, status=422)
+        site.commissioning.sign(scope, who["name"], body.get("note", ""))
+        site.note(f"Commissioning: {_scope_words(scope)} signed off", who["name"], scope[5:] if scope.startswith("flat:") else "")
+    view = _commissioning_view(site, who)
+    return web.json_response({"ok": True, **({"sheet": _flat_sheet(site, scope[5:])} if scope.startswith("flat:") else {}), **view})
+
+
+async def put_commission_tests(request: web.Request) -> web.Response:
+    who = _need(request, "settings")
+    site = request.app[SITE]
+    error = site.commissioning.save_tests(await _body(request))
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    site.note("Commissioning tests changed", who["name"])
+    return web.json_response(_commissioning_view(site, who))
+
+
+async def commissioning_csv(request: web.Request) -> web.Response:
+    """The commissioning record: every flat, floor and the building, each test, who and when."""
+    import csv
+    import io
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    who = _need(request, "view")
+    site = request.app[SITE]
+    tz = ZoneInfo(site.building.timezone)
+    t = lambda at: datetime.fromtimestamp(at, tz).strftime("%Y-%m-%d %H:%M") if at else ""  # noqa: E731
+    view = _commissioning_view(site, who)
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["Where", "Status", "Test", "Kind", "Passed", "By", "When", "Note"])
+    sheets = [_flat_sheet(site, f["flat"]) for fl in view["floors"] for f in fl["flats"]] + view["floors"] + ([view["building"]] if "building" in view else [])
+    for sh in sheets:
+        where = _scope_words(sh["scope"]).capitalize()
+        status = STATUS_WORDS[sh["status"]]
+        for a in sh["auto"]:
+            w.writerow([where, status, a["text"], "Automatic", "Yes" if a["ok"] else "No", "", t(a.get("at") or 0), a["why"]])
+        for h in sh["hand"]:
+            w.writerow([where, status, h["text"], "By hand", "Yes" if h["done"] else "No", h.get("by", ""), t(h.get("at", 0)), h.get("note", "")])
+        if sh["signed"]:
+            w.writerow([where, status, "Signed off", "", "Yes", sh["signed"]["by"], t(sh["signed"]["at"]), sh["signed"].get("note", "")])
+    site.note("Downloaded the commissioning record", who["name"])
+    return web.Response(body=("\ufeff" + buf.getvalue()).encode("utf-8"), content_type="text/csv", charset="utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{site.building.key.replace("/", "-")}-commissioning.csv"'})
 
 
 SUPPORT_KINDS = {"problem": "Something isn't working", "question": "A question", "change": "A change to the system", "device": "A device to replace or add"}
@@ -1178,6 +1389,8 @@ def _live_message(site: Site, who: dict, kind: str, data) -> dict | None:
         return {**data, "assignee_name": names.get(data.get("assignee"), "")}
     if kind in ("settings", "updates"):
         return data if "view" in who["rights"] else None
+    if kind == "tenant_app":
+        return data if "tenancies" in who["rights"] and data["flat"] in visible_flats(site, who) else None
     return data
 
 
@@ -1247,8 +1460,16 @@ def make_app(site: Site, staff: Staff, app_dir: Path | None = None) -> web.Appli
     r.add_post("/api/tenancies", save_tenancy)
     r.add_put("/api/tenancies/{id}", save_tenancy)
     r.add_delete("/api/tenancies/{id}", remove_tenancy)
+    r.add_post("/api/tenancies/{id}/invite", resend_invite)
+    r.add_post("/api/tenancies/{id}/sign-out", sign_out_tenant)
     r.add_get("/api/log", audit)
     r.add_get("/api/log.csv", audit_csv)
+    r.add_get("/api/commissioning", get_commissioning)
+    r.add_get("/api/commissioning.csv", commissioning_csv)
+    r.add_get("/api/commissioning/flat/{flat}", get_commission_flat)
+    r.add_post("/api/commissioning/tick", commission_tick)
+    r.add_post("/api/commissioning/sign", commission_sign)
+    r.add_put("/api/commissioning/tests", put_commission_tests)
     r.add_get("/api/policies", get_policies)
     r.add_get("/api/power", get_power)
     r.add_get("/api/devices", get_devices)

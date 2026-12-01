@@ -73,6 +73,7 @@ function connect() {
       clearTimeout(s.reloadTimer);
       s.reloadTimer = setTimeout(load, 300);
     }
+    else if (m.type === 'tenant_app') s.b.tenant_app = { ...(s.b.tenant_app || {}), [m.data.tenancy]: m.data.status };
     else if (m.type === 'settings') s.settingsChanged = true;
     else if (m.type === 'updates') { s.updates = { ok: true, ...m.data }; if (route().page === 'settings') soon(); }
     else if (m.type === 'job' && s.j) {
@@ -88,7 +89,7 @@ function connect() {
     }
     rebuildAlerts();
     // Pages where someone may be typing or reading only get the menu's count updated
-    const typing = ['tenancies', 'log', 'settings', 'staff', 'maintenance', 'messages', 'support', 'devices', 'policies'].includes(route().page) || (route().page === 'job' && m.type !== 'job');
+    const typing = ['tenancies', 'log', 'settings', 'staff', 'maintenance', 'messages', 'support', 'devices', 'policies', 'commissioning', 'commission'].includes(route().page) || (route().page === 'job' && m.type !== 'job');
     soon(!typing || m.type === 'log' && route().page === 'log');
   };
   ws.onclose = (e) => {
@@ -222,7 +223,7 @@ function render(full = true) {
   const { page, id } = route();
   for (const a of document.querySelectorAll('.nav__item')) {
     if (a.dataset.need) a.hidden = !a.dataset.need.split(' ').some(can);
-    const cur = a.dataset.page === page || (page === 'flat' && a.dataset.page === 'flats') || (page === 'job' && a.dataset.page === 'jobs');
+    const cur = a.dataset.page === page || (page === 'flat' && a.dataset.page === 'flats') || (page === 'job' && a.dataset.page === 'jobs') || (page === 'commission' && a.dataset.page === 'commissioning');
     a.classList.toggle('is-current', cur);
     if (cur) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
@@ -241,9 +242,9 @@ function render(full = true) {
   jb.textContent = mine.length;
   jb.classList.toggle('badge--amber', !mine.some(overdue));
   jb.setAttribute('aria-label', `${mine.length} job${mine.length === 1 ? '' : 's'} for you`);
-  $('back').hidden = page !== 'flat' && page !== 'job';
-  $('back').href = page === 'job' ? '#/jobs' : '#/flats';
-  $('back').setAttribute('aria-label', page === 'job' ? 'Back to jobs' : 'Back to all flats');
+  $('back').hidden = page !== 'flat' && page !== 'job' && page !== 'commission';
+  $('back').href = page === 'job' ? '#/jobs' : page === 'commission' ? '#/commissioning' : '#/flats';
+  $('back').setAttribute('aria-label', page === 'job' ? 'Back to jobs' : page === 'commission' ? 'Back to commissioning' : 'Back to all flats');
   if (!s.b) { $('title').textContent = 'Opening…'; $('page').innerHTML = ''; return; }
   if (!full) return;
   const keepFocus = document.activeElement && document.activeElement.id;
@@ -259,6 +260,8 @@ function render(full = true) {
   else if (page === 'maintenance') maintenancePage();
   else if (page === 'messages') messagesPage();
   else if (page === 'policies') policiesPage();
+  else if (page === 'commissioning') commissioningPage();
+  else if (page === 'commission') commissionFlatPage(id);
   else if (page === 'devices') devicesPage();
   else if (page === 'support') supportPage();
   else if (page === 'more') morePage();
@@ -462,6 +465,109 @@ function flatsPage() {
   };
 }
 
+// --- commissioning (docs/commissioning.md › In the facilities app) ------------------------
+const CM_TONE = { todo: '', progress: 'amber', ready: 'gold', signed: 'green', attention: 'red' };
+function cmChip(status, words) { return `<span class="chip cm-chip cm-${status}">${esc(words[status])}</span>`; }
+function cmChecks(sheet, scope) {
+  const may = can('commission');
+  return `<ul class="cm-list">${sheet.auto.map((a) => `<li class="cm-item ${a.ok ? 'is-ok' : 'is-no'}"><span class="cm-mark" aria-hidden="true">${a.ok ? '✓' : '✗'}</span>
+      <span><span class="cm-text">${esc(a.text)}</span> <span class="cm-kind">Automatic</span>${a.ok ? (a.at ? `<span class="cm-who">${esc(when(a.at))}</span>` : '') : `<span class="cm-why">${esc(a.why)}</span>`}</span></li>`).join('')}
+    ${sheet.hand.map((h) => `<li class="cm-item ${h.done ? 'is-ok' : ''}">
+      <label class="cm-tick"><input type="checkbox" data-act="cm-tick" data-scope="${esc(scope)}" data-test="${esc(h.id)}"${h.done ? ' checked' : ''}${may ? '' : ' disabled'}>
+      <span><span class="cm-text">${esc(h.text)}</span>${h.done ? `<span class="cm-who">${esc(h.by)} · ${esc(when(h.at))}${h.note ? ` · “${esc(h.note)}”` : ''}</span>` : ''}</span></label></li>`).join('')}</ul>`;
+}
+function cmSign(sheet, scope, words) {
+  if (!can('commission')) return sheet.signed ? `<p class="note">Signed off by ${esc(sheet.signed.by)}, ${esc(when(sheet.signed.at))}.</p>` : '';
+  if (sheet.signed) return `<div class="cm-signed"><span>Signed off by <strong>${esc(sheet.signed.by)}</strong>, ${esc(when(sheet.signed.at))}${sheet.signed.note ? ` · “${esc(sheet.signed.note)}”` : ''}</span><button type="button" class="btn" data-act="cm-unsign" data-scope="${esc(scope)}">Undo the sign-off</button></div>`;
+  return `<div class="actions"><button type="button" class="btn btn--gold" data-act="cm-sign" data-scope="${esc(scope)}"${sheet.status === 'ready' ? '' : ' aria-disabled="true"'}>Sign off ${esc(scope === 'building' ? 'the building' : scope.startsWith('floor:') ? `floor ${scope.slice(6)}` : `flat ${scope.slice(5)}`)}</button>
+    ${sheet.status === 'ready' ? '' : `<span class="note">${sheet.done} of ${sheet.total} passed: sign off once they all have.</span>`}</div>`;
+}
+
+function commissioningPage() {
+  $('title').textContent = 'Commissioning';
+  if (!s.cm) {
+    $('page').innerHTML = '<p class="lede">Loading…</p>';
+    api('GET', '/api/commissioning').then((r) => { if (route().page !== 'commissioning') return; if (r.ok) { s.cm = r; render(); } else $('page').innerHTML = `<div class="card empty"><strong>Commissioning can't be opened</strong>${esc(r.error || '')}</div>`; });
+    return;
+  }
+  const m = s.cm;
+  const c = m.counts;
+  const pct = (a, b) => (b ? Math.round(a / b * 100) : 0);
+  $('page').innerHTML = `<p class="lede">Each flat, floor and the building, checked off as it's set up: automatic checks from what the system sees, tests ticked on site, then a sign-off.</p>
+    <div class="tiles">
+      <div class="tile"><span class="tile__label">Flats signed off</span><strong class="tile__value">${c.flats_signed} of ${c.flats}</strong><span class="tile__sub">${pct(c.flats_signed, c.flats)}%${c.flats_ready ? ` · ${c.flats_ready} ready to sign off` : ''}</span></div>
+      <div class="tile"><span class="tile__label">Floors signed off</span><strong class="tile__value">${c.floors_signed} of ${c.floors}</strong><span class="tile__sub">each once all its flats are</span></div>
+      ${m.building ? `<div class="tile"><span class="tile__label">The building</span><strong class="tile__value">${esc(m.words[m.building.status])}</strong><span class="tile__sub">${m.building.done} of ${m.building.total} checks</span></div>` : ''}
+      <div class="tile${c.flats_attention ? ' tile--bad' : ''}"><span class="tile__label">Need a look</span><strong class="tile__value">${c.flats_attention}</strong><span class="tile__sub">signed off, now failing a check</span></div>
+    </div>
+    <div class="toolbar"><ul class="legend" aria-label="What the colours mean">${['todo', 'progress', 'ready', 'signed', 'attention'].map((k) => `<li><span class="legend__key cm-key cm-${k}"></span>${esc(m.words[k])}</li>`).join('')}</ul>
+      <span class="toolbar__end"><a class="btn" href="/api/commissioning.csv" download>Download the record (CSV)</a></span></div>
+    ${m.floors.map((f) => `<section class="card cm-floor" aria-labelledby="cmf-${esc(f.floor)}">
+      <div class="cm-head"><h2 id="cmf-${esc(f.floor)}">Floor ${esc(f.floor)}</h2>${cmChip(f.status, m.words)}<span class="note">${f.flats.filter((x) => x.status === 'signed').length} of ${f.flats.length} flats signed off${f.version ? ` · controller ${esc(f.version)}` : ''}</span></div>
+      <div class="bar cm-bar" role="img" aria-label="${pct(f.flats.filter((x) => x.status === 'signed').length, f.flats.length)}% of flats signed off"><span class="bar__fill" data-pct="${pct(f.flats.filter((x) => x.status === 'signed').length, f.flats.length)}"></span></div>
+      <div class="flats cm-flats">${f.flats.map((x) => `<a class="flat cm-flat cm-${x.status}" href="#/commission/${encodeURIComponent(x.flat)}" aria-label="Flat ${esc(x.flat)}, ${esc(m.words[x.status])}, ${x.done} of ${x.total} passed">
+        <span class="flat__id">${esc(x.flat)}</span><span class="flat__state">${esc(m.words[x.status])}</span><span class="flat__temp">${x.done} of ${x.total}</span></a>`).join('')}</div>
+      <details class="cm-details"${f.status === 'signed' ? '' : ' open'}><summary>The floor's own checks (${f.done} of ${f.total})</summary>${cmChecks(f, `floor:${f.floor}`)}${cmSign(f, `floor:${f.floor}`, m.words)}</details>
+    </section>`).join('')}
+    ${m.building ? `<section class="card" aria-labelledby="cm-b"><div class="cm-head"><h2 id="cm-b">The building</h2>${cmChip(m.building.status, m.words)}</div>${cmChecks(m.building, 'building')}${cmSign(m.building, 'building', m.words)}</section>` : ''}
+    ${can('settings') ? `<section class="card" aria-labelledby="cm-t"><h2 id="cm-t">The tests ticked on site</h2><p class="note">Change them to suit the building: one test a line. Tests kept keep their ticks.</p>
+      ${['flat', 'floor', 'building'].map((k) => `<label class="field"><span>${k === 'flat' ? 'Each flat' : k === 'floor' ? 'Each floor' : 'The building'}</span><textarea id="cm-tests-${k}" rows="${Math.min(9, m.tests[k].length + 1)}">${esc(m.tests[k].map((t) => t.text).join('\n'))}</textarea></label>`).join('')}
+      <div class="actions"><button type="button" class="btn btn--gold" data-act="cm-tests">Save the tests</button></div></section>` : ''}`;
+  for (const b of document.querySelectorAll('.cm-bar .bar__fill')) b.style.width = `${Math.max(0, Math.min(100, Number(b.dataset.pct)))}%`;
+}
+
+function commissionFlatPage(fid) {
+  $('title').textContent = `Commissioning flat ${fid}`;
+  if (!s.cmFlat || s.cmFlat.sheet.flat !== fid) {
+    $('page').innerHTML = '<p class="lede">Loading…</p>';
+    api('GET', `/api/commissioning/flat/${encodeURIComponent(fid)}`).then((r) => { if (route().page !== 'commission') return; if (r.ok) { s.cmFlat = r; render(); } else $('page').innerHTML = `<div class="card empty"><strong>That flat isn't one of yours</strong>${esc(r.error || '')}</div>`; });
+    return;
+  }
+  const sh = s.cmFlat.sheet;
+  const words = s.cmFlat.words;
+  $('page').innerHTML = `<div class="card">
+      <div class="cm-head"><h2 class="cm-title">Flat ${esc(fid)}</h2>${cmChip(sh.status, words)}<span class="note">${sh.done} of ${sh.total} passed · floor ${esc(sh.floor)}</span></div>
+      <div class="bar cm-bar" role="img" aria-label="${Math.round(sh.done / sh.total * 100)}% passed"><span class="bar__fill" data-pct="${Math.round(sh.done / sh.total * 100)}"></span></div>
+      ${cmChecks(sh, `flat:${fid}`)}
+      ${cmSign(sh, `flat:${fid}`, words)}
+      <p class="note"><a href="#/flat/${encodeURIComponent(fid)}">The flat's page</a> has its controls, for the tests. The automatic checks follow what the flat's floor reports, live.</p>
+    </div>`;
+  for (const b of document.querySelectorAll('.cm-bar .bar__fill')) b.style.width = `${Math.max(0, Math.min(100, Number(b.dataset.pct)))}%`;
+}
+
+async function commissionClick(act, el) {
+  const scope = el.dataset.scope;
+  const apply = (r) => { if (r.sheet) s.cmFlat = { sheet: r.sheet, words: r.words }; if (r.floors) s.cm = r; render(); };
+  if (act === 'cm-tick') {
+    let note = '';
+    if (el.checked && el.closest('.cm-item') && /leak|tool/.test(el.dataset.test)) {
+      const v = await ask({ title: 'Passed', fields: [{ name: 'note', label: 'Anything to note (optional: readings, what was replaced)', value: '' }], ok: 'Tick it' });
+      if (!v) { el.checked = false; return true; }
+      note = v.note;
+    }
+    const r = await api('POST', '/api/commissioning/tick', { scope, test: el.dataset.test, done: el.checked, note });
+    if (!r.ok) { toast(r.error || "That couldn't be saved."); el.checked = !el.checked; return true; }
+    apply(r);
+  } else if (act === 'cm-sign') {
+    if (el.getAttribute('aria-disabled') === 'true') { toast('Sign off once every check has passed.'); return true; }
+    const v = await ask({ title: `Sign off ${scope === 'building' ? 'the building' : scope.replace(':', ' ')}?`, fields: [{ name: 'note', label: 'A note for the record (optional)', value: '' }], ok: 'Sign it off' });
+    if (!v) return true;
+    const r = await api('POST', '/api/commissioning/sign', { scope, note: v.note });
+    if (!r.ok) { toast(r.error || "That couldn't be signed off."); return true; }
+    toast('Signed off. It stays in the record, and is flagged if a check fails later.');
+    apply(r);
+  } else if (act === 'cm-unsign') {
+    const v = await ask({ title: 'Undo the sign-off?', fields: [{ html: '<p class="note">It goes back to ready to sign off (or in progress), and the log keeps both.</p>' }], ok: 'Undo it', danger: true });
+    if (!v) return true;
+    apply(await api('POST', '/api/commissioning/sign', { scope, undo: true }));
+  } else if (act === 'cm-tests') {
+    const body = Object.fromEntries(['flat', 'floor', 'building'].map((k) => [k, $(`cm-tests-${k}`).value.split('\n').map((x) => x.trim()).filter(Boolean)]));
+    const r = await api('PUT', '/api/commissioning/tests', body);
+    if (r.ok) { s.cm = r; toast('Saved.'); render(); } else toast(r.error);
+  } else return false;
+  return true;
+}
+
 // --- policies (docs/policies.md) ---------------------------------------------------------
 function policiesPage() {
   $('title').textContent = 'Policies';
@@ -627,6 +733,7 @@ function flatPage(fid) {
           ${st.screen ? `<button type="button" class="btn btn--red${pend('screen')}" data-act="screen-stop">Stop this screen</button>` : ''}
         </div>`}
       </section>
+      ${tenantAppCard(tenancy)}
       <section class="card" aria-labelledby="c-env"><h2 id="c-env">Inside and power</h2>
         <dl class="facts"><dt>Temperature</dt><dd>${esc(deg(env.temperature))}</dd><dt>Humidity</dt><dd>${env.humidity == null ? '–' : `${Math.round(env.humidity)}%`}</dd>
           ${st.occupied ? '' : `<dt>Someone in</dt><dd>${env.presence ? 'Yes' : 'No'}</dd>`}
@@ -659,6 +766,48 @@ function tenancyStatus(t) {
   return t.end < today ? 'Ended' : t.start > today ? 'Starts soon' : 'Current';
 }
 
+// --- the tenant's phone app, per tenancy (docs/tenant-app.md) ---------------------------
+// What facilities see: whether the invite went (or why not) and whether phones are signed in
+function appStatus(t) { return (s.b.tenant_app || {})[t.id] || null; }
+function inviteWords(a, t) {
+  if (!a) return { text: 'Not known', tone: '' };
+  const by = a.by ? ` by ${a.by}` : '';
+  const sentWhen = a.sent > 1 ? (day(new Date(a.sent * 1000)) === day(now()) ? ` at ${when(a.sent)}` : ` on ${when(a.sent)}`) : '';
+  return {
+    sent: { text: `Invited${sentWhen}${by}${a.count > 1 ? ` (sent ${a.count} times)` : ''}`, tone: 'gold' },
+    failed: { text: `Couldn't send the invite${a.failed ? ` (${a.failed.why})` : ''}. It keeps trying every few minutes.`, tone: 'red' },
+    waiting: { text: 'Being sent now', tone: '' },
+    later: { text: `Goes when the tenancy starts on ${dateText(t.start)}`, tone: '' },
+    no_email: { text: 'Not invited: the tenancy has no email. Add one to the tenancy.', tone: 'amber' },
+    no_address: { text: "Not invited yet: the tenants' app hasn't been given its web address (a Luxeia set-up step).", tone: 'amber' },
+  }[a.invite] || { text: 'Not known', tone: '' };
+}
+function phonesWords(a) {
+  if (!a || !a.phones) return 'Not signed in yet';
+  return `Signed in on ${a.phones === 1 ? 'one phone' : `${a.phones} phones`}${a.last_used ? `, last used ${day(new Date(a.last_used * 1000)) === day(now()) ? 'today' : `on ${day(new Date(a.last_used * 1000))}`}` : ''}`;
+}
+// The Tenancies list's column: one short word
+function appShort(t) {
+  const a = appStatus(t);
+  if (!a) return '';
+  if (a.phones) return `Signed in (${a.phones})`;
+  return { sent: 'Invited, not signed in', failed: "Invite couldn't send", waiting: 'Inviting', later: 'Not started', no_email: 'No email', no_address: 'Not set up' }[a.invite] || '';
+}
+function tenantAppCard(t) {
+  if (!can('tenancies') || !t) return '';
+  const a = appStatus(t);
+  const w = inviteWords(a, t);
+  const canResend = a && t.email && !['no_email', 'no_address', 'later'].includes(a.invite);
+  return `<section class="card" aria-labelledby="c-app"><h2 id="c-app">Tenant's app</h2>
+    <dl class="facts"><dt>Invite</dt><dd class="${w.tone === 'red' ? 'red' : ''}">${esc(w.text)}</dd>
+      <dt>Phones</dt><dd>${esc(phonesWords(a))}</dd>
+      <dt>Email</dt><dd>${t.email ? esc(t.email) : 'None'}</dd></dl>
+    <div class="actions">
+      ${canResend ? `<button type="button" class="btn" data-act="app-invite" data-id="${esc(t.id)}">${a.invite === 'sent' ? 'Send the invite again' : 'Send the invite now'}</button>` : ''}
+      ${a && a.phones ? `<button type="button" class="btn btn--red" data-act="app-signout" data-id="${esc(t.id)}">Sign out every phone</button>` : ''}
+    </div></section>`;
+}
+
 function tenanciesPage() {
   $('title').textContent = 'Tenancies';
   const q = (s.tfilter || '').trim().toLowerCase();
@@ -668,9 +817,9 @@ function tenanciesPage() {
     ${importCard()}
     <div class="toolbar"><label><span class="sr">Find</span> <input id="tfilter" type="search" placeholder="Find a flat or reference" value="${esc(s.tfilter || '')}" aria-label="Find a flat or reference"></label>
       <span class="toolbar__end"><button type="button" class="btn" data-act="t-moveout">Move flats out</button><button type="button" class="btn" data-act="t-import">Import from a spreadsheet</button><button type="button" class="btn btn--gold" data-act="tenancy-add">Add a tenancy</button></span></div>
-    ${list.length ? `<table class="table"><thead><tr><th>Flat</th><th>Reference</th><th>From</th><th>To</th><th></th><th></th></tr></thead><tbody>
+    ${list.length ? `<table class="table"><thead><tr><th>Flat</th><th>Reference</th><th>From</th><th>To</th><th></th><th>App</th><th></th></tr></thead><tbody>
       ${list.map((t) => `<tr><td><a href="#/flat/${encodeURIComponent(t.flat)}">${esc(t.flat)}</a></td><td>${esc(t.ref)}</td><td>${esc(dateText(t.start))}</td><td>${esc(dateText(t.end))}</td>
-        <td>${esc(tenancyStatus(t))}</td><td><button type="button" class="link" data-act="tenancy-edit" data-id="${esc(t.id)}" aria-label="Change tenancy ${esc(t.ref)}">Change</button></td></tr>`).join('')}
+        <td>${esc(tenancyStatus(t))}</td><td>${esc(appShort(t))}</td><td><button type="button" class="link" data-act="tenancy-edit" data-id="${esc(t.id)}" aria-label="Change tenancy ${esc(t.ref)}">Change</button></td></tr>`).join('')}
     </tbody></table>` : '<div class="card empty"><strong>No tenancies found</strong></div>'}
     ${turnoverCard()}`;
   $('tfilter').oninput = (e) => { s.tfilter = e.target.value; soon(); };
@@ -1452,6 +1601,7 @@ document.addEventListener('click', async (e) => {
   if (act.startsWith('mt-') && await maintenanceClick(act, el)) return;
   if (act.startsWith('t-') && await tenanciesClick(act)) return;
   if (act.startsWith('msg-') && await messagesClick(act, el)) return;
+  if (act.startsWith('cm-') && await commissionClick(act, el)) return;
   if (act === 'dev-filter') { s.devf = el.dataset.f; render(); return; }
   if (act === 'sup-send') { await supportSend(); return; }
   if (act === 'sup-retry') { await supportSend(el.dataset.id); return; }
@@ -1475,6 +1625,26 @@ document.addEventListener('click', async (e) => {
       toast(`Flat ${flat}'s screen is set up. It starts by itself in a few seconds.`);
       if (act === 'pair-go') location.hash = `#/flat/${encodeURIComponent(flat)}`;
     }
+    return;
+  }
+  if (act === 'app-invite') {
+    const t = (s.b.tenancies || []).find((x) => x.id === el.dataset.id);
+    if (!t) return;
+    const v = await ask({ title: `Send flat ${t.flat}'s tenant the app invite?`, fields: [{ html: `<p class="note">It goes to ${esc(t.email)}, with the link to the app. Check the email is right first: it can be sent 3 times a day.</p>` }], ok: 'Send it' });
+    if (!v) return;
+    const r = await api('POST', `/api/tenancies/${encodeURIComponent(t.id)}/invite`, {});
+    if (r.ok) { s.b.tenant_app = { ...(s.b.tenant_app || {}), [t.id]: r.status }; toast(`The invite has been sent to ${t.email}.`); render(); }
+    else toast(r.error || "That didn't work. Try again in a moment.");
+    return;
+  }
+  if (act === 'app-signout') {
+    const t = (s.b.tenancies || []).find((x) => x.id === el.dataset.id);
+    if (!t) return;
+    const v = await ask({ title: `Sign out every phone for flat ${t.flat}?`, fields: [{ html: '<p class="note">Every phone signed in to this tenancy is signed out at once. The tenant can sign in again with a code sent to their email. Use this for a lost or stolen phone.</p>' }, reasonField], ok: 'Sign them out', danger: true, check: needReason });
+    if (!v) return;
+    const r = await api('POST', `/api/tenancies/${encodeURIComponent(t.id)}/sign-out`, { reason: v.reason });
+    if (r.ok) { s.b.tenant_app = { ...(s.b.tenant_app || {}), [t.id]: r.status }; toast(r.signed_out === 1 ? 'One phone has been signed out.' : `${r.signed_out} phones have been signed out.`); render(); }
+    else toast(r.error || "That didn't work. Try again in a moment.");
     return;
   }
   if (act === 'screen-stop') {
@@ -1609,7 +1779,7 @@ function signedIn(me) {
   s.me = me;
   $('me-name').textContent = me.name;
   $('me-role').textContent = `${me.role_label}${me.scope.length ? ` · ${scopeText(me.scope)}` : ''}`;
-  s.staff = null; s.j = null; s.jfilter = ''; s.m = null; s.msgs = null; s.importPreview = null; s.pol = null; s.dev = null; s.sup = null; s.power = null; s.logf = {};
+  s.staff = null; s.j = null; s.jfilter = ''; s.m = null; s.msgs = null; s.importPreview = null; s.pol = null; s.dev = null; s.sup = null; s.cm = null; s.cmFlat = null; s.power = null; s.logf = {};
   $('signin').hidden = true;
   $('shell').hidden = false;
   if (!location.hash) location.replace(can('view') ? '#/alerts' : '#/jobs');
@@ -1633,8 +1803,8 @@ $('signin-form').addEventListener('submit', async (e) => {
 
 $('sign-out').addEventListener('click', async () => { await api('POST', '/api/sign-out'); signedOut(); });
 $('change-password').addEventListener('click', () => changePassword());
-document.addEventListener('change', (e) => { const el = e.target.closest('[data-act="pol-toggle"]'); if (el) policyToggle(el); });
-window.addEventListener('hashchange', () => { reportsReset(); if (route().page === 'staff') s.staff = null; if (route().page === 'maintenance') s.m = null; if (route().page === 'messages') s.msgs = null; if (route().page === 'policies') s.pol = null; if (route().page === 'devices') s.dev = null; if (route().page === 'support') s.sup = null; if (route().page === 'flats') loadPower(true); render(); $('page').focus({ preventScroll: true }); window.scrollTo(0, 0); });
+document.addEventListener('change', (e) => { const el = e.target.closest('[data-act="pol-toggle"]'); if (el) policyToggle(el); const t = e.target.closest('[data-act="cm-tick"]'); if (t) commissionClick('cm-tick', t); });
+window.addEventListener('hashchange', () => { reportsReset(); if (route().page === 'staff') s.staff = null; if (route().page === 'maintenance') s.m = null; if (route().page === 'messages') s.msgs = null; if (route().page === 'policies') s.pol = null; if (route().page === 'commissioning') s.cm = null; if (route().page === 'commission') s.cmFlat = null; if (route().page === 'devices') s.dev = null; if (route().page === 'support') s.sup = null; if (route().page === 'flats') loadPower(true); render(); $('page').focus({ preventScroll: true }); window.scrollTo(0, 0); });
 setInterval(() => { if (s.me) render(); }, 30000);
 
 (async () => {

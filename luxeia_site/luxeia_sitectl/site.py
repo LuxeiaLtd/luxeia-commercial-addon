@@ -27,6 +27,7 @@ from .maintenance import Maintenance
 from .messages import Messages
 from .power import PowerToday
 from .tenants import Tenants
+from .commissioning import Commissioning
 from .notify import ALERT_NAMES, AUTO_ACTIONS, Notifier, check_rules, key_of, payload, title_of
 
 log = logging.getLogger(__name__)
@@ -76,6 +77,7 @@ class Site:
         self.support: list[dict] = self._read("support.json", [])
         # Tenants' phone app (docs/tenant-app.md): sessions, codes, invites; its address, for the invite
         self.tenants = Tenants(self.folder, clock)
+        self.commissioning = Commissioning(self.folder, clock)  # docs/commissioning.md › In the facilities app
         self.tenant_url = os.environ.get("LUXEIA_TENANT_URL", "").rstrip("/")  # requests for Luxeia's help (docs/support.md)
         self.turnover = {**TURNOVER_DEFAULTS, **self._read("turnover.json", {})}
         self.staff = None  # staff.Staff, set by web.make_app
@@ -157,6 +159,8 @@ class Site:
             if kind == "state" and isinstance(data, dict):
                 self.flats[fid] = data
                 self.power.reading(fid, data)
+                if self.commissioning.see_flat(fid, data):
+                    self.note("Commissioning: the leak shut-off was seen working (the sensor wet, the water off)", "system", fid)
                 self._tell("flat", data)
             elif kind == "result" and isinstance(data, dict):
                 f = self.waiting.pop(str(data.get("id")), None)
@@ -249,9 +253,58 @@ class Site:
             why = await self.tenant_email("invite", t["email"], t["flat"])
             if why:
                 log.warning("couldn't invite flat %s's tenant to the phone app: %s", t["flat"], why)
+                first = not self.tenants.invites.get(t["id"], {}).get("failed")
+                self.tenants.mark_failed(t["id"], why)
+                if first:
+                    self.note(f"Couldn't invite the tenant ({t['ref']}) to the phone app: {why}. It will keep trying", "system", t["flat"])
+                self.tenant_app_changed(t["id"])
                 return
             self.tenants.mark_invited(t["id"])
             self.note(f"The tenant ({t['ref']}) was invited to the phone app", "system", t["flat"])
+            self.tenant_app_changed(t["id"])
+
+    def tenant_app_status(self, t: dict) -> dict:
+        return self.tenants.status(t, self.today(), bool(self.tenant_url))
+
+    def tenant_app_changed(self, tid: str) -> None:
+        """Tells the facilities app a tenancy's phone app status changed (invite sent, phone signed in or out)."""
+        t = next((x for x in self.tenancies if x["id"] == tid), None)
+        if t:
+            self._tell("tenant_app", {"tenancy": tid, "flat": t["flat"], "status": self.tenant_app_status(t)})
+
+    async def resend_invite(self, tid: str, by: str) -> tuple[bool, str]:
+        """Facilities send a tenancy's invite again (a new phone, or it went to spam)."""
+        t = next((x for x in self.tenancies if x["id"] == tid), None)
+        if not t:
+            return False, "That tenancy isn't here any more."
+        if not t.get("email"):
+            return False, "This tenancy has no email. Add one first."
+        if not self.tenant_url:
+            return False, "The tenants' app hasn't been given its web address yet, so there's nothing to invite them to."
+        today = self.today()
+        if not date.fromisoformat(t["start"]) <= today <= date.fromisoformat(t["end"]):
+            return False, "The tenancy isn't running today. The invite goes when it starts."
+        why = self.tenants.may_resend(tid)
+        if why:
+            return False, why
+        why = await self.tenant_email("invite", t["email"], t["flat"])
+        if why:
+            self.tenants.mark_failed(tid, why)
+            self.tenant_app_changed(tid)
+            return False, f"It couldn't be sent: {why}. Try again in a few minutes."
+        self.tenants.mark_invited(tid, by)
+        self.note(f"The tenant ({t['ref']}) was sent the phone app invite again", by, t["flat"])
+        self.tenant_app_changed(tid)
+        return True, ""
+
+    def sign_out_tenant(self, tid: str, by: str, reason: str) -> tuple[int, str]:
+        t = next((x for x in self.tenancies if x["id"] == tid), None)
+        if not t:
+            return 0, "That tenancy isn't here any more."
+        n = self.tenants.sign_out_tenancy(tid)
+        self.note(f"{'No phones were' if not n else 'One phone was' if n == 1 else f'{n} phones were'} signed out of the app on the tenancy ({t['ref']}): {reason}", by, t["flat"])
+        self.tenant_app_changed(tid)
+        return n, ""
 
     # --- reports (reports.py, docs/reports.md) -------------------------------------------
     async def ask_floor(self, floor: str, question: dict, timeout: float = REPORT_SECONDS) -> dict:

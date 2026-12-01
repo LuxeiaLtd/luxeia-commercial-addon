@@ -96,13 +96,19 @@ async def give_code(request: web.Request) -> web.Response:
         return web.json_response({"ok": False, "error": why}, status=422)
     t = site.tenants.who(token, site.tenancies, site.today())
     site.note("The tenant signed in to the phone app", f"flat {t['flat']}", t["flat"])
+    site.tenant_app_changed(t["tenancy"])
     r = web.json_response({"ok": True, "flat": t["flat"]})
     r.set_cookie(COOKIE, token, httponly=True, samesite="Strict", secure=_secure(request), max_age=120 * 86400, path="/")
     return r
 
 
 async def sign_out(request: web.Request) -> web.Response:
-    request.app[SITE].tenants.sign_out(request.cookies.get(COOKIE, ""))
+    site = request.app[SITE]
+    token = request.cookies.get(COOKIE, "")
+    t = site.tenants.who(token, site.tenancies, site.today())
+    site.tenants.sign_out(token)
+    if t:
+        site.tenant_app_changed(t["tenancy"])
     r = web.json_response({"ok": True})
     r.del_cookie(COOKIE, path="/")
     return r

@@ -82,9 +82,17 @@ async def serve() -> int:
         asyncio.create_task(site.summaries.run())
 
         def own_state() -> dict:
+            from .web import _commissioning_view
+
             u = site.updates.state
+            try:
+                c = _commissioning_view(site, {"rights": ["view"], "scope": [], "email": ""})
+                cm = {**c["counts"], "building": c["building"]["status"]}
+            except Exception:  # noqa: BLE001  (the health report goes either way)
+                cm = None
             return {"role": "site", **({"phones": len(phones.phones)} if phones else {}),
-                    "update": {"state": u.get("state"), "text": u.get("text", "")}, "now": site.now_status()}
+                    "update": {"state": u.get("state"), "text": u.get("text", "")}, "now": site.now_status(),
+                    **({"commissioning": cm} if cm else {})}
 
         site.health = health_from_env(site.watched, own_state, phones.ha.send if phones else None)
         asyncio.create_task(site.health.run(float(os.environ.get("LUXEIA_HEALTH_FIRST", "300"))))

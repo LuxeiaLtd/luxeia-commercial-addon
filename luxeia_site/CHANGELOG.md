@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.0
+
+- The tenants' phone app on each flat's page: whether the invite went (or why not, with invites that couldn't be sent tried again), how many phones are signed in and when last used, "Send the invite again" (3 a day) and "Sign out every phone" (with a reason, logged). Tenancies has an App column, so who hasn't signed in shows at a glance.
+
+## 0.15.0
+
+- Commissioning: every flat, floor and the building checked off as it's set up, in the facilities app. Automatic checks from what the floors report (devices found and answering, the screen, the leak guard, no urgent alerts, and the leak shut-off seen working), tests ticked on site with who and when, then a sign-off. A signed-off flat that later fails a check is flagged. The record downloads as a spreadsheet.
+
 ## 0.14.0
 
 - The tenants' phone app: served on its own port (8701) for the building's Cloudflare Tunnel. Tenants sign in with the email on their tenancy and an emailed code, and control their own flat's lights, heating and ventilation, see their electricity and water use and the building's messages. Access ends with the tenancy.

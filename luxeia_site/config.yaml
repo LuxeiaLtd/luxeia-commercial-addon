@@ -3,7 +3,7 @@
 # Packaged by scripts/package-addon.sh site; published to
 # LuxeiaLtd/luxeia-commercial-addon from the owner's computer only.
 name: Luxeia site controller
-version: "0.14.0"
+version: "0.16.0"
 slug: luxeia_site
 description: The facilities app and the building's view, for Luxeia's building system.
 url: https://luxeia.co.uk

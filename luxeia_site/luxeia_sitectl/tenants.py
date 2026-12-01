@@ -23,6 +23,7 @@ CODE_SECONDS = 15 * 60
 CODE_TRIES = 5
 CODE_GAP = 60          # one code per email a minute
 CODES_PER_HOUR = 5
+RESENDS_PER_DAY = 3     # invites sent by hand to one tenancy, a day
 SESSION_DAYS = 120     # a phone stays signed in this long, at most (and never past the tenancy)
 
 
@@ -47,7 +48,10 @@ class Tenants:
         self.codes: dict[str, dict] = {}       # email → {"hash", "expires", "tries", "tenancy"}
         self.sent: dict[str, list[float]] = {}  # email → when codes were sent (the last hour)
         self.invited_path = Path(folder) / "tenant_invites.json"
-        self.invited: list[str] = json.loads(self.invited_path.read_text()) if self.invited_path.exists() else []
+        # tenancy id → {"at", "by", "count", "sent": [times], "failed": {"at", "why"}}; an older file was a list of ids
+        raw = json.loads(self.invited_path.read_text()) if self.invited_path.exists() else {}
+        # (an id from the older file was sent, when isn't known: "at" 1)
+        self.invites: dict[str, dict] = {tid: {"at": 1, "by": "", "count": 1, "sent": []} for tid in raw} if isinstance(raw, list) else raw
 
     def _save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
@@ -131,14 +135,74 @@ class Tenants:
     def signed_in(self, flat: str) -> int:
         return sum(1 for s in self.sessions.values() if s["flat"] == flat)
 
+    def phones(self, tid: str) -> tuple[int, float]:
+        """How many phones are signed in to a tenancy, and when one was last used (to the hour)."""
+        mine = [s for s in self.sessions.values() if s["tenancy"] == tid]
+        return len(mine), max((s["seen"] for s in mine), default=0)
+
+    def sign_out_tenancy(self, tid: str) -> int:
+        """Signs out every phone on a tenancy (a lost phone, or the tenant asks). How many."""
+        gone = [k for k, s in self.sessions.items() if s["tenancy"] == tid]
+        for k in gone:
+            self.sessions.pop(k)
+        if gone:
+            self._save()
+        return len(gone)
+
     # --- invites when a tenancy starts ---------------------------------------------
     def to_invite(self, tenancies: list[dict], today: date) -> list[dict]:
-        return [t for t in tenancies if t.get("email") and t["id"] not in self.invited
-                and date.fromisoformat(t["start"]) <= today <= date.fromisoformat(t["end"])]
+        """Tenancies running today with an email and no invite yet: ones that couldn't be sent are
+        tried again, the longest-waiting last, so one bad address doesn't hold up the rest."""
+        due = [t for t in tenancies if t.get("email") and not self.invites.get(t["id"], {}).get("at")
+               and date.fromisoformat(t["start"]) <= today <= date.fromisoformat(t["end"])]
+        return sorted(due, key=lambda t: self.invites.get(t["id"], {}).get("failed", {}).get("at", 0))
 
-    def mark_invited(self, tid: str) -> None:
-        self.invited.append(tid)
-        del self.invited[:-5000]
+    def may_resend(self, tid: str) -> str:
+        """'' or why not: a few invites a day, so a mistyped address isn't sent a stream of them."""
+        now = self.clock()
+        recent = [x for x in self.invites.get(tid, {}).get("sent", []) if now - x < 86400]
+        return "" if len(recent) < RESENDS_PER_DAY else f"It has been sent {len(recent)} times today. Try again tomorrow, or check the email on the tenancy."
+
+    def mark_invited(self, tid: str, by: str = "") -> None:
+        now = self.clock()
+        old = self.invites.get(tid, {})
+        self.invites[tid] = {"at": now, "by": by, "count": old.get("count", 0) + 1,
+                             "sent": [x for x in old.get("sent", []) if now - x < 86400] + [now]}
+        self._save_invites()
+
+    def mark_failed(self, tid: str, why: str) -> None:
+        self.invites.setdefault(tid, {"at": 0, "by": "", "count": 0, "sent": []})["failed"] = {"at": self.clock(), "why": why}
+        self._save_invites()
+
+    def _save_invites(self) -> None:
+        if len(self.invites) > 5000:
+            for k in sorted(self.invites, key=lambda k: self.invites[k].get("at", 0))[:len(self.invites) - 5000]:
+                self.invites.pop(k)
         tmp = self.invited_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.invited))
+        tmp.write_text(json.dumps(self.invites))
         os.replace(tmp, self.invited_path)
+
+    def status(self, t: dict, today: date, has_address: bool) -> dict:
+        """What facilities see about a tenancy's phone app: the invite, and phones signed in.
+        invite: sent | failed | waiting (will go shortly) | later (the tenancy hasn't started) |
+        no_email | no_address (the app has no web address yet)."""
+        inv = self.invites.get(t["id"], {})
+        phones, seen = self.phones(t["id"])
+        if inv.get("at"):
+            state = "sent"
+        elif not t.get("email"):
+            state = "no_email"
+        elif not has_address:
+            state = "no_address"
+        elif date.fromisoformat(t["start"]) > today:
+            state = "later"
+        elif inv.get("failed"):
+            state = "failed"
+        else:
+            state = "waiting"
+        out = {"invite": state, "phones": phones, "last_used": int(seen // 3600 * 3600) if seen else 0}
+        if inv.get("at"):
+            out.update(sent=inv["at"], by=inv.get("by", ""), count=inv.get("count", 1))
+        if inv.get("failed") and state in ("failed", "sent") and inv["failed"]["at"] > inv.get("at", 0):
+            out["failed"] = inv["failed"]
+        return out
