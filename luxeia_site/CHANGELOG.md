@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.17.0
+
+- Simpler set-up: the first account is set up in the facilities app itself (it opens on "Set up the first account" while there are none), with the new "First account code" option, which Luxeia's set-up tool makes and puts in the options to paste. No commands on the NUC.
+- The options have plain names and help in Home Assistant, and the set-up instructions follow the set-up tool's files step by step.
+
 ## 0.16.0
 
 - The tenants' phone app on each flat's page: whether the invite went (or why not, with invites that couldn't be sent tried again), how many phones are signed in and when last used, "Send the invite again" (3 a day) and "Sign out every phone" (with a reason, logged). Tenancies has an App column, so who hasn't signed in shows at a glance.

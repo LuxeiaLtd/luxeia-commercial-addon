@@ -315,6 +315,38 @@ class Staff:
             return False, f"Your access ended on {_long_date(p['until'])}."
         return True, ""
 
+    # --- the first account (docs/runbook.md step 4) ------------------------------------
+    def first_account(self, code_wanted: str, data: dict) -> tuple[str, str]:
+        """(session, "") or ("", why). While nobody has an account, whoever has the add-on's
+        "First account code" (set in Home Assistant, so only its administrator) makes Luxeia's
+        own account, choosing its password. Ten wrong codes in 10 minutes pause it."""
+        if self.people:
+            return "", "This building already has its first account. Sign in instead."
+        if not code_wanted:
+            return "", "This add-on has no first account code yet. Put one in its configuration in Home Assistant, restart it, then try again."
+        now = time.time()
+        recent = [t for t in self.failures.get(":first", []) if now - t < 600]
+        if len(recent) >= 10:
+            return "", "Too many tries. Wait 10 minutes and try again."
+        def plain(v: str) -> bytes:  # spaces, dashes and capitals don't matter
+            return "".join(ch for ch in str(v or "").lower() if ch.isalnum()).encode()
+
+        if not hmac.compare_digest(plain(data.get("code")), plain(code_wanted)):
+            self.failures[":first"] = recent + [now]
+            return "", "That isn't this add-on's first account code. It's in the add-on's configuration in Home Assistant."
+        email = str(data.get("email") or "").strip().lower()
+        name = str(data.get("name") or "").strip()[:80]
+        password = str(data.get("password") or "")
+        if "@" not in email or "." not in email.split("@")[-1] or len(email) > 120:
+            return "", "Give your email address."
+        if not name:
+            return "", "Give your name."
+        if len(password) < MIN_PASSWORD:
+            return "", f"Choose a password of at least {MIN_PASSWORD} characters."
+        self.failures.pop(":first", None)
+        self.add(email, name, password, role="owner", by="the first account")
+        return self.sign_in(email, password)
+
     def sign_in(self, email: str, password: str) -> tuple[str, str]:
         """(session, "") or ("", why). Five wrong passwords in 10 minutes pause that email."""
         email = str(email or "").strip().lower()

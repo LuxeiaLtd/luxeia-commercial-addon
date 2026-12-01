@@ -51,6 +51,8 @@ a { color: var(--accent-text); }
 .signin__mark { width: 52px; }
 .signin__title { margin: 0; font-size: 26px; letter-spacing: -0.02em; }
 .signin__building { margin: 0 0 6px; color: var(--text-secondary); }
+.field-help { margin: -8px 0 0; font-size: 13px; color: var(--text-secondary); }
+.field-help--warn { color: var(--text-primary); font-weight: 600; }
 .field { display: grid; gap: 6px; font-weight: 500; font-size: 14px; }
 .field input, .field select { padding: 11px 12px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--surface-1); min-height: 44px; }
 .form-error { margin: 0; color: var(--red); font-weight: 500; min-height: 1.2em; font-size: 14px; }

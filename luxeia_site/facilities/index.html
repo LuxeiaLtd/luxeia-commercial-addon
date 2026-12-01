@@ -23,6 +23,23 @@
     </form>
   </section>
 
+  <!-- Only while the building has no accounts: set up Luxeia's own (docs/runbook.md step 4) -->
+  <section class="signin" id="first" hidden>
+    <form class="signin__card" id="first-form" novalidate>
+      <img class="signin__mark" src="app/mark.svg" alt="">
+      <h1 class="signin__title">Set up the first account</h1>
+      <p class="signin__building" id="first-about">This is Luxeia's own account. Everyone else is added on the Staff page afterwards.</p>
+      <label class="field"><span>First account code</span><input type="text" name="code" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+      <p class="field-help" id="first-code-help">It's in the set-up tool's README.txt, and in this add-on's configuration in Home Assistant.</p>
+      <label class="field"><span>Your name</span><input type="text" name="name" autocomplete="name" required></label>
+      <label class="field"><span>Your email</span><input type="email" name="email" autocomplete="username" required></label>
+      <label class="field"><span>Choose a password (10 characters or more)</span><input type="password" name="password" autocomplete="new-password" minlength="10" required></label>
+      <label class="field"><span>The password again</span><input type="password" name="again" autocomplete="new-password" required></label>
+      <p class="form-error" id="first-error" role="alert"></p>
+      <button type="submit" class="btn btn--gold btn--wide">Set up and sign in</button>
+    </form>
+  </section>
+
   <div class="shell" id="shell" hidden>
     <nav class="nav" aria-label="Facilities">
       <div class="nav__brand"><img src="app/mark.svg" alt=""><span id="building-name">Building</span></div>

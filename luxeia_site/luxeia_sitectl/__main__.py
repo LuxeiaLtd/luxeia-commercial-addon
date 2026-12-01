@@ -11,6 +11,8 @@ Settings from the environment (the add-on's run.sh sets them):
                 ("https://…"); no invites until it's set
   LUXEIA_HA_URL     this NUC's Home Assistant (ws://supervisor/core/websocket),
   SUPERVISOR_TOKEN  and its token: for phone alerts through the Home Assistant app
+  LUXEIA_FIRST_CODE  the "First account code" option: while there are no accounts,
+                the facilities app opens on "Set up the first account", which needs it
   LUXEIA_CODE   the "Luxeia set-up code" option: watched by Luxeia's update
                 server (luxeia_site/watched.py); optional
   LUXEIA_SERVER the update server (https://updates.luxeia.co.uk)
@@ -98,7 +100,10 @@ async def serve() -> int:
         asyncio.create_task(site.health.run(float(os.environ.get("LUXEIA_HEALTH_FIRST", "300"))))
     staff = Staff(data, today=site.today, floors=[f.id for f in building.floors])
     if not staff.people:
-        log.warning("No facilities staff yet: add them with  python -m luxeia_sitectl add-staff <email> <name>")
+        if os.environ.get("LUXEIA_FIRST_CODE"):
+            log.warning("No accounts yet: open the facilities app (port 8700) and set up the first account with this add-on's first account code")
+        else:
+            log.warning("No accounts yet: put a first account code in this add-on's configuration, restart it, then open the facilities app (port 8700)")
     runner = web.AppRunner(make_app(site, staff), access_log=None)
     await runner.setup()
     port = int(os.environ.get("LUXEIA_PORT", "8700"))

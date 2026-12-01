@@ -26,6 +26,7 @@ from .staff import RIGHTS, Staff
 SITE = web.AppKey("site", Site)
 STAFF = web.AppKey("staff", Staff)
 APP_DIR = web.AppKey("app_dir", Path)
+FIRST_CODE = web.AppKey("first_code", str)
 COOKIE = "luxeia_session"
 # Each command facilities can send, and the right it needs (staff.py)
 FACILITIES = {"lights.set": "control", "lights.all": "control", "heating.set": "control", "ventilation.boost": "control",
@@ -136,6 +137,26 @@ async def sign_in(request: web.Request) -> web.Response:
         return web.json_response({"ok": False, "error": error}, status=401)
     who = request.app[STAFF].who(token)
     request.app[SITE].note("Signed in to the facilities app", who["name"])
+    r = web.json_response({"ok": True, "me": who})
+    r.set_cookie(COOKIE, token, httponly=True, samesite="Strict", secure=request.secure, max_age=12 * 3600, path="/")
+    return r
+
+
+async def first_account_state(request: web.Request) -> web.Response:
+    """Whether the facilities app should open on "Set up the first account"."""
+    staff = request.app[STAFF]
+    return web.json_response({"ok": True, "needed": not staff.people, "code_set": bool(request.app[FIRST_CODE]),
+                              "building": request.app[SITE].building.name})
+
+
+async def first_account(request: web.Request) -> web.Response:
+    body = await _body(request)
+    staff = request.app[STAFF]
+    token, error = staff.first_account(request.app[FIRST_CODE], body)
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=409 if staff.people else 422)
+    who = staff.who(token)
+    request.app[SITE].note("The building's first account was set up (Luxeia's own)", who["name"])
     r = web.json_response({"ok": True, "me": who})
     r.set_cookie(COOKIE, token, httponly=True, samesite="Strict", secure=request.secure, max_age=12 * 3600, path="/")
     return r
@@ -1445,13 +1466,17 @@ def _app_dir() -> Path | None:
     return None
 
 
-def make_app(site: Site, staff: Staff, app_dir: Path | None = None) -> web.Application:
+def make_app(site: Site, staff: Staff, app_dir: Path | None = None, first_code: str | None = None) -> web.Application:
     app = web.Application(client_max_size=64 * 1024, middlewares=[headers])
     app[SITE] = site
     app[STAFF] = staff
+    # The add-on's "First account code" option (LUXEIA_FIRST_CODE), for the building's first account
+    app[FIRST_CODE] = os.environ.get("LUXEIA_FIRST_CODE", "") if first_code is None else first_code
     site.staff = staff
     r = app.router
     r.add_post("/api/sign-in", sign_in)
+    r.add_get("/api/first-account", first_account_state)
+    r.add_post("/api/first-account", first_account)
     r.add_post("/api/sign-out", sign_out)
     r.add_get("/api/me", me)
     r.add_put("/api/me/password", change_password)

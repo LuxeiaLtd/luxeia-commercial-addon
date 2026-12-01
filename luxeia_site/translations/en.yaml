@@ -1,0 +1,16 @@
+configuration:
+  bus:
+    name: Site bus
+    description: Pasted from the set-up tool's options.yaml (it holds this controller's own password).
+  first_account_code:
+    name: First account code
+    description: Pasted from the set-up tool's options.yaml. The facilities app asks for it once, to set up the building's first account.
+  luxeia_code:
+    name: Luxeia set-up code
+    description: The facilities code from Luxeia's admin page (Buildings). Used once, then kept as this controller's key.
+  tenant_url:
+    name: Tenants' app address
+    description: The tenants' phone app's address on the internet (https://…), once the building's Cloudflare Tunnel is set up. Empty means no invites are sent.
+network:
+  8700/tcp: The facilities app
+  8701/tcp: The tenants' phone app (point the building's Cloudflare Tunnel at this one only)

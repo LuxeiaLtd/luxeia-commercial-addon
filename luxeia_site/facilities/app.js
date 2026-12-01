@@ -1772,7 +1772,22 @@ function signedOut() {
   s.me = null;
   if (s.ws) { const ws = s.ws; s.ws = null; ws.close(); }
   $('shell').hidden = true;
+  $('first').hidden = true;
   $('signin').hidden = false;
+}
+
+// While the building has no accounts, the app opens on "Set up the first account" instead
+async function firstOrSignIn() {
+  const f = await api('GET', '/api/first-account');
+  if (!(f.ok && f.needed)) return signedOut();
+  $('shell').hidden = true;
+  $('signin').hidden = true;
+  $('first').hidden = false;
+  $('first-about').textContent = `${f.building}: this is Luxeia's own account. Everyone else is added on the Staff page afterwards.`;
+  if (!f.code_set) {
+    $('first-code-help').textContent = "This add-on has no first account code yet. In Home Assistant, put one in its configuration (the set-up tool's options.yaml has one), restart it, then reload this page.";
+    $('first-code-help').classList.add('field-help--warn');
+  }
 }
 
 function signedIn(me) {
@@ -1781,6 +1796,7 @@ function signedIn(me) {
   $('me-role').textContent = `${me.role_label}${me.scope.length ? ` · ${scopeText(me.scope)}` : ''}`;
   s.staff = null; s.j = null; s.jfilter = ''; s.m = null; s.msgs = null; s.importPreview = null; s.pol = null; s.dev = null; s.sup = null; s.cm = null; s.cmFlat = null; s.power = null; s.logf = {};
   $('signin').hidden = true;
+  $('first').hidden = true;
   $('shell').hidden = false;
   if (!location.hash) location.replace(can('view') ? '#/alerts' : '#/jobs');
   connect();
@@ -1801,6 +1817,30 @@ $('signin-form').addEventListener('submit', async (e) => {
   signedIn(r.me);
 });
 
+$('first-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  const err = $('first-error');
+  if (!f.code.trim()) { err.textContent = 'Type the first account code.'; return; }
+  if (!f.name.trim()) { err.textContent = 'Give your name.'; return; }
+  if (!f.email.includes('@')) { err.textContent = 'Give your email address.'; return; }
+  if (f.password.length < 10) { err.textContent = 'Choose a password of at least 10 characters.'; return; }
+  if (f.password !== f.again) { err.textContent = "The two passwords don't match."; return; }
+  const btn = e.target.querySelector('button');
+  btn.classList.add('is-busy');
+  const r = await api('POST', '/api/first-account', { code: f.code, name: f.name, email: f.email, password: f.password });
+  btn.classList.remove('is-busy');
+  if (!r.ok) {
+    err.textContent = r.error || "That didn't work. Try again in a moment.";
+    if (r.status === 409) setTimeout(signedOut, 2500);  // someone else has just set it up
+    return;
+  }
+  err.textContent = '';
+  e.target.reset();
+  signedIn(r.me);
+  toast('Your account is set up. Add the facilities manager on the Staff page.');
+});
+
 $('sign-out').addEventListener('click', async () => { await api('POST', '/api/sign-out'); signedOut(); });
 $('change-password').addEventListener('click', () => changePassword());
 document.addEventListener('change', (e) => { const el = e.target.closest('[data-act="pol-toggle"]'); if (el) policyToggle(el); const t = e.target.closest('[data-act="cm-tick"]'); if (t) commissionClick('cm-tick', t); });
@@ -1809,5 +1849,5 @@ setInterval(() => { if (s.me) render(); }, 30000);
 
 (async () => {
   const r = await api('GET', '/api/me');
-  if (r.ok && r.me) signedIn(r.me); else signedOut();
+  if (r.ok && r.me) signedIn(r.me); else firstOrSignIn();
 })();
