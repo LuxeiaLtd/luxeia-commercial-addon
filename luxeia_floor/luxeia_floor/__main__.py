@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import sys
+from pathlib import Path
 
 from aiohttp import web
 
@@ -104,11 +105,17 @@ async def main() -> int:
         ctl.health = health_from_env(ctl.watched, own_state, ha.send)
         asyncio.create_task(ctl.health.run(float(os.environ.get("LUXEIA_HEALTH_FIRST", "300"))))
     if os.environ.get("LUXEIA_BUS"):
+        # Given by hand (an engineer's override): used as it is
         from .bus import FloorBus
 
         bus = FloorBus(ctl, os.environ["LUXEIA_BUS"], os.environ.get("LUXEIA_VERSION", ""))
         asyncio.create_task(bus.run())
         log.info("On the site bus at %s", os.environ["LUXEIA_BUS"].split("@")[-1])
+    elif ctl.watched:
+        # Joins the building's site bus by itself, with its set-up code (join.py)
+        asyncio.create_task(join_and_run(ctl, Path(data)))
+    else:
+        log.warning("Not on the site bus: put this floor's Luxeia set-up code in the add-on's configuration. Its flats keep running on their own")
     wait = 5
     while True:
         try:
@@ -125,6 +132,29 @@ async def main() -> int:
         await ha.close()
         await asyncio.sleep(wait)
         wait = min(wait * 2, 60)
+
+
+async def join_and_run(ctl, data: Path) -> None:
+    """Joins (or uses what it was given before), goes on the site bus, and joins again if the
+    site bus keeps refusing it (a rebuilt facilities NUC with new passwords)."""
+    from .bus import FloorBus
+    from .join import Joiner
+
+    joiner = Joiner(data, ctl.floor, ctl.watched)
+    ctl.joiner = joiner
+    while True:
+        got = await joiner.join()
+        ctl.store.set_site_key(got["site_key"])
+        refused = asyncio.Event()
+        bus = FloorBus(ctl, got["bus"], os.environ.get("LUXEIA_VERSION", ""))
+        bus.on_refused = refused.set
+        task = asyncio.create_task(bus.run())
+        log.info("On the site bus at %s", got["bus"].split("@")[-1])
+        await refused.wait()
+        log.warning("The site bus keeps refusing this floor's sign-in: joining the building again")
+        bus.stop()
+        task.cancel()
+        joiner.forget()
 
 
 if __name__ == "__main__":

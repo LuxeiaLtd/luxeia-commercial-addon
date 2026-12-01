@@ -4,7 +4,7 @@
 # scripts/package-floor-addon.sh; published to LuxeiaLtd/luxeia-commercial-addon
 # from the owner's computer only.
 name: Luxeia floor controller
-version: "0.15.0"
+version: "0.16.0"
 slug: luxeia_floor
 description: Runs this floor's flats for Luxeia's building system.
 url: https://luxeia.co.uk
@@ -35,14 +35,9 @@ map:
   - addon_config:rw
 options:
   floor: ""
-  site_key: ""
-  bus: ""
   luxeia_code: ""
 schema:
   floor: str
-  site_key: password
-  # The site bus on the facilities NUC: mqtt://user:password@<address>:1883
-  bus: str?
   # From the update server's admin page (Buildings): Luxeia is told if this
   # NUC goes quiet. Swapped for this controller's key once, then kept.
   luxeia_code: password?

@@ -24,17 +24,16 @@ if [ -z "${SUPERVISOR_TOKEN:-}" ]; then
 fi
 export SUPERVISOR_TOKEN
 
-# The add-on's options (floor, site key), read without putting them on a command line
+# The add-on's options (floor, set-up code), read without putting them on a command line.
+# Its site bus and site key come from joining the building by itself (luxeia_floor/join.py)
 option() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]) or "")' "$OPTIONS" "$1"; }
 LUXEIA_FLOOR="$(option floor)"
-LUXEIA_SITE_KEY="$(option site_key)"
-LUXEIA_BUS="$(option bus)"
 LUXEIA_CODE="$(option luxeia_code)"
 if [ -z "$LUXEIA_FLOOR" ]; then
   log "Set this NUC's floor in the add-on's Configuration tab, then start it again"
   exit 1
 fi
-export LUXEIA_FLOOR LUXEIA_SITE_KEY LUXEIA_BUS LUXEIA_CODE
+export LUXEIA_FLOOR LUXEIA_CODE
 LUXEIA_VERSION="$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' "$APP/config.yaml" 2>/dev/null | head -n1 || true)"
 export LUXEIA_VERSION
 export LUXEIA_DATA="$DATA"
@@ -45,7 +44,7 @@ export PYTHONPATH="$APP"
 log "Starting for floor $LUXEIA_FLOOR"
 if [ -n "${LUXEIA_DRY:-}" ]; then
   # tests: show what would run, without the secrets
-  echo "floor=$LUXEIA_FLOOR site=$LUXEIA_SITE ha=$LUXEIA_HA_URL token=${#SUPERVISOR_TOKEN} key=${#LUXEIA_SITE_KEY} code=${#LUXEIA_CODE}"
+  echo "floor=$LUXEIA_FLOOR site=$LUXEIA_SITE ha=$LUXEIA_HA_URL token=${#SUPERVISOR_TOKEN} code=${#LUXEIA_CODE}"
   exit 0
 fi
 exec python3 -m luxeia_floor

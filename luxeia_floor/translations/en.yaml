@@ -1,13 +1,7 @@
 configuration:
   floor:
     name: Floor
-    description: Pasted from the set-up tool's options.yaml for this floor.
-  site_key:
-    name: Site key
-    description: Pasted from the set-up tool's options.yaml for this floor.
-  bus:
-    name: Site bus
-    description: Pasted from the set-up tool's options.yaml for this floor (it holds this floor's own password).
+    description: This NUC's floor, as on Luxeia's admin page (for example 3).
   luxeia_code:
     name: Luxeia set-up code
     description: This floor's code from Luxeia's admin page (Buildings). Another floor's is refused. Used once, then kept as this controller's key.

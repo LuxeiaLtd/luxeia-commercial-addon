@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.0
+
+- Joins the building's site bus by itself, with its set-up code: it finds the facilities NUC and gets its own password, so the "site key" and "bus" options are gone. If the site bus ever refuses it, it joins again.
+
 ## 0.15.0
 
 - The options have plain names and help in Home Assistant, and the set-up instructions follow Luxeia's set-up tool's files step by step.

@@ -12,7 +12,8 @@ files are in its `floor-N` folder (`floor-3` for floor 3), and its
 `README.txt` lists the steps below.
 
 You'll also need **this floor's code** from Luxeia's admin page (Buildings ›
-the building). Each floor has its own: another floor's is refused.
+the building). Each floor has its own: another floor's is refused. This NUC
+needs the internet the first time, to join the building.
 
 Set up the facilities NUC first (the site controller). To copy files onto
 this NUC, install the **Samba share** or **File editor** add-on.
@@ -28,18 +29,23 @@ this NUC, install the **Samba share** or **File editor** add-on.
   **Luxeia set-up code** and save again.
 - Leave **Watchdog** on and start it.
 
+It **joins the building by itself**: it finds the facilities NUC and gets its
+own password for the site bus, with nothing to type. Its log says "Joined the
+building's site bus", or why it can't yet (no set-up code, the facilities NUC
+not set up, or the internet not reachable), and it keeps trying.
+
 Its log ends **"Ready: N flats running, leak automations in Home
 Assistant"**. Until the devices are fitted, it lists each one as not found;
 that's expected. The facilities app then shows this floor as online.
 
 ## The options
 
-- **Floor**, **Site key** and **Site bus**: from the floor's `options.yaml`.
-  The site bus holds this floor's own password. Without a site bus, the
-  floor still runs its flats on its own, without the facilities app.
+- **Floor**: from the floor's `options.yaml`.
 - **Luxeia set-up code**: this floor's code from Luxeia's admin page. It's
-  swapped for this controller's key the first time, then Luxeia is told
-  within minutes if this NUC goes quiet. Leave it empty and nothing is sent.
+  swapped for this controller's key the first time, which is how the floor
+  joins the building, and Luxeia is told within minutes if this NUC goes
+  quiet. Without it, the floor still runs its flats on its own, without the
+  facilities app.
 
 Once set up with Luxeia, it also sends a health report every 30 minutes
 (disk, backups, add-ons, updates, integrations, offline devices, and this
