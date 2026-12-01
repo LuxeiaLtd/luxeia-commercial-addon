@@ -30,6 +30,8 @@ from pathlib import Path
 
 import aiohttp
 
+from luxeia_site.model import BUS_PORT
+
 log = logging.getLogger("luxeia_floor.join")
 
 FIRST_WAIT, MAX_WAIT = 15, 300
@@ -116,7 +118,7 @@ class Joiner:
                                      json={"floor": self.floor, "secret": secret}) as r:
                     got = await r.json(content_type=None)
                     if r.status == 200 and got.get("ok"):
-                        return {"bus": f"mqtt://{got['user']}:{got['password']}@{addr}:{int(got.get('bus_port') or 1883)}",
+                        return {"bus": f"mqtt://{got['user']}:{got['password']}@{addr}:{int(got.get('bus_port') or BUS_PORT)}",
                                 "site_key": got["site_key"], "address": addr}
                     why = got.get("error") or f"it answered {r.status}"
             except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as e:

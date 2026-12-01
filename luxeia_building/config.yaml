@@ -4,7 +4,7 @@
 # Packaged by scripts/package-addon.sh building; published to
 # LuxeiaLtd/luxeia-commercial-addon from the owner's computer only.
 name: Luxeia building controller
-version: "0.20.0"
+version: "0.20.1"
 slug: luxeia_building
 description: Every NUC in a Luxeia building. Type its set-up code and start it.
 url: https://luxeia.co.uk
@@ -27,12 +27,12 @@ ports:
   8765/tcp: 8765
   8700/tcp: 8700
   8701/tcp: 8701
-  1883/tcp: 1883
+  8702/tcp: 8702
 ports_description:
   8765/tcp: A floor's gateway for its flats' screens (and what the watchdog checks)
   8700/tcp: The facilities app (on the facilities NUC)
   8701/tcp: The tenants' phone app (on the facilities NUC; point the building's Cloudflare Tunnel at this one only)
-  1883/tcp: The site bus, which the floors join by themselves (on the facilities NUC)
+  8702/tcp: The site bus, which the floors join by themselves (on the facilities NUC; not 1883, which a Mosquitto add-on often has)
 # The Supervisor restarts it if it stops answering (both controllers answer here)
 watchdog: tcp://[HOST]:[PORT:8765]
 # Its own config folder: only for a site file an engineer gives by hand

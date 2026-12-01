@@ -9,7 +9,7 @@ Settings come from the environment (the add-on's run.sh sets them):
   SUPERVISOR_TOKEN the add-on's token
   LUXEIA_PORT      the gateway's port (8765)
   LUXEIA_SITE_KEY  the site controller's key (lxs_…), from the add-on's options
-  LUXEIA_BUS       the site bus, mqtt://user:password@host:1883 (optional: a
+  LUXEIA_BUS       the site bus, mqtt://user:password@host:8702 (optional: a
                    floor runs without it)
   LUXEIA_VERSION   this add-on's version, for the floor's status
   LUXEIA_CODE      the "Luxeia set-up code" option: watched by Luxeia's update

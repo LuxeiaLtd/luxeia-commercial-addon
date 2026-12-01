@@ -86,5 +86,8 @@ it, on the flat's page in the facilities app.
 - **It can't fetch the building's layout, or a floor hasn't joined:** its log
   says why (no internet, the facilities NUC not set up yet) and it keeps
   trying.
-- **"Port 1883 is taken" (facilities NUC):** Home Assistant's own Mosquitto
-  add-on is running. Stop and uninstall it.
+- **"Port … is already in use" when it starts:** another add-on has one of
+  its ports. Usually it's an old Luxeia floor or site controller still
+  installed: uninstall it (this add-on replaces both). Otherwise, change the
+  port in this add-on's Configuration › Network to a free one and start it
+  again; floors are told the site bus's new port by themselves.

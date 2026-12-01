@@ -4,7 +4,7 @@ Settings from the environment (the add-on's run.sh sets them):
   LUXEIA_DATA   its folder: tenancies, staff, the combined log (/data)
   LUXEIA_SITE   a site file given by hand (/config/site.json): normally there's none, and the
                 building's layout comes from Luxeia's admin page (luxeia_site/layout.py)
-  LUXEIA_BUS    someone else's site bus, mqtt://user:password@host:1883: an engineer's
+  LUXEIA_BUS    someone else's site bus, mqtt://user:password@host:8702: an engineer's
                 override; normally the site controller runs the site bus itself
                 (broker.py; LUXEIA_BUS_PORT, and LUXEIA_MOSQUITTO for how Mosquitto
                 is started) and floors join it (join.py)
@@ -67,9 +67,11 @@ async def serve() -> int:
         bus_url = os.environ["LUXEIA_BUS"]  # an engineer's override: someone else's broker
     else:
         # The site bus, run by this controller itself (broker.py)
+        from luxeia_site.model import BUS_PORT
+
         from .broker import Broker
 
-        broker = Broker(building, data, int(os.environ.get("LUXEIA_BUS_PORT", building.bus_port or 1883)),
+        broker = Broker(building, data, int(os.environ.get("LUXEIA_BUS_PORT", building.bus_port or BUS_PORT)),
                         os.environ.get("LUXEIA_MOSQUITTO", ""))
         asyncio.create_task(broker.run())
         bus_url = broker.url()

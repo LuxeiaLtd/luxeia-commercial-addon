@@ -26,6 +26,7 @@ import signal
 from pathlib import Path
 
 from luxeia_site import Building
+from luxeia_site.model import BUS_PORT
 from luxeia_site.busacl import SITE_USER, acl, floor_user, users
 
 log = logging.getLogger("luxeia_sitectl.broker")
@@ -47,7 +48,7 @@ def new_secret(prefix: str = "") -> str:
 class Broker:
     """The bus's passwords and the site key (bus.json), Mosquitto's files and the running Mosquitto."""
 
-    def __init__(self, building: Building, data: Path, port: int = 1883, command: str = ""):
+    def __init__(self, building: Building, data: Path, port: int = BUS_PORT, command: str = ""):
         self.building = building
         self.data = Path(data)
         self.port = int(port)

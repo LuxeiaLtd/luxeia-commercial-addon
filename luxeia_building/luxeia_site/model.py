@@ -156,7 +156,10 @@ class Flat:
 
 GATEWAY_PORT = 8765   # the floor controller add-on's gateway
 SITE_PORT = 8700      # the site controller add-on's facilities app
-BUS_PORT = 1883       # the Mosquitto add-on on the facilities NUC
+# The site bus, run by the facilities NUC's controller. Not MQTT's usual 1883, which a
+# NUC's own Mosquitto add-on (for Zigbee2MQTT and the like) often has already, and
+# Home Assistant won't start an add-on whose port is taken
+BUS_PORT = 8702
 
 
 @dataclass

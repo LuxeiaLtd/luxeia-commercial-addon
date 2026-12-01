@@ -42,6 +42,19 @@ def addresses_from_network(info: dict) -> list[str]:
     return out
 
 
+def host_port_from_info(info: dict, port: int) -> int | None:
+    """The port on the NUC that the add-on's own `port` is reached at, from the Supervisor's
+    /addons/self/info: someone may have changed it in the add-on's Network settings (or
+    cleared it, None)."""
+    net = (info or {}).get("network")
+    if not isinstance(net, dict) or f"{port}/tcp" not in net:
+        return port
+    try:
+        return int(net[f"{port}/tcp"]) if net[f"{port}/tcp"] else None
+    except (TypeError, ValueError):
+        return port
+
+
 class JoinDesk:
     def __init__(self, site, broker, watched, app_port: int):
         self.site = site
@@ -49,6 +62,7 @@ class JoinDesk:
         self.watched = watched
         self.app_port = app_port
         self.addresses: list[str] = []
+        self.bus_port: int | None = broker.port   # on the NUC (the add-on's Network settings)
         self.told = False
         self.problem = ""
         self.tries: dict[str, list[float]] = {}
@@ -72,6 +86,21 @@ class JoinDesk:
                 log.warning("Couldn't ask the Supervisor for this NUC's address (%s)", type(e).__name__)
         return out
 
+    async def find_bus_port(self) -> int | None:
+        """The site bus's port on the NUC: what the add-on's Network settings say, else its own."""
+        token = os.environ.get("SUPERVISOR_TOKEN", "")
+        if not token or os.environ.get("LUXEIA_BUS_PORT"):
+            return self.broker.port
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as http:
+                async with http.get(f"{os.environ.get('LUXEIA_SUPERVISOR', 'http://supervisor')}/addons/self/info",
+                                    headers={"Authorization": f"Bearer {token}"}) as r:
+                    if r.status == 200:
+                        return host_port_from_info((await r.json()).get("data") or {}, self.broker.port)
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as e:
+            log.warning("Couldn't ask the Supervisor for the site bus's port (%s)", type(e).__name__)
+        return self.broker.port
+
     async def tell_server(self, http: aiohttp.ClientSession) -> dict:
         """Tells the update server where floors can reach this NUC; answers each floor's
         fingerprint ({floor: {"proof", "at"}}). {} if it can't."""
@@ -85,8 +114,12 @@ class JoinDesk:
             return {}
         if not self.addresses:
             self.addresses = await self.find_addresses()
+        if not self.bus_port:
+            self.problem = (f"Floors can't join: the site bus's port ({self.broker.port}/tcp) is switched off in this "
+                            "add-on's Network settings. Give it a port (8702 unless that's taken) and restart the add-on")
+            return {}
         async with http.post(f"{w.server}/v1/building-join",
-                             json={"addresses": self.addresses, "port": self.app_port, "bus_port": self.broker.port},
+                             json={"addresses": self.addresses, "port": self.app_port, "bus_port": self.bus_port},
                              headers={**w._ua(), "Authorization": f"Bearer {key}"}) as r:
             body = await r.json(content_type=None) if r.content_type == "application/json" else {}
             if r.status != 200:
@@ -102,6 +135,7 @@ class JoinDesk:
             while True:
                 try:
                     self.addresses = await self.find_addresses()
+                    self.bus_port = await self.find_bus_port()
                     await self.tell_server(http)
                 except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
                     self.problem = f"Floors can't join yet: Luxeia's update server couldn't be reached ({type(e).__name__})"
@@ -140,4 +174,4 @@ class JoinDesk:
         password = self.broker.give_floor(floor, proof, time.time())
         await asyncio.sleep(0.5)  # Mosquitto reads its new password file before the floor signs in
         self.site.note(f"Floor {floor}'s controller joined the site bus", "system")
-        return {"user": f"floor-{floor}", "password": password, "bus_port": self.broker.port, "site_key": self.broker.site_key}, ""
+        return {"user": f"floor-{floor}", "password": password, "bus_port": self.bus_port or self.broker.port, "site_key": self.broker.site_key}, ""

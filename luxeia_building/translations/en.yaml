@@ -12,4 +12,4 @@ network:
   8765/tcp: A floor's gateway for its flats' screens
   8700/tcp: The facilities app (facilities NUC)
   8701/tcp: The tenants' phone app (facilities NUC; point the building's Cloudflare Tunnel at this one only)
-  1883/tcp: The site bus, which the floors join by themselves (facilities NUC)
+  8702/tcp: The site bus, which the floors join by themselves (facilities NUC)
