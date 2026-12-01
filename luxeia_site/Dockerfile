@@ -1,8 +1,9 @@
-# The Luxeia site controller. Python, aiohttp and paho-mqtt from Alpine's own packages.
+# The Luxeia site controller. Python, aiohttp and paho-mqtt from Alpine's own packages, and
+# Mosquitto: the site controller runs the building's site bus itself (luxeia_sitectl/broker.py).
 ARG BUILD_FROM
 FROM $BUILD_FROM
 
-RUN apk add --no-cache openssl python3 py3-aiohttp py3-paho-mqtt tzdata
+RUN apk add --no-cache mosquitto openssl python3 py3-aiohttp py3-paho-mqtt tzdata
 
 # Copied in by scripts/package-addon.sh site
 COPY run.sh config.yaml /opt/luxeia/

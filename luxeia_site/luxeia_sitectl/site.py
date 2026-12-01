@@ -82,6 +82,8 @@ class Site:
         self.turnover = {**TURNOVER_DEFAULTS, **self._read("turnover.json", {})}
         self.staff = None  # staff.Staff, set by web.make_app
         self.watched = None  # luxeia_site.watched.Watched, when set up with Luxeia's update server
+        self.broker = None     # broker.Broker: the site bus, run by this controller (unless LUXEIA_BUS is given)
+        self.join_desk = None  # join.JoinDesk: floors joining the site bus
         # Snoozed alerts {key: {until, by, reason}} and muted ones [{id, flat, kind, until (date), by, reason}] (docs/alarms.md)
         self.quiet: dict = {"snoozes": {}, "mutes": [], **self._read("quiet.json", {})}
         self.listeners: set = set()

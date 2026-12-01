@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.0
+
+- Runs the building's site bus itself, inside the add-on: it makes every password and the site key, and floors join by themselves with their own set-up code. No Mosquitto add-on to set up, and no password typed or copied. A floor that's replaced joins again, and the old one's password stops working.
+- The "bus" option is gone. If Home Assistant's own Mosquitto add-on is running on this NUC, stop it: the log says so if port 1883 is taken.
+
 ## 0.17.0
 
 - Simpler set-up: the first account is set up in the facilities app itself (it opens on "Set up the first account" while there are none), with the new "First account code" option, which Luxeia's set-up tool makes and puts in the options to paste. No commands on the NUC.

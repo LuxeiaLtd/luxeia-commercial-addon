@@ -7,40 +7,33 @@ view, the tenancies, the combined log, and the facilities app at
 ## Before you start
 
 On your laptop, Luxeia's set-up tool has made a folder of files for this
-building (`python -m luxeia_commission setup`, in the runbook). This NUC's
-files are in its `facilities-nuc` folder, and its `README.txt` lists every
-step below with this building's own details filled in.
+building (`python -m luxeia_commission setup`, in the runbook; if you
+haven't made it yet, that's the runbook's steps 1 and 2). This NUC's files
+are in its `facilities-nuc` folder, and its `README.txt` lists the steps
+below with this building's own details filled in.
 
 You'll also need the building's **facilities code** from Luxeia's admin page
-(Buildings › the building).
+(Buildings › the building), and this NUC needs the internet the first time,
+so the floors can find it.
 
-To copy files onto this NUC, install the **Samba share** or **File editor**
-add-on first.
+To copy a file onto this NUC, install the **Samba share** or **File editor**
+add-on first. Don't install Home Assistant's own Mosquitto add-on on this
+NUC: the site controller runs the site bus itself.
 
 ## Setting it up
 
-**1. The site bus (Home Assistant's own Mosquitto broker add-on)**
-
-- Copy `mosquitto/accesscontrollist` and `mosquitto/acl.conf` into the
-  `share/mosquitto/` folder on this NUC (make the `mosquitto` folder if it
-  isn't there).
-- Install the **Mosquitto broker** add-on. On its **Configuration** tab,
-  open ⋮ › **Edit in YAML**, replace everything with
-  `mosquitto/configuration.yaml`, and save. Start it.
-
-**2. This add-on**
+**1. This add-on**
 
 - Install **Luxeia site controller** from Luxeia's add-on store.
-- Copy `site-controller/site.json` into its config folder,
-  `addon_configs/<id>_luxeia_site/` (the folder appears once it's
-  installed).
+- Copy `site.json` into its config folder, `addon_configs/<id>_luxeia_site/`
+  (the folder appears once it's installed).
 - On its **Configuration** tab, open ⋮ › **Edit in YAML**, replace everything
-  with `site-controller/options.yaml`, and save. Then type the facilities
-  code into **Luxeia set-up code** and save again.
+  with `options.yaml`, and save. Then type the facilities code into **Luxeia
+  set-up code** and save again.
 - Leave **Watchdog** on and start it. Its log says how many floors and flats
-  it found.
+  it found, and that the site bus is running.
 
-**3. The first account**
+**2. The first account**
 
 - Open `http://<this NUC>:8700/`. It asks you to **set up the first
   account**: the **first account code** is in `README.txt` (and in this
@@ -50,11 +43,10 @@ add-on first.
   given a temporary password and choose their own when they first sign in.
 
 That's it. Each floor's NUC is set up next (the floor controller's own
-instructions); until then the app shows every floor as not answering.
+instructions): each joins the site bus by itself, and the app shows it online.
 
 ## The options
 
-- **Site bus**: from `options.yaml`. It holds this controller's own password.
 - **First account code**: from `options.yaml`. Used once, for the first
   account; it does nothing once there's an account. If it's empty, the app
   says so: put any code here, restart, and use that.
@@ -65,6 +57,12 @@ instructions); until then the app shows every floor as not answering.
 - **Tenants' app address**: the tenants' phone app's address on the internet,
   once the building's Cloudflare Tunnel is set up. Leave it empty until then:
   no invites are sent.
+
+**The site bus** runs inside this add-on: it makes a password for itself and
+each floor, and the building's site key, and keeps them in its own folder
+(Home Assistant's backups include them). A floor gets its password by joining
+with its own set-up code, so nobody types or copies a password. A floor that's
+replaced joins again, and the old one's password stops working.
 
 Once set up with Luxeia, it also sends a health report every 30 minutes
 (disk, backups, add-ons, updates, integrations, offline devices, and this
@@ -87,6 +85,10 @@ mode. This NUC needs outbound internet to reach phones off site.
   this add-on's config folder yet.
 - **The app says "This add-on has no first account code yet":** put any code
   in **First account code**, restart the add-on, reload the page and use it.
-- **Every floor stays "not answering" after the floors are set up:** check
-  the Mosquitto add-on is running, and that its configuration was replaced
-  with `configuration.yaml` (its log mentions the access list).
+- **A floor stays "not answering" after it's set up:** that floor's add-on
+  log says why it hasn't joined (no set-up code, can't reach this NUC, or
+  Luxeia's update server couldn't be reached). This add-on's log says if
+  floors can't find this NUC.
+- **The log says "port 1883 is taken":** Home Assistant's own Mosquitto
+  add-on is running on this NUC. Stop it (and uninstall it): the site
+  controller runs the site bus itself.

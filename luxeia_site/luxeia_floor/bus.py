@@ -50,10 +50,13 @@ class FloorBus:
         self.client.on_message = self._message
         self.client.reconnect_delay_set(1, 30)
         self.connected = False
+        self.refused = 0
+        self.on_refused = None   # called when the site bus keeps refusing this floor's sign-in
         self.client.connect_async(u.hostname or "localhost", u.port or 1883, keepalive=30)
         self.client.loop_start()
         ctl.listeners.add(self._flat_changed)
         ctl.store.on_audit = self._audit
+        self.closed = False
         self._last: dict[str, str] = {}
 
     # --- out -----------------------------------------------------------------------
@@ -78,6 +81,16 @@ class FloorBus:
 
     # --- in ------------------------------------------------------------------------
     def _connected(self, client, userdata, flags, rc, *props) -> None:
+        failed = getattr(rc, "is_failure", None)
+        if (failed if failed is not None else rc != 0):
+            # Refused (its password changed: a rebuilt facilities NUC): after a few, it joins again
+            self.connected = False
+            self.refused += 1
+            log.warning("The site bus refused this floor's sign-in (%s)", rc)
+            if self.refused >= 3 and self.on_refused:
+                self.loop.call_soon_threadsafe(self.on_refused)
+            return
+        self.refused = 0
         self.connected = True
         for fid in self.ctl.flats:
             client.subscribe(f"{self.base}/flat/{fid}/command", qos=1)
@@ -198,7 +211,7 @@ class FloorBus:
         """The floor's status every minute, and at once when it becomes ready or stops
         being (a building update waits for each floor to be ready before the next)."""
         last, said = None, 0.0
-        while True:
+        while not self.closed:
             await asyncio.sleep(2)
             now = (self.ctl.ready, self.ctl.ha_ok)
             if self.connected and (now != last or time.time() - said >= 60):
@@ -206,6 +219,9 @@ class FloorBus:
                 last, said = now, time.time()
 
     def stop(self) -> None:
-        self.client.publish(f"{self.base}/floor/{self.floor}/status", json.dumps({"online": False}), qos=1, retain=True)
+        self.closed = True
+        self.ctl.listeners.discard(self._flat_changed)
+        if self.connected:
+            self.client.publish(f"{self.base}/floor/{self.floor}/status", json.dumps({"online": False}), qos=1, retain=True)
         self.client.loop_stop()
         self.client.disconnect()

@@ -3,7 +3,10 @@
 Settings from the environment (the add-on's run.sh sets them):
   LUXEIA_DATA   its folder: tenancies, staff, the combined log (/data)
   LUXEIA_SITE   the building's site file as JSON (/config/site.json)
-  LUXEIA_BUS    the site bus, mqtt://user:password@host:1883
+  LUXEIA_BUS    someone else's site bus, mqtt://user:password@host:1883: an engineer's
+                override; normally the site controller runs the site bus itself
+                (broker.py; LUXEIA_BUS_PORT, and LUXEIA_MOSQUITTO for how Mosquitto
+                is started) and floors join it (join.py)
   LUXEIA_PORT   the facilities app's port (8700)
   LUXEIA_TENANT_PORT  the tenants' phone app's own port (8701): only this one goes
                 through the building's Cloudflare Tunnel (docs/tenant-app.md)
@@ -57,7 +60,19 @@ async def serve() -> int:
         log.error("The site file can't be used: %s", e)
         return 1
     data = Path(os.environ.get("LUXEIA_DATA", "/data"))
-    site = Site(building, data, os.environ.get("LUXEIA_BUS", "mqtt://localhost:1883"))
+    broker = None
+    if os.environ.get("LUXEIA_BUS"):
+        bus_url = os.environ["LUXEIA_BUS"]  # an engineer's override: someone else's broker
+    else:
+        # The site bus, run by this controller itself (broker.py)
+        from .broker import Broker
+
+        broker = Broker(building, data, int(os.environ.get("LUXEIA_BUS_PORT", building.bus_port or 1883)),
+                        os.environ.get("LUXEIA_MOSQUITTO", ""))
+        asyncio.create_task(broker.run())
+        bus_url = broker.url()
+    site = Site(building, data, bus_url)
+    site.broker = broker
     if os.environ.get("SUPERVISOR_TOKEN"):
         from .phones import Phones
 
@@ -98,6 +113,11 @@ async def serve() -> int:
 
         site.health = health_from_env(site.watched, own_state, phones.ha.send if phones else None)
         asyncio.create_task(site.health.run(float(os.environ.get("LUXEIA_HEALTH_FIRST", "300"))))
+    if broker:
+        from .join import JoinDesk
+
+        site.join_desk = JoinDesk(site, broker, site.watched, int(os.environ.get("LUXEIA_PORT", "8700")))
+        asyncio.create_task(site.join_desk.run())
     staff = Staff(data, today=site.today, floors=[f.id for f in building.floors])
     if not staff.people:
         if os.environ.get("LUXEIA_FIRST_CODE"):

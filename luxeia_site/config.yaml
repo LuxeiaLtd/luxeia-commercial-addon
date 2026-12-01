@@ -3,7 +3,7 @@
 # Packaged by scripts/package-addon.sh site; published to
 # LuxeiaLtd/luxeia-commercial-addon from the owner's computer only.
 name: Luxeia site controller
-version: "0.17.0"
+version: "0.18.0"
 slug: luxeia_site
 description: The facilities app and the building's view, for Luxeia's building system.
 url: https://luxeia.co.uk
@@ -17,8 +17,10 @@ boot: auto
 ports:
   8700/tcp: 8700
   8701/tcp: 8701
+  1883/tcp: 1883
 ports_description:
   8700/tcp: The facilities app
+  1883/tcp: The site bus, which the floors' controllers join by themselves
   8701/tcp: The tenants' phone app (point the building's Cloudflare Tunnel at this one only)
 watchdog: tcp://[HOST]:[PORT:8700]
 # Phone alerts go through this NUC's Home Assistant and its phone app
@@ -32,13 +34,10 @@ hassio_role: manager
 map:
   - addon_config:rw
 options:
-  bus: "mqtt://core-mosquitto:1883"
   first_account_code: ""
   luxeia_code: ""
   tenant_url: ""
 schema:
-  # The site bus: the Mosquitto add-on on this NUC, with this controller's user
-  bus: str
   # Made by the set-up tool (or any code you choose): the facilities app asks for it once,
   # to set up the building's first account. Does nothing once there's an account.
   first_account_code: password?

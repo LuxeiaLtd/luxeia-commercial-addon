@@ -162,6 +162,19 @@ async def first_account(request: web.Request) -> web.Response:
     return r
 
 
+async def join(request: web.Request) -> web.Response:
+    """A floor's controller joining the site bus (join.py): no staff sign-in, its proof is its
+    one-off secret, checked with Luxeia's update server."""
+    desk = request.app[SITE].join_desk
+    if not desk:
+        return web.json_response({"ok": False, "error": "This site controller isn't running the site bus."}, status=503)
+    body = await _body(request)
+    got, why = await desk.join(body.get("floor"), body.get("secret"), request.remote or "")
+    if not got:
+        return web.json_response({"ok": False, "error": why}, status=403)
+    return web.json_response({"ok": True, **got})
+
+
 async def sign_out(request: web.Request) -> web.Response:
     request.app[STAFF].sign_out(request.cookies.get(COOKIE, ""))
     r = web.json_response({"ok": True})
@@ -1475,6 +1488,7 @@ def make_app(site: Site, staff: Staff, app_dir: Path | None = None, first_code: 
     site.staff = staff
     r = app.router
     r.add_post("/api/sign-in", sign_in)
+    r.add_post("/api/join", join)
     r.add_get("/api/first-account", first_account_state)
     r.add_post("/api/first-account", first_account)
     r.add_post("/api/sign-out", sign_out)
