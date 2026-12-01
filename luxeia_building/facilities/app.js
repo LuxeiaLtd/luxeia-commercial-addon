@@ -73,6 +73,7 @@ function connect() {
       clearTimeout(s.reloadTimer);
       s.reloadTimer = setTimeout(load, 300);
     }
+    else if (m.type === 'flats') { clearTimeout(s.reloadTimer); s.reloadTimer = setTimeout(load, 300); }  // flats found in, or gone from, a floor's Home Assistant
     else if (m.type === 'tenant_app') s.b.tenant_app = { ...(s.b.tenant_app || {}), [m.data.tenancy]: m.data.status };
     else if (m.type === 'settings') s.settingsChanged = true;
     else if (m.type === 'updates') { s.updates = { ok: true, ...m.data }; if (route().page === 'settings') soon(); }
@@ -113,6 +114,8 @@ function rebuildAlerts() {
     out.push({ id: 'floor_offline', level: 'red', flat: '', floor: f.id, since: f.at || 0, text: `Floor ${f.id}'s controller isn't answering`,
       do: "Check the floor's NUC has power and network. Its flats keep running as they were." });
   }
+  // The building's own: a flat in two floors' Home Assistant, a floor's areas needing a look
+  for (const a of s.b.extra_alerts || []) out.push({ ...a });
   out.sort((a, b) => (a.level !== 'red') - (b.level !== 'red') || (a.since || 0) - (b.since || 0));
   for (const a of out) {
     a.key = `${a.floor}:${a.flat}:${a.id}`;
@@ -1789,7 +1792,7 @@ async function firstOrSignIn() {
   $('first').hidden = false;
   $('first-about').textContent = `${f.building}: this is Luxeia's own account. Everyone else is added on the Staff page afterwards.`;
   if (!f.code_set) {
-    $('first-code-help').textContent = "This add-on has no first account code yet. In Home Assistant, put one in its configuration (the set-up tool's options.yaml has one), restart it, then reload this page.";
+    $('first-code-help').textContent = "No first account code has reached this add-on yet. On Luxeia's admin page, open Buildings, find this building and choose Make a first account code. It arrives here within 15 minutes, or at once if you restart the add-on in Home Assistant; then reload this page.";
     $('first-code-help').classList.add('field-help--warn');
   }
 }

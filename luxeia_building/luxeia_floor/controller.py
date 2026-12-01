@@ -29,6 +29,8 @@ GUARD_CHECK_SECONDS = 60
 PAIR_SECONDS = 15 * 60          # a screen's set-up code lasts this long, then it shows a new one
 PAIR_MAX_WAITING = 40           # set-up codes waiting at once, per floor
 PAIR_LETTERS = "ACDEFGHJKMNPQRTUVWXY34679"  # nothing mistakable (no 0/O, 1/I/L, 2/Z, 5/S, 8/B)
+REGISTRY_EVENTS = ("area_registry_updated", "device_registry_updated", "entity_registry_updated")
+REGISTRY_WAIT = 10   # registry changes come in bursts (an installer moving devices): wait for them to stop
 AUTOMATION_SETTLE_SECONDS = 12  # Home Assistant acts on a saved automation within ~7s (measured in the replica)
 RESEND_SECONDS = 60  # the same setting isn't sent to a device more often than this
 
@@ -132,9 +134,62 @@ class Controller:
         for fid in self.flats:
             rec = self.store.flats.setdefault(fid, rules.new_flat_record(self.settings))
             rec.setdefault("leak", leak.new_state())
+        # Flats found in this floor's Home Assistant's areas (luxeia_site/areas.py), when the
+        # layout lists none: told to the site bus (bus.py) whenever they change
+        self.found = None
+        self.flats_listeners: set[Callable[[], None]] = set()
+        self._registry_task: asyncio.Task | None = None
+        self._signature = ""
+        self._reload = asyncio.Lock()
+
+    # --- this floor's flats, from Home Assistant's areas ------------------------
+    def take_flats(self, found) -> bool:
+        """Uses the flats found in Home Assistant's areas; True if they changed."""
+        before = json.dumps(self.found.summary(), sort_keys=True) if self.found else ""
+        self.found = found
+        mine = {f.id: f for f in found.flats}
+        self.building.flats = [f for f in self.building.flats if f.floor != self.floor] + found.flats
+        for fid in [x for x in self.flats if x not in mine]:
+            self.views.pop(fid, None)
+            self.conditions.pop(fid, None)
+            log.warning("Flat %s is no longer in this floor's Home Assistant", fid)
+        for fid in mine:
+            if fid not in self.flats:
+                log.info("Flat %s found in Home Assistant (area '%s')", fid, found.areas.get(fid, ""))
+            self.conditions.setdefault(fid, {})
+            rec = self.store.flats.setdefault(fid, rules.new_flat_record(self.settings))
+            rec.setdefault("leak", leak.new_state())
+        self.flats = mine
+        changed = json.dumps(found.summary(), sort_keys=True) != before
+        if changed:
+            for p in found.problems:
+                log.warning("%s", p)
+            if found.ignored:
+                log.info("Areas that aren't flats: %s", ", ".join(found.ignored))
+        return changed
+
+    def on_event(self, event: str, data: dict) -> None:
+        """An area, device or entity changed in Home Assistant: the flats are looked at again
+        once the changes stop for a moment."""
+        if event not in REGISTRY_EVENTS:
+            return
+        if self._registry_task and not self._registry_task.done():
+            self._registry_task.cancel()
+        self._registry_task = asyncio.create_task(self._registry_changed())
+
+    async def _registry_changed(self) -> None:
+        await asyncio.sleep(REGISTRY_WAIT)
+        try:
+            await self.load(only_if_changed=True)
+        except (HAError, asyncio.TimeoutError, OSError) as e:
+            log.warning("couldn't look at the flats again after a change in Home Assistant: %s", e)
 
     # --- start-up -------------------------------------------------------------
-    async def load(self) -> None:
+    async def load(self, only_if_changed: bool = False) -> None:
+        async with self._reload:
+            await self._load(only_if_changed)
+
+    async def _load(self, only_if_changed: bool) -> None:
         # Changes that arrive while the snapshot is being read are kept and
         # applied after it, if they're newer: overwriting them with the older
         # snapshot once left a dried leak sensor "wet" (found in the replica)
@@ -142,14 +197,29 @@ class Controller:
         self._loading = True
         try:
             devices, ents, snapshot = await asyncio.gather(self.ha.devices(), self.ha.entities(), self.ha.states())
+            areas = await self.ha.areas() if self.building.from_ha else []
             for eid, new in self._early:
                 old = snapshot.get(eid)
                 if new is None:
                     snapshot.pop(eid, None)
                 elif not old or (new.get("last_updated") or "") >= (old.get("last_updated") or ""):
                     snapshot[eid] = new
+            if self.building.from_ha:
+                from luxeia_site import areas as ha_areas
+
+                found = ha_areas.find(self.floor, areas, devices, ents, snapshot, self.building.template,
+                                      self.settings.get("device_models") or None)
+                flats_changed = self.take_flats(found)
+            else:
+                flats_changed = False
+            entities = map_floor(self.building, self.floor, devices, ents, snapshot)
+            signature = json.dumps([self.found.summary() if self.found else None,
+                                    {fid: sorted(fe.all_entities()) for fid, fe in entities.items()}], sort_keys=True)
+            if only_if_changed and signature == self._signature:
+                return
+            self._signature = signature
             self.states = snapshot
-            self.entities = map_floor(self.building, self.floor, devices, ents, self.states)
+            self.entities = entities
             self.owner = {e: fid for fid, fe in self.entities.items() for e in fe.all_entities()}
         finally:
             self._loading = False
@@ -166,10 +236,17 @@ class Controller:
             moisture = (self.states.get(fe.flood_moisture) or {}).get("state") if fe.flood_moisture else None
             if moisture in ("on", "off"):
                 await self._leak(fid, {"type": "moisture", "wet": moisture == "on"}, now)
-        await self._areas(devices)
+        if not self.building.from_ha:
+            await self._areas(devices)  # areas made from the layout, for people reading Home Assistant
         await self.install_leak_automations()
         await self.tick()
         self.ready = True
+        if flats_changed or not only_if_changed:
+            for listener in list(self.flats_listeners):
+                try:
+                    listener()
+                except Exception:
+                    log.exception("telling the site bus about the flats failed")
         log.info("Ready: %d flats running, leak automations in Home Assistant", len(self.entities))
 
     async def _areas(self, devices: list[dict]) -> None:

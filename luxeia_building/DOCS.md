@@ -51,10 +51,16 @@ facilities app says which floors haven't joined yet and what to do.
 
 ## What it does by itself
 
-- **The building's layout** (flats, devices, settings) comes from the admin
-  page, is kept here so it starts without the internet, and a change is picked
-  up within 15 minutes (it restarts to use it). A layout with a mistake isn't
-  used: it keeps the last good one and says so.
+- **The flats are this Home Assistant's areas** (a floor's NUC): make an area
+  per flat, named with its number ("Flat 3.04"), and put the flat's devices in
+  it. The floor finds them by themselves, recognising each device by its make
+  and model, and follows any change within about 10 seconds. Anything a
+  standard flat has that a flat hasn't shows in the facilities app as missing.
+  An area with a number that isn't a flat gets the label **Not a flat**.
+- **The building's layout** (floors, what a standard flat has, settings) comes
+  from the admin page, is kept here so it starts without the internet, and a
+  change is picked up within 15 minutes (it restarts to use it). A layout with
+  a mistake isn't used: it keeps the last good one and says so.
 - **The site bus** runs inside the facilities NUC's add-on, with a password
   for each controller that it makes itself; each floor joins it with its own
   code. A replaced NUC joins again, and the old one's password stops working.

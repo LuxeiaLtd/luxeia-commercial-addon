@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from datetime import date, datetime
@@ -55,6 +56,13 @@ class Site:
         self.folder.mkdir(parents=True, exist_ok=True)
         self.clock = clock
         self.base = prefix(building.key)
+        # Flats found in each floor's Home Assistant (luxeia_site/areas.py), when the layout lists
+        # none: what each floor said, kept so the building is known before the floors answer
+        self.found: dict[str, dict] = self._read("flats.json", {}) if building.from_ha else {}
+        self.flat_clashes: dict[str, list[str]] = {}   # flat → the floors that both say they have it
+        if building.from_ha:
+            for fl in building.floors:
+                self._set_floor_flats(fl.id, self._ids(fl.id, self.found.get(fl.id) or {}))
         self.flat_ids = {f.id for f in building.flats}
         self.flats: dict[str, dict] = {}
         self.floors: dict[str, dict] = {f.id: {"online": False} for f in building.floors}
@@ -147,6 +155,7 @@ class Site:
         self.loop.call_soon_threadsafe(self.publish_occupancy, True)
         self.loop.call_soon_threadsafe(self.publish_settings)
         self.loop.call_soon_threadsafe(self.publish_messages)
+        self.loop.call_soon_threadsafe(self.publish_flats)
 
     def _message(self, client, userdata, msg) -> None:
         try:
@@ -177,12 +186,70 @@ class Site:
                 elif was is False and data.get("online") and self.log:
                     self.note(f"Floor {parts[1]}'s controller is back", "system")
                 self._tell("floor", {"floor": parts[1], **data})
+            elif parts[2] == "flats" and isinstance(data, dict):
+                self.floor_flats(parts[1], data)
             elif parts[2] == "audit" and isinstance(data, dict):
                 self._keep({**data, "source": f"floor {parts[1]}"})
             elif parts[2] == "answer" and isinstance(data, dict):
                 f = self.waiting.pop(str(data.get("id")), None)
                 if f and not f.done():
                     f.set_result(data)
+
+    # --- flats found in the floors' Home Assistant (luxeia_site/areas.py) ----------------
+    FLAT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,23}$")
+
+    def _ids(self, floor: str, found: dict) -> list[str]:
+        """The flat ids a floor says it has, leaving out any another floor has already."""
+        owner = {f.id: f.floor for f in self.building.flats}
+        out = []
+        for f in found.get("flats") or []:
+            fid = str((f or {}).get("id") or "")
+            if not self.FLAT_ID.match(fid) or fid in out:
+                continue
+            if owner.get(fid) not in (None, floor):
+                self.flat_clashes[fid] = sorted({owner[fid], floor})
+                continue
+            self.flat_clashes.pop(fid, None)
+            out.append(fid)
+        return out
+
+    def _set_floor_flats(self, floor: str, ids: list[str]) -> tuple[set, set]:
+        from luxeia_site.model import Flat
+
+        tpl = self.building.template
+        old = {f.id for f in self.building.flats_on(floor)}
+        keep = [f for f in self.building.flats if f.floor != floor or f.id in ids]
+        keep += [Flat(i, floor, [], list(tpl.get("lights") or []), dict(tpl.get("ventilation") or {}), list(tpl.get("appliances") or []),
+                      list(tpl.get("power") or []), tpl.get("heating", "climate")) for i in ids if i not in old]
+        self.building.flats = keep
+        return set(ids) - old, old - set(ids)
+
+    def floor_flats(self, floor: str, found: dict) -> None:
+        """A floor says which flats its Home Assistant's areas hold: the building's flats follow,
+        the site bus lets that floor speak for them, and the floor is told it may."""
+        if not isinstance(found, dict):
+            return
+        self.found[floor] = found
+        if not self.building.from_ha:
+            return
+        self._write("flats.json", self.found)
+        added, gone = self._set_floor_flats(floor, self._ids(floor, found))
+        self.flat_ids = {f.id for f in self.building.flats}
+        for fid in sorted(gone):
+            self.flats.pop(fid, None)
+            self.note(f"Flat {fid} is no longer in floor {floor}'s Home Assistant", "system", fid)
+        if added:
+            self.note(f"Found in floor {floor}'s Home Assistant: flat{'s' if len(added) > 1 else ''} {', '.join(sorted(added))}", "system")
+        if (added or gone) and self.broker:
+            self.broker.write_files()
+            self.broker.reload()
+        # Mosquitto reads its new access list in a moment: then the floor may speak for its flats
+        self.loop.call_later(1 if (added or gone) else 0, self.publish_flats)
+        self._tell("flats", {"floor": floor, "flats": sorted(f.id for f in self.building.flats_on(floor))})
+
+    def publish_flats(self) -> None:
+        self.client.publish(f"{self.base}/site/flats", json.dumps({"floors": {
+            fl.id: sorted(f.id for f in self.building.flats_on(fl.id)) for fl in self.building.floors}}), qos=1, retain=True)
 
     def _tell(self, kind: str, data) -> None:
         for listener in list(self.listeners):
@@ -797,8 +864,23 @@ class Site:
             self.note(f"{job['id']} done by itself: {why}", "system", job["flat"], job=job["id"])
             self.tell_job(job)
 
+    async def unheard_loop(self) -> None:
+        """A flat its floor has but this hasn't heard from (its state sent before the site bus let
+        it through, when the flat was new): the floor is asked to send its flats again."""
+        asked: dict[str, float] = {}
+        while True:
+            await asyncio.sleep(float(os.environ.get("LUXEIA_UNHEARD_EVERY", "15")))
+            now = time.monotonic()
+            for fl in self.building.floors:
+                if not self.floors.get(fl.id, {}).get("online") or now - asked.get(fl.id, -1e9) < 30:
+                    continue
+                if any(f.id not in self.flats for f in self.building.flats_on(fl.id)):
+                    asked[fl.id] = now
+                    self.client.publish(f"{self.base}/floor/{fl.id}/ask", json.dumps({"kind": "republish"}), qos=1)
+
     async def run(self) -> None:
         asyncio.create_task(self.alert_loop())
+        asyncio.create_task(self.unheard_loop())
         while True:
             await asyncio.sleep(float(os.environ.get("LUXEIA_MAINTENANCE_EVERY", "60")))
             try:
@@ -839,6 +921,19 @@ class Site:
                 alerts.append({"id": "floor_offline", "level": "red", "flat": "", "floor": fl, "since": s.get("at") or 0,
                                "text": f"Floor {fl}'s controller isn't answering",
                                "do": "Check the floor's NUC has power and network. Its flats keep running as they were."})
+        # The building's own (not from a flat or a floor's status): also sent apart, as the app rebuilds the rest
+        extra = []
+        for fid, floors in self.flat_clashes.items():
+            extra.append({"id": "flat_clash", "level": "amber", "flat": fid, "floor": floors[-1], "since": 0,
+                           "text": f"Flat {fid} is an area in floor {floors[0]}'s and floor {floors[1]}'s Home Assistant",
+                           "do": f"Remove it from the wrong floor's areas in Home Assistant. Floor {floors[0]} runs it until then."})
+        for fl, found in self.found.items():
+            problems = (found or {}).get("problems") or []
+            if problems and fl in self.floors:
+                extra.append({"id": "areas", "level": "amber", "flat": "", "floor": fl, "since": 0,
+                               "text": f"Floor {fl}'s Home Assistant areas need a look",
+                               "do": " ".join(problems[:3]) + (f" (and {len(problems) - 3} more)" if len(problems) > 3 else "")})
+        alerts += extra
         alerts.sort(key=lambda a: (a["level"] != "red", a.get("since") or 0))
         on_it = {k: st["on_it"] for k, st in self.notifier.active.items() if st["on_it"]}
         for a in alerts:
@@ -852,10 +947,12 @@ class Site:
         self.mark_quiet(alerts)
         return {
             "building": {"name": self.building.name, "key": self.building.key, "timezone": self.building.timezone},
-            "floors": [{"id": f.id, "flats": [x.id for x in self.building.flats_on(f.id)], **self.floors[f.id], "joined": self.floor_joined(f.id)}
+            "floors": [{"id": f.id, "flats": [x.id for x in self.building.flats_on(f.id)], **self.floors[f.id], "joined": self.floor_joined(f.id),
+                        **({"areas": {k: (self.found[f.id] or {}).get(k) or [] for k in ("ignored", "problems")}} if f.id in self.found else {})}
                        for f in self.building.floors],
             "flats": self.flats,
             "alerts": alerts,
+            "extra_alerts": [a for a in alerts if a["id"] in ("flat_clash", "areas")],
             "occupancy": self.occupancy(),
             "bus": self.bus_ok,
             "phones": {"connected": bool(self.phones and self.phones.connected), "list": self.phone_list()},

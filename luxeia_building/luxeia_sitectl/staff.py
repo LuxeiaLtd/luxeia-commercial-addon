@@ -323,7 +323,8 @@ class Staff:
         if self.people:
             return "", "This building already has its first account. Sign in instead."
         if not code_wanted:
-            return "", "This add-on has no first account code yet. Put one in its configuration in Home Assistant, restart it, then try again."
+            return "", ("No first account code has reached this add-on yet. On Luxeia's admin page (Buildings, this building) choose "
+                        "Make a first account code: it arrives within 15 minutes, or at once if you restart the add-on.")
         now = time.time()
         recent = [t for t in self.failures.get(":first", []) if now - t < 600]
         if len(recent) >= 10:

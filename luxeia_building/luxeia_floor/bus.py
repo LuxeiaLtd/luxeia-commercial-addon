@@ -55,6 +55,8 @@ class FloorBus:
         self.client.connect_async(u.hostname or "localhost", u.port or 1883, keepalive=30)
         self.client.loop_start()
         ctl.listeners.add(self._flat_changed)
+        # Flats found (or gone) in Home Assistant's areas: the site controller is told
+        ctl.flats_listeners.add(lambda: self.loop.call_soon_threadsafe(self._flats_changed))
         ctl.store.on_audit = self._audit
         self.closed = False
         self._last: dict[str, str] = {}
@@ -64,6 +66,25 @@ class FloorBus:
         self.client.publish(f"{self.base}/floor/{self.floor}/status", json.dumps({
             "online": True, "version": self.version, "ha": "ok" if self.ctl.ha_ok else "not answering", "ready": self.ctl.ready,
             "flats": sorted(self.ctl.flats), "at": time.time()}), qos=1, retain=True)
+
+    def flats_found(self) -> None:
+        """What this floor's Home Assistant says its flats are (luxeia_site/areas.py), for the
+        site controller and the facilities app."""
+        found = self.ctl.found
+        if found is not None:
+            self.client.publish(f"{self.base}/floor/{self.floor}/flats", json.dumps(found.summary()), qos=1, retain=True)
+
+    def _subscribe_flats(self) -> None:
+        for fid in self.ctl.flats:
+            self.client.subscribe(f"{self.base}/flat/{fid}/command", qos=1)
+            self.client.subscribe(f"{self.base}/flat/{fid}/tenant", qos=1)
+
+    def _flats_changed(self) -> None:
+        self.flats_found()
+        self.status()
+        if self.connected:
+            self._subscribe_flats()
+        self._republish()
 
     def _flat_changed(self, fid: str, _state: dict) -> None:
         view = self.ctl.view(fid, "facilities")
@@ -92,16 +113,18 @@ class FloorBus:
             return
         self.refused = 0
         self.connected = True
-        for fid in self.ctl.flats:
-            client.subscribe(f"{self.base}/flat/{fid}/command", qos=1)
-            client.subscribe(f"{self.base}/flat/{fid}/tenant", qos=1)
+        self._subscribe_flats()
         client.subscribe(f"{self.base}/site/occupancy", qos=1)
+        # The site controller lets a floor speak for flats found in its Home Assistant once it
+        # has heard of them (its access list): then they're subscribed and published again
+        client.subscribe(f"{self.base}/site/flats", qos=1)
         client.subscribe(f"{self.base}/site/settings", qos=1)
         client.subscribe(f"{self.base}/site/messages", qos=1)
         client.subscribe(f"{self.base}/floor/{self.floor}/ask", qos=1)
         self.loop.call_soon_threadsafe(self._republish)
 
     def _republish(self) -> None:
+        self.flats_found()
         self.status()
         self._last.clear()
         for fid in self.ctl.views:
@@ -116,6 +139,10 @@ class FloorBus:
             self._run(self._occupancy(data))
         elif msg.topic.endswith("/site/settings") and isinstance(data, dict):
             self._run(self.ctl.apply_settings(data.get("changes") or {}, "the site controller"))
+        elif msg.topic.endswith("/site/flats") and isinstance(data, dict):
+            mine = set((data.get("floors") or {}).get(self.floor) or [])
+            if mine & set(self.ctl.flats):
+                self.loop.call_soon_threadsafe(self._allowed)
         elif msg.topic.endswith("/site/messages") and isinstance(data, dict):
             self.loop.call_soon_threadsafe(self.ctl.apply_messages, data.get("messages") or [])
         elif msg.topic == f"{self.base}/floor/{self.floor}/ask" and isinstance(data, dict):
@@ -126,6 +153,13 @@ class FloorBus:
         elif msg.topic.endswith("/command") and isinstance(data, dict):
             fid = msg.topic.split("/")[-2]
             self._run(self._command(fid, data))
+
+    def _allowed(self) -> None:
+        """The site bus now lets this floor speak for its flats: subscribe and publish them again."""
+        self._subscribe_flats()
+        self._last.clear()
+        for fid in self.ctl.views:
+            self._flat_changed(fid, self.ctl.views[fid])
 
     def _run(self, coro) -> None:
         """Runs on the controller's loop, and logs a failure (a background
@@ -149,6 +183,10 @@ class FloorBus:
         from . import report
 
         out = {"id": data.get("id")}
+        if data.get("kind") == "republish":
+            # The site controller hasn't heard from some of this floor's flats: subscribe and send them again
+            self._allowed()
+            return
         if data.get("kind") == "update":
             await self._update(data, out)
             return

@@ -107,6 +107,7 @@ def map_flat(flat: Flat, devices: list[dict], entities: list[dict], states: dict
 
     # Integrations that don't give HA the MAC (Tuya Local, for one) are found by
     # the name the commissioning tool gave the device in Home Assistant
+    by_id = {d["id"]: d for d in devices}
     by_name = {}
     for d in devices:
         for n in (d.get("name_by_user"), d.get("name")):
@@ -114,13 +115,16 @@ def map_flat(flat: Flat, devices: list[dict], entities: list[dict], states: dict
                 by_name.setdefault(n, d)
 
     fe = FlatEntities(flat.id)
+    # Found from the flat's area (luxeia_site/areas.py): what a standard flat has and this one hasn't
+    fe.missing += flat.missing
     for dev in flat.devices:
-        ha = by_mac.get(dev.mac) or by_name.get(dev.name)
+        # A device found in the flat's area is that very device; one from a site file, by its MAC
+        ha = by_id.get(dev.extra.get("ha_id")) or (by_mac.get(dev.mac) if dev.mac else None) or by_name.get(dev.name)
         if not ha:
             fe.missing.append(f"{dev.name} ({dev.mac})")
             continue
         ents = ents_by_device.get(ha["id"], [])
-        fe.devices[dev.mac] = {"type": dev.type, "name": dev.name, "device_id": ha["id"], "entities": [e["entity_id"] for e in ents],
+        fe.devices[dev.mac or ha["id"]] = {"type": dev.type, "name": dev.name, "device_id": ha["id"], "entities": [e["entity_id"] for e in ents],
                                "model": ha.get("model") or "", "firmware": ha.get("sw_version") or "",
                                "update": next((e["entity_id"] for e in ents if e["entity_id"].startswith("update.")), "")}
         role = dev.role

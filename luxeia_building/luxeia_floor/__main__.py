@@ -66,9 +66,14 @@ async def main() -> int:
         except ValueError as e:
             log.error("The site key option can't be used: %s", e)
             return 1
-    ha = HA(os.environ.get("LUXEIA_HA_URL", "ws://supervisor/core/websocket"), os.environ.get("SUPERVISOR_TOKEN", ""))
+    from .controller import REGISTRY_EVENTS
+
+    ha = HA(os.environ.get("LUXEIA_HA_URL", "ws://supervisor/core/websocket"), os.environ.get("SUPERVISOR_TOKEN", ""),
+            events=("state_changed", "luxeia_leak") + REGISTRY_EVENTS)
     ctl = Controller(building, floor, store, ha)
     ha.on_state = ctl.on_state
+    # An area, device or entity changed in Home Assistant: the flats are looked at again
+    ha.on_event = ctl.on_event
     ctl.layout = layout
     # A changed layout (a flat added on the admin page): this controller starts again with it
     asyncio.create_task(layout.watch(lambda: restart("luxeia_floor")))
@@ -77,7 +82,10 @@ async def main() -> int:
     runner = web.AppRunner(make_app(ctl), access_log=None)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", int(os.environ.get("LUXEIA_PORT", "8765"))).start()
-    log.info("Floor %s of %s: %d flats; gateway on port %s", floor, building.key, len(ctl.flats), os.environ.get("LUXEIA_PORT", "8765"))
+    if building.from_ha:
+        log.info("Floor %s of %s: its flats are its Home Assistant's areas; gateway on port %s", floor, building.key, os.environ.get("LUXEIA_PORT", "8765"))
+    else:
+        log.info("Floor %s of %s: %d flats; gateway on port %s", floor, building.key, len(ctl.flats), os.environ.get("LUXEIA_PORT", "8765"))
 
     asyncio.create_task(ctl.run())
     # Minutes of what each flat was doing, for reports (usage.py)
@@ -105,6 +113,7 @@ async def main() -> int:
         def own_state() -> dict:
             return {"role": "floor", "ready": bool(ctl.ready and ctl.ha_ok), "flats": len(ctl.flats),
                     "notFound": sum(1 for fe in ctl.entities.values() if fe.missing),
+                    **({"areaProblems": len(ctl.found.problems)} if ctl.found and ctl.found.problems else {}),
                     **({"layout": layout.problem} if layout.problem else {})}
 
         ctl.health = health_from_env(ctl.watched, own_state, ha.send)

@@ -40,7 +40,12 @@ DEFAULT_TESTS = {
         ("trained", "The facilities team have been shown the facilities app"),
     ],
 }
-PROOF_DAYS = 365  # a leak shut-off seen within this long counts as proved
+PROOF_DAYS = 365
+
+
+def device_set(devices: list[dict]) -> list[str]:
+    """A flat's devices as "id|name", to see later whether they've changed."""
+    return sorted({f"{d.get('mac') or ''}|{d.get('name') or d.get('type') or ''}" for d in devices or []})  # a leak shut-off seen within this long counts as proved
 
 
 def _tid(text: str) -> str:
@@ -140,9 +145,24 @@ class Commissioning:
         self.save()
         return ""
 
-    def sign(self, scope: str, by: str, note: str = "") -> None:
-        self.signed[scope] = {"by": by, "at": self.clock(), "note": " ".join(str(note or "").split())[:300]}
+    def sign(self, scope: str, by: str, note: str = "", devices: list[dict] | None = None) -> None:
+        self.signed[scope] = {"by": by, "at": self.clock(), "note": " ".join(str(note or "").split())[:300],
+                              **({"devices": device_set(devices)} if devices is not None else {})}
         self.save()
+
+    def devices_check(self, scope: str, st: dict | None) -> dict | None:
+        """A signed-off flat whose devices have changed in Home Assistant since (one moved into or
+        out of its area): it needs a look, as a device in the wrong area works the wrong flat."""
+        was = (self.signed.get(scope) or {}).get("devices")
+        if was is None or not st:
+            return None
+        now = device_set(st.get("devices") or [])
+        added = [d for d in now if d not in was]
+        gone = [d for d in was if d not in now]
+        why = "; ".join(x for x in (("Added: " + ", ".join(d.split("|")[1] for d in added)) if added else "",
+                                    ("Gone: " + ", ".join(d.split("|")[1] for d in gone)) if gone else "") if x)
+        return {"id": "devices", "text": "Its devices are the ones it was signed off with", "ok": not (added or gone),
+                "why": (why + ". Check the flat's area in Home Assistant, then sign it off again") if why else ""}
 
     def unsign(self, scope: str) -> bool:
         if self.signed.pop(scope, None):

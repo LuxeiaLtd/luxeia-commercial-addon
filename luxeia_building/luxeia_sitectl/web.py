@@ -142,17 +142,25 @@ async def sign_in(request: web.Request) -> web.Response:
     return r
 
 
+def _first_code(request: web.Request) -> str:
+    """The first account code: this add-on's option if given, else the one on Luxeia's admin page,
+    as the layout last brought it (it checks every 15 minutes, so a code made later arrives by itself)."""
+    layout = getattr(request.app[SITE], "layout", None)
+    return (os.environ.get("LUXEIA_FIRST_CODE", "") or str(((layout.extra if layout else None) or {}).get("first_account_code") or "")
+            or request.app[FIRST_CODE])
+
+
 async def first_account_state(request: web.Request) -> web.Response:
     """Whether the facilities app should open on "Set up the first account"."""
     staff = request.app[STAFF]
-    return web.json_response({"ok": True, "needed": not staff.people, "code_set": bool(request.app[FIRST_CODE]),
+    return web.json_response({"ok": True, "needed": not staff.people, "code_set": bool(_first_code(request)),
                               "building": request.app[SITE].building.name})
 
 
 async def first_account(request: web.Request) -> web.Response:
     body = await _body(request)
     staff = request.app[STAFF]
-    token, error = staff.first_account(request.app[FIRST_CODE], body)
+    token, error = staff.first_account(_first_code(request), body)
     if error:
         return web.json_response({"ok": False, "error": error}, status=409 if staff.people else 422)
     who = staff.who(token)
@@ -204,6 +212,7 @@ def building_for(site: Site, who: dict) -> dict:
     snap["floors"] = [{**f, "flats": [x for x in f["flats"] if x in flats]} for f in snap["floors"] if f["id"] in floors]
     snap["flats"] = {k: v for k, v in snap["flats"].items() if k in flats}
     snap["alerts"] = [a for a in snap["alerts"] if alert_visible(site, who, a, flats, floors)]
+    snap["extra_alerts"] = [a for a in snap["extra_alerts"] if alert_visible(site, who, a, flats, floors)]
     snap["occupancy"] = {k: v for k, v in snap["occupancy"].items() if k in flats}
     snap["tenancies"] = [t for t in site.tenancies if t["flat"] in flats] if "tenancies" in who["rights"] else []
     snap["tenant_app"] = {t["id"]: site.tenant_app_status(t) for t in snap["tenancies"]}
@@ -687,6 +696,9 @@ def _flat_sheet(site: Site, fid: str) -> dict:
     proved = c.leak_proved(fid)
     auto.append({"id": "proved", "text": "The leak shut-off has been seen working (the sensor wetted, the water off)", "ok": bool(proved),
                  "why": "" if proved else "Not seen yet: do the leak test and the system ticks this by itself", "at": proved or None})
+    changed = c.devices_check(f"flat:{fid}", site.flats.get(fid))
+    if changed:
+        auto.append(changed)
     return {**c.sheet(f"flat:{fid}", auto), "flat": fid, "floor": floor}
 
 
@@ -810,7 +822,8 @@ async def commission_sign(request: web.Request) -> web.Response:
         if sheet["status"] != "ready":
             left = [a["text"] for a in sheet["auto"] if not a["ok"]] + [h["text"] for h in sheet["hand"] if not h["done"]]
             return web.json_response({"ok": False, "error": "Not everything has passed yet: " + "; ".join(left[:4]) + ("…" if len(left) > 4 else "")}, status=422)
-        site.commissioning.sign(scope, who["name"], body.get("note", ""))
+        site.commissioning.sign(scope, who["name"], body.get("note", ""),
+                                (site.flats.get(scope[5:]) or {}).get("devices") or [] if scope.startswith("flat:") else None)
         site.note(f"Commissioning: {_scope_words(scope)} signed off", who["name"], scope[5:] if scope.startswith("flat:") else "")
     view = _commissioning_view(site, who)
     return web.json_response({"ok": True, **({"sheet": _flat_sheet(site, scope[5:])} if scope.startswith("flat:") else {}), **view})
@@ -1403,6 +1416,8 @@ def _live_message(site: Site, who: dict, kind: str, data) -> dict | None:
         return data if data.get("flat") in visible_flats(site, who) else None
     if kind == "floor":
         return data if data.get("floor") in visible_floors(site, who) else None
+    if kind == "flats":
+        return {"floor": data.get("floor")} if data.get("floor") in visible_floors(site, who) else None
     if kind == "occupancy":
         flats = visible_flats(site, who)
         return {k: v for k, v in data.items() if k in flats}

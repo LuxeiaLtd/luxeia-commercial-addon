@@ -2,7 +2,8 @@
 
 Every controller signs in to Mosquitto with its own user: `site` for the site
 controller, `floor-<id>` for each floor. The access rules (Mosquitto's ACL)
-are made from the site files, so each floor can only publish its own flats'
+are made from the site files (or the flats each floor has found in its Home
+Assistant's areas, made again as they change), so each floor can only publish its own flats'
 state and only hear commands for its own flats, and only the site
 controller can send commands, tenancies and settings. Nothing else gets in:
 there's no anonymous access.
@@ -45,6 +46,8 @@ def acl(building: Building, extra_readers: list[str] = (), addon_users: bool = T
         f"topic write {base}/site/occupancy",
         f"topic write {base}/site/settings",
         f"topic write {base}/site/messages",
+        # Which floor speaks for which flats, once this list lets it (flats found in Home Assistant)
+        f"topic write {base}/site/flats",
         # Asking a floor for its figures for a report (luxeia_floor/report.py)
         f"topic write {base}/floor/+/ask",
         "",
@@ -55,6 +58,7 @@ def acl(building: Building, extra_readers: list[str] = (), addon_users: bool = T
                   f"topic read {base}/site/occupancy",
                   f"topic read {base}/site/settings",
                   f"topic read {base}/site/messages",
+                  f"topic read {base}/site/flats",
                   f"topic read {base}/floor/{f.id}/ask"]
         for flat in building.flats_on(f.id):
             lines += [f"topic write {base}/flat/{flat.id}/state",

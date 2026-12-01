@@ -146,6 +146,8 @@ class Flat:
     # Only in a floor controller's own copy (never in git): how to reach the
     # leak guard script on the flat's Pro 3 {"script_id": 1, "token": "…"}
     guard: dict = field(default_factory=dict)
+    # Found from Home Assistant's areas (areas.py): what a standard flat has and this one hasn't
+    missing: list[str] = field(default_factory=list)
 
     def device(self, role: str) -> Device | None:
         return next((d for d in self.devices if d.role == role), None)
@@ -188,6 +190,9 @@ class Building:
     site_controller_address: str = ""
     site_controller_port: int = SITE_PORT
     bus_port: int = BUS_PORT
+    # No flats in the layout: each floor finds its flats in its Home Assistant's areas
+    # (areas.py), and the site controller learns them from the floors
+    from_ha: bool = False
 
     @property
     def key(self) -> str:
@@ -335,6 +340,7 @@ def building_from_dict(building: dict, template: dict | None, flats: list | None
         settings=settings,
         template=tpl,
         flats=out_flats,
+        from_ha=not out_flats,
     )
 
 
