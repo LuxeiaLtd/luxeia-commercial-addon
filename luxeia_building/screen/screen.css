@@ -1,0 +1,294 @@
+/* The in-flat screen. Colours are the Luxeia tokens (from the residential
+   app's styles/tokens.css): components use only the semantic names. Sizes
+   follow the screen (vmin) with floors, so it reads well from a 4-inch Wall
+   Display to a large portrait one, and never scrolls. */
+
+@font-face { font-family: 'Montserrat'; src: url('fonts/Montserrat-Regular.woff2') format('woff2'); font-weight: 400; font-display: swap; }
+@font-face { font-family: 'Montserrat'; src: url('fonts/Montserrat-Medium.woff2') format('woff2'); font-weight: 500; font-display: swap; }
+@font-face { font-family: 'Montserrat'; src: url('fonts/Montserrat-SemiBold.woff2') format('woff2'); font-weight: 600; font-display: swap; }
+@font-face { font-family: 'Montserrat'; src: url('fonts/Montserrat-Bold.woff2') format('woff2'); font-weight: 700; font-display: swap; }
+
+:root {
+  --font: 'Montserrat', 'Roboto', system-ui, sans-serif;
+  --pad: clamp(12px, 3.5vmin, 36px);
+  --gap: clamp(10px, 2.6vmin, 26px);
+  --radius: clamp(14px, 3vmin, 28px);
+  --fs-small: clamp(14px, 3vmin, 24px);
+  --fs-body: clamp(16px, 3.5vmin, 28px);
+  --fs-title: clamp(20px, 4.6vmin, 38px);
+  --fs-hero: clamp(32px, 9vmin, 76px);
+  --tap: clamp(48px, 10vmin, 96px);
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface-0: #161616;
+  --surface-1: #212121;
+  --surface-2: #2A2A2A;
+  --surface-3: #383838;
+  --text-primary: #F5F2EB;
+  --text-secondary: #B5B1A8;
+  --text-muted: #9A968D;
+  --text-on-accent: #1A1A1A;
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --accent: #BA9947;
+  --accent-text: #D0B067;
+  --accent-tint: rgba(186, 153, 71, 0.16);
+  --accent-tint-strong: rgba(186, 153, 71, 0.26);
+  --accent-border: rgba(186, 153, 71, 0.45);
+  --state-alarm: #E07575;
+  --state-alarm-tint: rgba(212, 98, 98, 0.16);
+  --state-alarm-border: rgba(212, 98, 98, 0.5);
+  --state-warn-text: #D08A5A;
+  --state-warn-tint: rgba(208, 138, 90, 0.14);
+  --state-warn-border: rgba(208, 138, 90, 0.45);
+  --ambient: radial-gradient(120% 60% at 15% -10%, rgba(186, 153, 71, 0.14), transparent 60%);
+  --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0) 55%);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.22);
+  --glow: 0 0 18px rgba(208, 176, 103, 0.45);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --surface-0: #F5F1EA;
+  --surface-1: #FFFFFF;
+  --surface-2: #F1ECE3;
+  --surface-3: #E2DBCE;
+  --text-primary: #222222;
+  --text-secondary: #5E5A52;
+  --text-muted: #6A665D;
+  --text-on-accent: #1A1A1A;
+  --border-subtle: rgba(34, 34, 34, 0.07);
+  --border-strong: rgba(34, 34, 34, 0.16);
+  --accent: #BA9947;
+  --accent-text: #7C5F1E;
+  --accent-tint: rgba(186, 153, 71, 0.13);
+  --accent-tint-strong: rgba(186, 153, 71, 0.24);
+  --accent-border: rgba(186, 153, 71, 0.5);
+  --state-alarm: #B23B3B;
+  --state-alarm-tint: rgba(178, 59, 59, 0.09);
+  --state-alarm-border: rgba(178, 59, 59, 0.4);
+  --state-warn-text: #95511F;
+  --state-warn-tint: rgba(176, 99, 47, 0.1);
+  --state-warn-border: rgba(176, 99, 47, 0.4);
+  --ambient: radial-gradient(120% 60% at 15% -10%, rgba(186, 153, 71, 0.18), transparent 60%);
+  --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0) 60%);
+  --shadow: 0 1px 2px rgba(60, 48, 24, 0.06), 0 6px 20px rgba(60, 48, 24, 0.06);
+  --glow: 0 4px 14px rgba(186, 153, 71, 0.4);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; overflow: hidden; }
+body {
+  font-family: var(--font);
+  font-size: var(--fs-body);
+  color: var(--text-primary);
+  background: var(--ambient), var(--surface-0);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+button { font: inherit; color: inherit; cursor: pointer; }
+[hidden] { display: none !important; }
+
+/* A column: top bar, any banners, then the cards filling what's left */
+#app {
+  height: 100vh;
+  padding: var(--pad);
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+
+/* --- top bar --- */
+.top { flex: none; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: var(--gap); }
+.top__brand { display: flex; align-items: center; gap: calc(var(--gap) * 0.8); }
+.top__mark { width: clamp(30px, 7vmin, 56px); height: auto; }
+.top__time { font-size: var(--fs-title); font-weight: 700; letter-spacing: -0.02em; line-height: 1.1; }
+.top__day { font-size: var(--fs-small); color: var(--text-secondary); }
+.top__env { text-align: right; }
+.top__temp { font-size: var(--fs-title); font-weight: 600; line-height: 1.1; }
+.top__humidity { font-size: var(--fs-small); color: var(--text-secondary); }
+
+/* --- banners: the water, the connection --- */
+.banners { flex: none; display: grid; gap: calc(var(--gap) * 0.6); }
+.banners:empty { display: none; }
+.banner {
+  display: flex; align-items: center; gap: calc(var(--gap) * 0.8);
+  padding: calc(var(--pad) * 0.6) var(--pad);
+  border-radius: var(--radius);
+  font-size: var(--fs-small); font-weight: 500; line-height: 1.35;
+  border: 1px solid;
+}
+.banner svg { flex: none; width: clamp(22px, 5vmin, 36px); height: auto; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.banner--red { background: var(--state-alarm-tint); border-color: var(--state-alarm-border); }
+.banner--red svg { color: var(--state-alarm); }
+.banner--amber { background: var(--state-warn-tint); border-color: var(--state-warn-border); }
+.banner--amber svg { color: var(--state-warn-text); }
+
+/* --- the three cards --- */
+.grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  /* minmax(0, …): a column never grows past its share to fit its contents */
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-areas: "lights heating" "lights air";
+  gap: var(--gap);
+}
+.lights { grid-area: lights; }
+.heating { grid-area: heating; }
+.air { grid-area: air; }
+
+@media (max-aspect-ratio: 4/5) {
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 0.85fr);
+    grid-template-areas: "lights" "heating" "air";
+  }
+}
+
+.card {
+  min-height: 0;
+  min-width: 0;
+  display: flex; flex-direction: column; gap: calc(var(--gap) * 0.7);
+  padding: var(--pad);
+  border-radius: var(--radius);
+  background: var(--sheen), var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow);
+}
+.card__title {
+  margin: 0;
+  font-size: var(--fs-small); font-weight: 600;
+  letter-spacing: 0.14em; text-transform: uppercase;
+  color: var(--text-secondary);
+}
+.card__status { margin: 0; font-size: clamp(13px, 2.7vmin, 22px); line-height: 1.3; color: var(--text-secondary); text-align: center; min-height: 1.3em; }
+
+/* --- lights --- */
+.tiles {
+  flex: 1; min-height: 0;
+  display: grid; gap: calc(var(--gap) * 0.7);
+  grid-template-columns: 1fr 1fr;
+  grid-auto-rows: minmax(0, 1fr);
+}
+.tile {
+  min-height: 0;
+  display: flex; flex-direction: column; justify-content: center; align-items: flex-start;
+  gap: 0.25em;
+  padding: calc(var(--pad) * 0.7);
+  border-radius: calc(var(--radius) * 0.8);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+  text-align: left;
+  transition: background 200ms var(--ease), border-color 200ms var(--ease);
+}
+.tile svg { width: clamp(24px, 6.5vmin, 48px); height: auto; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; color: var(--text-muted); }
+.tile__name { font-size: var(--fs-small); font-weight: 600; line-height: 1.2; }
+.tile__state { font-size: var(--fs-small); color: var(--text-secondary); }
+.tile.is-on { background: var(--accent-tint-strong); border-color: var(--accent-border); }
+.tile.is-on svg { color: var(--accent-text); filter: drop-shadow(var(--glow)); }
+.tile.is-offline { border-style: dashed; border-color: var(--border-strong); }
+.tile.is-offline .tile__state { color: var(--state-warn-text); }
+.is-pending { animation: pending 1.1s ease-in-out infinite; }
+@keyframes pending { 50% { opacity: 0.55; } }
+
+.button {
+  min-height: var(--tap);
+  border-radius: 999px;
+  padding: 0 1.2em;
+  font-size: var(--fs-small); font-weight: 600;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+}
+.button--gold { background: var(--accent); border-color: var(--accent); color: var(--text-on-accent); }
+.button--gold.is-active { background: var(--accent-tint-strong); border-color: var(--accent-border); color: var(--text-primary); }
+
+/* --- heating --- */
+.heating__row { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: calc(var(--gap) * 0.6); }
+/* The number never spills over − and +: it once covered + and swallowed taps */
+.heating__target { min-width: 0; overflow: hidden; white-space: nowrap; pointer-events: none; line-height: 1.2; font-size: clamp(28px, 7vmin, 64px); font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; text-align: center; flex: 1; }
+.round {
+  flex: none;
+  width: var(--tap); height: var(--tap);
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  display: grid; place-items: center;
+}
+.round svg { width: 45%; height: 45%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+[aria-disabled="true"] { opacity: 0.45; }
+
+/* --- ventilation --- */
+.air { justify-content: space-between; }
+.air__mode { margin: 0; font-size: var(--fs-title); font-weight: 600; }
+
+/* --- full-screen notices: opening, not set up, empty flat --- */
+.notice {
+  position: fixed; inset: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: var(--gap); padding: calc(var(--pad) * 2); text-align: center;
+  background: var(--ambient), var(--surface-0);
+}
+.notice[hidden] { display: none; }
+.notice__mark { width: clamp(56px, 16vmin, 120px); height: auto; }
+.notice__title { margin: 0; font-size: var(--fs-title); font-weight: 700; }
+.notice__text { margin: 0; font-size: var(--fs-body); color: var(--text-secondary); max-width: 26em; line-height: 1.4; }
+
+/* --- a short message for a tap that didn't work --- */
+.toast {
+  position: fixed; left: 50%; bottom: var(--pad);
+  transform: translate(-50%, 150%);
+  max-width: calc(100vw - var(--pad) * 2);
+  padding: 0.8em 1.3em;
+  border-radius: var(--radius);
+  background: var(--surface-3); color: var(--text-primary);
+  font-size: var(--fs-small); font-weight: 500; line-height: 1.35; text-align: center;
+  box-shadow: var(--shadow);
+  visibility: hidden;
+  transition: transform 260ms var(--ease), visibility 0s 260ms;
+}
+.toast.is-shown { transform: translate(-50%, 0); visibility: visible; transition: transform 260ms var(--ease); }
+
+@media (prefers-reduced-motion: reduce) {
+  .is-pending { animation: none; opacity: 0.7; }
+  .toast, .tile { transition: none; }
+}
+
+/* A banner (the water's off) takes room: the cards tighten so nothing is cut off */
+#app.has-banner .card { padding: calc(var(--pad) * 0.7); gap: calc(var(--gap) * 0.45); }
+#app.has-banner .tiles { gap: calc(var(--gap) * 0.5); }
+#app.has-banner .tile { padding: calc(var(--pad) * 0.5); }
+#app.has-banner { --tap: clamp(44px, 9vmin, 88px); }
+/* Headings and the heating's status line go: the controls speak for themselves */
+#app.has-banner .card__title, #app.has-banner .card__status { display: none; }
+#app.has-banner .air__mode { font-size: var(--fs-body); }
+#app.has-banner .banner { padding: calc(var(--pad) * 0.45) calc(var(--pad) * 0.7); font-size: clamp(13px, 2.7vmin, 22px); line-height: 1.3; }
+
+/* --- setting up: the code to type in the facilities app, and a QR for a phone --- */
+.pair { display: flex; align-items: center; justify-content: center; gap: calc(var(--gap) * 1.5); flex-wrap: wrap; }
+.pair__code { margin: 0; font-size: clamp(34px, 11vmin, 96px); font-weight: 700; letter-spacing: 0.08em; font-variant-numeric: tabular-nums; }
+.pair__qr { background: #FFFFFF; padding: clamp(8px, 2vmin, 16px); border-radius: var(--radius); line-height: 0; }
+.pair__qr svg { width: clamp(110px, 30vmin, 260px); height: auto; display: block; }
+
+/* --- messages from the building (docs/messages.md) --- */
+.banner--message { width: 100%; text-align: left; color: var(--text-primary); background: var(--accent-tint); border-color: var(--accent-border); font: inherit; font-size: var(--fs-small); font-weight: 500; line-height: 1.35; }
+.banner--message svg { color: var(--accent-text); }
+.banner--message.is-important { border-width: 2px; border-color: var(--accent); font-weight: 600; }
+.banner__text { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.banner__more { flex: none; color: var(--accent-text); font-weight: 600; white-space: nowrap; }
+#app.has-banner .banner--message .banner__text { -webkit-line-clamp: 1; }
+
+.sheet { position: fixed; inset: 0; display: grid; place-items: center; padding: var(--pad); background: rgba(0, 0, 0, 0.45); z-index: 5; }
+.sheet[hidden] { display: none; }
+.sheet__box { width: min(100%, 34em); max-height: 100%; overflow: auto; display: flex; flex-direction: column; gap: calc(var(--gap) * 0.7); padding: calc(var(--pad) * 1.2); border-radius: var(--radius); background: var(--surface-1); border: 1px solid var(--border-strong); box-shadow: var(--shadow); }
+.sheet__kind { margin: 0; font-size: var(--fs-small); font-weight: 600; color: var(--accent-text); letter-spacing: 0.02em; }
+.sheet__kind.is-important { color: var(--state-warn-text); }
+.sheet__title { margin: 0; font-size: var(--fs-title); font-weight: 700; line-height: 1.2; }
+.sheet__text { margin: 0; font-size: var(--fs-body); line-height: 1.45; white-space: pre-wrap; user-select: text; }
+.sheet__when { margin: 0; font-size: var(--fs-small); color: var(--text-secondary); }
+.sheet__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: calc(var(--gap) * 0.6); margin-top: calc(var(--gap) * 0.4); }

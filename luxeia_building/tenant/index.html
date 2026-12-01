@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#161616">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="My flat">
+  <title>My flat</title>
+  <link rel="icon" href="app/mark.svg">
+  <link rel="apple-touch-icon" href="app/mark.svg">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="app/app.css">
+  <script type="module" src="app/app.js"></script>
+</head>
+<body>
+  <!-- The tenants' phone app (docs/tenant-app.md), served by the building's
+       site controller and reached through its Cloudflare Tunnel. -->
+  <main class="signin" id="signin" hidden>
+    <form class="signin__box" id="signin-form" novalidate>
+      <img class="signin__mark" src="app/mark.svg" alt="">
+      <h1>Your flat, on your phone</h1>
+      <p id="signin-building"></p>
+      <div id="step-email">
+        <label class="field"><span>The email address on your tenancy</span>
+          <input type="email" id="email" autocomplete="email" inputmode="email" required></label>
+      </div>
+      <div id="step-code" hidden>
+        <p id="code-said"></p>
+        <label class="field"><span>The 6-digit code</span>
+          <input type="text" id="code" class="code-input" inputmode="numeric" autocomplete="one-time-code" maxlength="7" pattern="[0-9 ]*"></label>
+        <button type="button" class="link" id="other-email">Use a different email, or send a new code</button>
+      </div>
+      <p class="error" id="signin-error" role="alert"></p>
+      <button type="submit" class="button button--gold button--wide" id="signin-go">Send me a code</button>
+    </form>
+  </main>
+
+  <div class="app" id="app" hidden>
+    <header class="top">
+      <div class="top__brand"><img src="app/mark.svg" alt="">
+        <div><div class="top__flat" id="flat-name"></div><div class="top__building" id="building-name"></div></div></div>
+      <div class="top__env" id="env" aria-label="Inside your flat"></div>
+    </header>
+    <main class="page" id="page" tabindex="-1"></main>
+    <nav class="tabs" aria-label="The app">
+      <a href="#/home" data-tab="home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11 12 4l8 7v9h-5v-6H9v6H4Z"/></svg>My flat</a>
+      <a href="#/use" data-tab="use"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V10M12 20V4M19 20v-7"/></svg>My use</a>
+      <a href="#/messages" data-tab="messages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5h16v10.5H9.5L5.5 19.5V16H4Z"/></svg>Messages<span class="dot" id="msg-dot" hidden></span></a>
+    </nav>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

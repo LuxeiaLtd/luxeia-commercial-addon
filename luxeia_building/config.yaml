@@ -1,0 +1,54 @@
+# The Luxeia building controller (docs/design.md): one add-on for every NUC in a
+# building. Its set-up code says which it is, the facilities NUC or a floor
+# (luxeia_building), so there's nothing to choose and no floor to type.
+# Packaged by scripts/package-addon.sh building; published to
+# LuxeiaLtd/luxeia-commercial-addon from the owner's computer only.
+name: Luxeia building controller
+version: "0.20.0"
+slug: luxeia_building
+description: Every NUC in a Luxeia building. Type its set-up code and start it.
+url: https://luxeia.co.uk
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: application
+boot: auto
+# It reads and controls its devices, and (facilities) sends phone alerts, through Home Assistant
+homeassistant_api: true
+# The Supervisor: its info for the health report (disk, backups, add-ons,
+# updates, this NUC's address), and updating this add-on itself when the owner
+# has approved a version for the building (luxeia_site/selfupdate.py), which
+# needs the manager role. It never updates or changes any other add-on.
+hassio_api: true
+hassio_role: manager
+# Every port either controller uses (only those of the one it is answer)
+ports:
+  8765/tcp: 8765
+  8700/tcp: 8700
+  8701/tcp: 8701
+  1883/tcp: 1883
+ports_description:
+  8765/tcp: A floor's gateway for its flats' screens (and what the watchdog checks)
+  8700/tcp: The facilities app (on the facilities NUC)
+  8701/tcp: The tenants' phone app (on the facilities NUC; point the building's Cloudflare Tunnel at this one only)
+  1883/tcp: The site bus, which the floors join by themselves (on the facilities NUC)
+# The Supervisor restarts it if it stops answering (both controllers answer here)
+watchdog: tcp://[HOST]:[PORT:8765]
+# Its own config folder: only for a site file an engineer gives by hand
+map:
+  - addon_config:rw
+options:
+  luxeia_code: ""
+  tenant_url: ""
+  first_account_code: ""
+schema:
+  # From the admin page (Buildings › the building): says which NUC this is.
+  # Swapped for this controller's key once, then kept.
+  luxeia_code: password?
+  # The facilities NUC only: the tenants' phone app's address on the internet
+  # (https://…), through the building's Cloudflare Tunnel. Empty: no invites.
+  tenant_url: str?
+  # The facilities NUC only, normally empty: the first account code is on the
+  # admin page and comes with the building's layout.
+  first_account_code: password?

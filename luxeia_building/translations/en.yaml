@@ -1,0 +1,15 @@
+configuration:
+  luxeia_code:
+    name: Luxeia set-up code
+    description: This NUC's code from Luxeia's admin page (Buildings › the building). It says whether this is the facilities NUC or which floor. Used once, then kept as this controller's key.
+  tenant_url:
+    name: Tenants' app address
+    description: Facilities NUC only. The tenants' phone app's address on the internet (https://…), once the building's Cloudflare Tunnel is set up. Empty means no invites are sent.
+  first_account_code:
+    name: First account code
+    description: Facilities NUC only. Leave empty; the code is on Luxeia's admin page. Only to use a different one.
+network:
+  8765/tcp: A floor's gateway for its flats' screens
+  8700/tcp: The facilities app (facilities NUC)
+  8701/tcp: The tenants' phone app (facilities NUC; point the building's Cloudflare Tunnel at this one only)
+  1883/tcp: The site bus, which the floors join by themselves (facilities NUC)

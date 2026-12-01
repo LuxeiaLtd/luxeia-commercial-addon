@@ -1,0 +1,5 @@
+# Home Assistant's own base images (Alpine). HA OS builds the add-on on the
+# NUC from these when it's installed.
+build_from:
+  amd64: ghcr.io/home-assistant/amd64-base:latest
+  aarch64: ghcr.io/home-assistant/aarch64-base:latest

@@ -1,0 +1,166 @@
+"""Runs the floor controller: python -m luxeia_floor
+
+Settings come from the environment (the add-on's run.sh sets them):
+  LUXEIA_DATA      folder for state, keys and the audit log (/data)
+  LUXEIA_SITE      a site file given by hand (/config/site.json): normally there's none, and the
+                   building's layout comes from Luxeia's admin page (luxeia_site/layout.py)
+  LUXEIA_FLOOR     this controller's floor id
+  LUXEIA_HA_URL    ws://supervisor/core/websocket
+  SUPERVISOR_TOKEN the add-on's token
+  LUXEIA_PORT      the gateway's port (8765)
+  LUXEIA_SITE_KEY  the site controller's key (lxs_…), from the add-on's options
+  LUXEIA_BUS       the site bus, mqtt://user:password@host:1883 (optional: a
+                   floor runs without it)
+  LUXEIA_VERSION   this add-on's version, for the floor's status
+  LUXEIA_CODE      the "Luxeia set-up code" option: watched by Luxeia's update
+                   server (luxeia_site/watched.py); optional
+  LUXEIA_SERVER    the update server (https://updates.luxeia.co.uk)
+  LUXEIA_SUPERVISOR, LUXEIA_CORE_API  for the health report (luxeia_site/health.py):
+                   http://supervisor and http://supervisor/core/api on a NUC
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import sys
+from pathlib import Path
+
+from aiohttp import web
+
+from luxeia_site import SiteError, building_from_dict
+
+from .controller import Controller
+from .gateway import make_app
+from .ha import HA, HAError
+from .store import Store
+
+log = logging.getLogger("luxeia_floor")
+
+
+async def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    data = os.environ.get("LUXEIA_DATA", "/data")
+    floor = os.environ.get("LUXEIA_FLOOR", "")
+    # The building's layout, from Luxeia's admin page with this floor's own key (luxeia_site/layout.py);
+    # a site file given by hand (/config/site.json) wins
+    from luxeia_site.layout import Layout, restart
+    from luxeia_site.watched import from_env as watched_from_env
+
+    layout = Layout(Path(data), watched_from_env("floor", floor, lambda: ""), Path(os.environ.get("LUXEIA_SITE", "/config/site.json")))
+    try:
+        building, _ = await layout.first()
+    except (ValueError, KeyError, SiteError) as e:
+        log.error("The site file can't be used: %s", e)
+        return 1
+    if not any(f.id == floor for f in building.floors):
+        log.error("Floor '%s' isn't in %s", floor, building.key)
+        return 1
+
+    store = Store(data)
+    if os.environ.get("LUXEIA_SITE_KEY"):
+        try:
+            store.set_site_key(os.environ["LUXEIA_SITE_KEY"])
+        except ValueError as e:
+            log.error("The site key option can't be used: %s", e)
+            return 1
+    ha = HA(os.environ.get("LUXEIA_HA_URL", "ws://supervisor/core/websocket"), os.environ.get("SUPERVISOR_TOKEN", ""))
+    ctl = Controller(building, floor, store, ha)
+    ha.on_state = ctl.on_state
+    ctl.layout = layout
+    # A changed layout (a flat added on the admin page): this controller starts again with it
+    asyncio.create_task(layout.watch(lambda: restart("luxeia_floor")))
+
+    # No access log: a key in a mistyped address must never end up in one
+    runner = web.AppRunner(make_app(ctl), access_log=None)
+    await runner.setup()
+    await web.TCPSite(runner, "0.0.0.0", int(os.environ.get("LUXEIA_PORT", "8765"))).start()
+    log.info("Floor %s of %s: %d flats; gateway on port %s", floor, building.key, len(ctl.flats), os.environ.get("LUXEIA_PORT", "8765"))
+
+    asyncio.create_task(ctl.run())
+    # Minutes of what each flat was doing, for reports (usage.py)
+    from .usage import Usage
+
+    ctl.usage = Usage(os.path.join(data, "usage.db"))
+
+    async def record_usage():
+        while True:
+            await asyncio.sleep(60)
+            if ctl.ready:
+                try:
+                    ctl.usage.sample(ctl.views)
+                except Exception:
+                    log.exception("couldn't note this minute for reports")
+
+    asyncio.create_task(record_usage())
+    from luxeia_site.watched import from_env
+
+    ctl.watched = from_env("floor", floor, lambda: "up" if ctl.ha_ok else "down")
+    if ctl.watched:
+        asyncio.create_task(ctl.watched.run())
+        from luxeia_site.health import from_env as health_from_env
+
+        def own_state() -> dict:
+            return {"role": "floor", "ready": bool(ctl.ready and ctl.ha_ok), "flats": len(ctl.flats),
+                    "notFound": sum(1 for fe in ctl.entities.values() if fe.missing),
+                    **({"layout": layout.problem} if layout.problem else {})}
+
+        ctl.health = health_from_env(ctl.watched, own_state, ha.send)
+        asyncio.create_task(ctl.health.run(float(os.environ.get("LUXEIA_HEALTH_FIRST", "300"))))
+    if os.environ.get("LUXEIA_BUS"):
+        # Given by hand (an engineer's override): used as it is
+        from .bus import FloorBus
+
+        bus = FloorBus(ctl, os.environ["LUXEIA_BUS"], os.environ.get("LUXEIA_VERSION", ""))
+        asyncio.create_task(bus.run())
+        log.info("On the site bus at %s", os.environ["LUXEIA_BUS"].split("@")[-1])
+    elif ctl.watched:
+        # Joins the building's site bus by itself, with its set-up code (join.py)
+        asyncio.create_task(join_and_run(ctl, Path(data)))
+    else:
+        log.warning("Not on the site bus: put this floor's Luxeia set-up code in the add-on's configuration. Its flats keep running on their own")
+    wait = 5
+    while True:
+        try:
+            await ha.connect()
+            await ctl.load()
+            wait = 5
+            while ha.connected.is_set():
+                await asyncio.sleep(1)
+            log.warning("Lost the connection to Home Assistant; reconnecting")
+        except (HAError, OSError, asyncio.TimeoutError) as e:
+            log.warning("Home Assistant isn't answering (%s); trying again in %ss", e, wait)
+        ctl.ha_ok = False
+        ctl.ready = False
+        await ha.close()
+        await asyncio.sleep(wait)
+        wait = min(wait * 2, 60)
+
+
+async def join_and_run(ctl, data: Path) -> None:
+    """Joins (or uses what it was given before), goes on the site bus, and joins again if the
+    site bus keeps refusing it (a rebuilt facilities NUC with new passwords)."""
+    from .bus import FloorBus
+    from .join import Joiner
+
+    joiner = Joiner(data, ctl.floor, ctl.watched)
+    ctl.joiner = joiner
+    while True:
+        got = await joiner.join()
+        ctl.store.set_site_key(got["site_key"])
+        refused = asyncio.Event()
+        bus = FloorBus(ctl, got["bus"], os.environ.get("LUXEIA_VERSION", ""))
+        bus.on_refused = refused.set
+        task = asyncio.create_task(bus.run())
+        log.info("On the site bus at %s", got["bus"].split("@")[-1])
+        await refused.wait()
+        log.warning("The site bus keeps refusing this floor's sign-in: joining the building again")
+        bus.stop()
+        task.cancel()
+        joiner.forget()
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))
