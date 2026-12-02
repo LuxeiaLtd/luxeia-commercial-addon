@@ -1,9 +1,0 @@
-configuration:
-  floor:
-    name: Floor
-    description: This NUC's floor, as on Luxeia's admin page (for example 3).
-  luxeia_code:
-    name: Luxeia set-up code
-    description: This floor's code from Luxeia's admin page (Buildings). Another floor's is refused. Used once, then kept as this controller's key.
-network:
-  8765/tcp: Gateway for the flats' screens and the site controller
