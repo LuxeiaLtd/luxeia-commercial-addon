@@ -19,7 +19,7 @@ from luxeia_site import settings as site_settings
 from . import alerts, leak, policy, rules
 from .ha import HA, HAError
 from .mapping import FlatEntities, map_floor
-from .state import available, flat_state, parse_time, tenant_view
+from .state import available, flat_state, heating_kind, parse_time, tenant_view
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -28,6 +28,7 @@ TICK_SECONDS = 5
 GUARD_CHECK_SECONDS = 60
 PAIR_SECONDS = 15 * 60          # a screen's set-up code lasts this long, then it shows a new one
 PAIR_MAX_WAITING = 40           # set-up codes waiting at once, per floor
+PAIR_PER_SOURCE = 4             # of those, from one address: a new one replaces its oldest
 PAIR_LETTERS = "ACDEFGHJKMNPQRTUVWXY34679"  # nothing mistakable (no 0/O, 1/I/L, 2/Z, 5/S, 8/B)
 REGISTRY_EVENTS = ("area_registry_updated", "device_registry_updated", "entity_registry_updated")
 REGISTRY_WAIT = 10   # registry changes come in bursts (an installer moving devices): wait for them to stop
@@ -417,13 +418,14 @@ class Controller:
         flat, fe, rec = self.flats[fid], self.entities[fid], self.store.flats[fid]
         # Heating
         target = rules.heating_target(rec, self.settings)
-        if flat.heating == "climate" and available(self.states, fe.climate):
+        kind = heating_kind(flat, fe)
+        if kind == "climate" and available(self.states, fe.climate):
             st = self.states[fe.climate]
             if st.get("state") == "off":
                 await self._send((fe.climate + "#mode", "heat"), lambda: self.ha.call("climate", "set_hvac_mode", fe.climate, hvac_mode="heat"))
             if (st.get("attributes") or {}).get("temperature") != target:
                 await self._send((fe.climate, target), lambda: self.ha.call("climate", "set_temperature", fe.climate, temperature=target))
-        elif flat.heating == "relay" and available(self.states, fe.heating_switch):
+        elif kind == "relay" and available(self.states, fe.heating_switch):
             t = self.states.get(fe.temperature) or {}
             try:
                 current = float(t.get("state"))
@@ -475,14 +477,20 @@ class Controller:
         most every 10 minutes) so a restart doesn't forget it. And when water was
         last drawn at all, for flushing little-used outlets (docs/maintenance.md),
         counted from when the controller first saw the flat."""
-        if (st["water"].get("flow") or 0) > 0 or not rec.get("last_flow"):
-            rec["last_flow"] = now
-            if now - rec.get("flow_saved", 0) >= 600:
-                rec["flow_saved"] = now
-                self.store.save()
-        st["water"]["last_flow"] = rec["last_flow"]
-        alive = st["environment"].get("presence") is True or (st["water"].get("flow") or 0) > 0
-        if rec.get("occupied"):
+        water = st.get("water") or {}
+        env = st.get("environment") or {}
+        metered = "flow" in water and self.entities.get(st["flat"]) is not None and bool(self.entities[st["flat"]].water_flow)
+        if metered:  # only a flat with a water meter can say when water was last drawn
+            if (water.get("flow") or 0) > 0 or not rec.get("last_flow"):
+                rec["last_flow"] = now
+                if now - rec.get("flow_saved", 0) >= 600:
+                    rec["flow_saved"] = now
+                    self.store.save()
+            water["last_flow"] = rec["last_flow"]
+        # The welfare check needs something that can see life: a presence sensor or a water meter
+        sees_life = "presence" in env or metered
+        alive = env.get("presence") is True or (metered and (water.get("flow") or 0) > 0)
+        if rec.get("occupied") and sees_life:
             if not rec.get("life_tenancy"):
                 rec["life_tenancy"], rec["last_life"] = True, now
                 self.store.save()
@@ -532,13 +540,19 @@ class Controller:
             self._refresh(fid, now)
 
     # --- setting up a flat's screen (docs/apps.md › In-flat screen) -------------------
-    def new_pairing(self) -> dict | None:
+    def new_pairing(self, source: str = "") -> dict | None:
         """A screen with no key asks for a set-up code to show; facilities type
-        it in (or scan its QR) for a flat. None if too many are waiting."""
+        it in (or scan its QR) for a flat. None if too many are waiting. One
+        address keeps only its newest few, so nobody can use up every place
+        by asking over and over (a screen asks again only once its code ends)."""
         import secrets as _s
 
         now = self.clock()
         self.pairings = {t: p for t, p in self.pairings.items() if p["expires"] > now or p.get("key")}
+        # Oldest first by the order they were made (several in the same second have the same expiry)
+        mine = sorted((p.get("n", 0), t) for t, p in self.pairings.items() if not p.get("key") and p.get("source") == source)
+        for _, t in mine[:max(0, len(mine) - PAIR_PER_SOURCE + 1)]:
+            self.pairings.pop(t, None)
         if sum(1 for p in self.pairings.values() if not p.get("key")) >= PAIR_MAX_WAITING:
             return None
         codes = {p["code"] for p in self.pairings.values()}
@@ -547,7 +561,8 @@ class Controller:
             if code not in codes:
                 break
         token = _s.token_urlsafe(32)
-        self.pairings[token] = {"code": code, "expires": now + PAIR_SECONDS}
+        self._pair_n = getattr(self, "_pair_n", 0) + 1
+        self.pairings[token] = {"code": code, "expires": now + PAIR_SECONDS, "source": source, "n": self._pair_n}
         site = self.building.site_controller_url
         return {"token": token, "code": f"{code[:3]}-{code[3:]}", "expires": now + PAIR_SECONDS,
                 "url": f"{site}#/pair/{self.floor}/{code}" if site else ""}
@@ -601,6 +616,9 @@ class Controller:
             return {"ok": False, "error": "That flat isn't on this floor."}
         rec = self.store.flats[fid]
         now = self.clock()
+        lacking = self._lacking(fid, command)
+        if lacking:
+            return {"ok": False, "error": lacking}
         changes, actions, error = policy.check(command, body, role, rec, flat, self.settings, now)
         reason = str((body or {}).get("reason") or "")[:200]
         if error:
@@ -619,7 +637,7 @@ class Controller:
             if a[0] == "light":
                 problem = await self._light(fid, a[1], a[2]) or problem
             elif a[0] == "lights_all":
-                for c in range(len(flat.lights)):
+                for c in range(len(self.entities[fid].lights) if fid in self.entities else 0):
                     problem = await self._light(fid, c, a[1]) or problem
             elif a[0] == "screen_pair":
                 err = self.claim_pairing(fid, a[1])
@@ -644,6 +662,20 @@ class Controller:
         await self._reconcile(fid, now)
         self._refresh(fid, now)
         return {"ok": not problem, **({"error": problem} if problem else {})}
+
+    def _lacking(self, fid: str, command: str) -> str:
+        """A command for a device this flat doesn't have, said plainly ('' if it has it)."""
+        fe = self.entities.get(fid)
+        part = command.split(".")[0]
+        if part == "lights" and not (fe and fe.lights):
+            return "This flat has no lights the system can switch."
+        if part == "heating" and not (fe and heating_kind(self.flats[fid], fe)):
+            return "This flat has no heating the system can set."
+        if part == "ventilation" and not (fe and fe.ventilation):
+            return "This flat has no ventilation the system can run."
+        if part == "water" and not (fe and fe.valve):
+            return "This flat has no water valve the system can turn."
+        return ""
 
     async def _light(self, fid: str, circuit: int, on: bool) -> str:
         fe = self.entities.get(fid)

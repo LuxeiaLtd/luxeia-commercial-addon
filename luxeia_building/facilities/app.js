@@ -10,6 +10,58 @@ const watts = (v) => (v == null ? '–' : `${Math.round(v)} W`);
 const MODES = { background: 'Low', normal: 'Normal', boost: 'Boost' };
 const can = (right) => !!(s.me && s.me.rights.includes(right));
 const CLOSED = new Set(['done', 'cancelled']);
+// The page's icons (the sprite in index.html)
+const ico = (name) => `<svg class="ico" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+const icoSq = (name, tone = '') => `<span class="ico-sq${tone ? ` ico-sq--${tone}` : ''}" aria-hidden="true">${ico(name)}</span>`;
+const initials = (name) => String(name || '?').replace(/\(.*?\)/g, '').trim().split(/\s+/).slice(0, 2).map((w) => w[0] || '').join('').toUpperCase() || '?';
+// Where each page sits in the menu: its group, icon, and the page it's under (for the top bar)
+const PLACES = {
+  alerts: ['Today', 'bell'], flats: ['Today', 'building'], flat: ['Today', 'building', 'flats', 'Flats'], pair: ['Today', 'building', 'flats', 'Flats'],
+  jobs: ['Work', 'wrench'], job: ['Work', 'wrench', 'jobs', 'Jobs'], maintenance: ['Work', 'calendar'], commissioning: ['Work', 'clipboard'],
+  commission: ['Work', 'clipboard', 'commissioning', 'Commissioning'], tenancies: ['Residents', 'key'], messages: ['Residents', 'message'],
+  devices: ['Building', 'cpu'], policies: ['Building', 'sliders'], reports: ['Building', 'chart'], log: ['Building', 'history'],
+  staff: ['Team', 'users'], support: ['Team', 'help'], settings: ['Team', 'gear'], more: ['', 'more'],
+};
+// A card's heading gets the icon square for what it's about (every card, so they all look alike)
+const HEAD_ICONS = [
+  [/stands out|finding/i, 'alert'], [/showing|starting|ended|sent/i, 'message'], [/acting|by itself|automatic/i, 'bolt'], [/snooz|mute/i, 'pause'],
+  [/water|leak|flush/i, 'drop'], [/heat|temperature|frost/i, 'thermo'], [/ventilation|air/i, 'wind'], [/light/i, 'bulb'],
+  [/screen/i, 'monitor'], [/tenant|phone app|invite/i, 'phone'], [/power|electric|energy/i, 'bolt'], [/inside/i, 'thermo'],
+  [/job/i, 'wrench'], [/recent|log|history/i, 'history'], [/phone|alert|escalat/i, 'bell'], [/update/i, 'refresh'],
+  [/setting|option/i, 'sliders'], [/role|staff|people|team/i, 'users'], [/import|spreadsheet/i, 'upload'], [/move|turnover|tenanc/i, 'key'],
+  [/message/i, 'message'], [/device|firmware|batter/i, 'cpu'], [/commission|sign|check|test/i, 'clipboard'], [/maintenance|register|due/i, 'calendar'],
+  [/polic/i, 'sliders'], [/report|figure|cost|money|£/i, 'chart'], [/support|help|luxeia/i, 'help'], [/floor|building|flat/i, 'building'],
+];
+const TILE_ICONS = [
+  [/overdue|late/i, 'clock'], [/due soon/i, 'calendar'], [/not recorded/i, 'clipboard'], [/flush|water|litre/i, 'drop'],
+  [/batter/i, 'bolt'], [/signed off/i, 'check'], [/need a look|attention|problem/i, 'alert'], [/now|kw|electric|energy|today/i, 'bolt'],
+  [/avoidable|cost|£|spend/i, 'pound'], [/occup|tenanc/i, 'key'], [/alert/i, 'bell'], [/comfort|temperature|heat/i, 'thermo'],
+  [/the building/i, 'building'], [/floors/i, 'layers'],
+];
+function decorate(root) {
+  // A page's own buttons (Add someone, Send a message) sit beside its title, as in Luxeia's other tools
+  const head = root.querySelector('.toolbar--head');
+  if (head) { $('page-actions').replaceChildren(...head.childNodes); head.remove(); }
+  for (const h of root.querySelectorAll('.card > h2, .quiet__head')) {
+    if (h.querySelector('.ico-sq')) continue;
+    const words = h.textContent;
+    const hit = HEAD_ICONS.find(([re]) => re.test(words));
+    h.insertAdjacentHTML('afterbegin', icoSq(hit ? hit[1] : 'layers'));
+  }
+  // Every figure tile gets its icon square too
+  for (const l of root.querySelectorAll('.tile__label')) {
+    if (l.querySelector('.ico-sq')) continue;
+    const tile = l.closest('.tile');
+    const hit = TILE_ICONS.find(([re]) => re.test(l.textContent)) || HEAD_ICONS.find(([re]) => re.test(l.textContent));
+    const tone = tile && tile.classList.contains('tile--bad') ? 'red' : tile && tile.classList.contains('tile--warn') ? 'amber' : '';
+    l.insertAdjacentHTML('afterbegin', icoSq(hit ? hit[1] : 'chart', tone));
+  }
+  for (const e of root.querySelectorAll('.card.empty')) {
+    if (e.querySelector('.ico-sq')) continue;
+    const bad = /n't|not |can't|couldn't/i.test(e.textContent);
+    e.insertAdjacentHTML('afterbegin', icoSq(bad ? 'alert' : 'check', bad ? 'amber' : 'green'));
+  }
+}
 
 const s = {
   me: null,
@@ -234,7 +286,14 @@ function render(full = true) {
     a.classList.toggle('is-current', cur);
     if (cur) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
-  $('clock').textContent = s.b ? `${time(now())} · ${day(now())}` : '';
+  // A menu group's label shows only if this person has a page in it
+  for (const g of document.querySelectorAll('.nav__group')) {
+    let n = g.nextElementSibling, any = false;
+    while (n && !n.classList.contains('nav__group')) { if (n.classList.contains('nav__item') && !n.hidden && !n.classList.contains('nav__item--phone')) any = true; n = n.nextElementSibling; }
+    g.hidden = !any;
+  }
+  $('clock').innerHTML = s.b ? `<strong>${esc(time(now()))}</strong><span>${esc(new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: tz() }).format(now()))}</span>` : '';
+  $('top-new').hidden = !can('jobs.manage') || page === 'jobs';
   $('conn').textContent = s.live === 'down' ? "Reconnecting to the building…" : s.b && !s.b.bus ? 'The site bus is reconnecting…' : '';
   const reds = s.b ? s.b.alerts.filter((a) => a.level === 'red' && !a.quiet).length : 0;
   const all = s.b ? s.b.alerts.filter((a) => !a.quiet).length : 0;
@@ -254,6 +313,7 @@ function render(full = true) {
   $('back').setAttribute('aria-label', page === 'job' ? 'Back to jobs' : page === 'commission' ? 'Back to commissioning' : 'Back to all flats');
   if (!s.b) { $('title').textContent = 'Opening…'; $('page').innerHTML = ''; return; }
   if (!full) return;
+  $('page-actions').replaceChildren();
   const keepFocus = document.activeElement && document.activeElement.id;
   if (page === 'flats') flatsPage();
   else if (page === 'flat') flatPage(id);
@@ -274,7 +334,17 @@ function render(full = true) {
   else if (page === 'more') morePage();
   else if (page === 'pair') pairPage(id, location.hash.split('/')[3] || '');
   else alertsPage();
+  crumbs(page);
+  decorate($('page'));
   if (keepFocus && $(keepFocus)) $(keepFocus).focus();
+}
+
+// The top bar: the menu group, the page it's under (if any) and this page
+function crumbs(page) {
+  const [group, icon, parent, parentName] = PLACES[page] || PLACES.alerts;
+  const sep = '<svg class="ico crumbs__sep" aria-hidden="true"><use href="#i-chev-right"/></svg>';
+  const here = $('title').textContent;
+  $('crumbs').innerHTML = `${ico(icon)}${group ? `<span>${esc(group)}</span>${sep}` : ''}${parent ? `<a href="#/${parent}">${esc(parentName)}</a>${sep}` : ''}<span class="crumbs__here">${esc(here)}</span>`;
 }
 
 // What the reports page needs from the app
@@ -282,8 +352,8 @@ const REPORTS = {
   api, tz, today: todayISO,
   page: () => route().page,
   buildingName: () => (s.b ? s.b.building.name : ''),
-  setTitle: (t) => { $('title').textContent = t; },
-  setPage: (html) => { $('page').innerHTML = html; },
+  setTitle: (t) => { $('title').textContent = t; crumbs('reports'); },
+  setPage: (html) => { $('page').innerHTML = html; decorate($('page')); },
 };
 
 const NO_MUTE = new Set(['leak', 'water_off', 'floor_offline', 'valve_offline', 'flood_unplugged', 'leak_guard', 'water_running']);
@@ -301,11 +371,26 @@ function alertsPage() {
   const quiet = s.b.alerts.filter((a) => a.quiet);
   const mutesAlone = (s.b.mutes || []).filter((m) => !s.b.alerts.some((a) => a.flat === m.flat && a.id === m.kind));
   const reds = live.filter((a) => a.level === 'red').length;
+  // The building at a glance (as Luxeia's other tools open on their figures)
+  const floorsUp = s.b.floors.filter((f) => f.online).length;
+  const occ = Object.values(s.b.occupancy || {});
+  const openJobs = s.j ? s.j.jobs.filter((j) => !CLOSED.has(j.status)) : null;
+  const lateJobs = openJobs ? openJobs.filter(overdue).length : 0;
+  const stat = (icon, tone, label, value, sub, href) => `<${href ? `a href="${href}"` : 'div'} class="stat${tone ? ` stat--${tone}` : ''}">
+      <span class="stat__head">${icoSq(icon, tone)}${esc(label)}</span><span class="stat__value">${esc(value)}</span><span class="stat__sub">${esc(sub)}</span></${href ? 'a' : 'div'}>`;
+  const stats = `<div class="stats">
+      ${stat('alert', reds ? 'red' : '', 'Need someone now', reds, reds ? 'urgent: deal with these first' : 'nothing urgent')}
+      ${stat('bell', live.length - reds ? 'amber' : '', 'To look at', live.length - reds, quiet.length ? `${quiet.length} snoozed or muted` : 'when you have a moment')}
+      ${stat('signal', floorsUp < s.b.floors.length ? 'amber' : '', 'Floors answering', `${floorsUp} of ${s.b.floors.length}`, floorsUp < s.b.floors.length ? 'flats keep running by themselves' : 'every floor on the site bus')}
+      ${stat('building', '', 'Flats occupied', `${occ.filter(Boolean).length} of ${occ.length}`, `${occ.length - occ.filter(Boolean).length} empty`, '#/flats')}
+      ${openJobs ? stat('wrench', lateJobs ? 'red' : '', 'Open jobs', openJobs.length, lateJobs ? `${lateJobs} overdue` : 'none overdue', '#/jobs') : ''}
+    </div>`;
   const top = !live.length
     ? `<div class="card empty"><strong>Nothing needs you</strong>${quiet.length ? 'Apart from what\'s snoozed or muted below, every' : 'Every'} flat and floor is running as it should.</div>`
     : `<p class="lede">${reds ? `${reds} need${reds === 1 ? 's' : ''} someone now` : 'Nothing urgent'}${live.length > reds ? ` · ${live.length - reds} to look at` : ''}</p>`
     + live.map((a) => `<div class="alert alert--${a.level}">
         <span class="alert__bar"></span>
+        ${icoSq(a.level === 'red' ? 'alert' : 'bell', a.level === 'red' ? 'red' : 'amber')}
         <div>
           <div class="alert__text">${esc(a.text)}</div>
           <div class="alert__where">${a.flat ? `Flat ${esc(a.flat)} · ` : ''}Floor ${esc(a.floor)}${a.since ? ` · ${esc(ago(a.since))}` : ''}</div>
@@ -330,7 +415,7 @@ function alertsPage() {
         <div class="muted small">Muted until ${esc(dateText(m.until))} by ${esc(m.by)}: “${esc(m.reason)}” (not showing now)</div></div>
         ${can('settings') ? `<button type="button" class="btn" data-act="alert-unmute" data-id="${esc(m.id)}">Unmute</button>` : ''}</div>`).join('')}
     </section>` : '';
-  $('page').innerHTML = top + quietHtml;
+  $('page').innerHTML = (can('view') ? stats : '') + top + quietHtml;
 }
 
 async function alertsClick(act, el) {
@@ -690,7 +775,9 @@ function flatPage(fid) {
   const tenancy = (s.b.tenancies || []).find((t) => t.flat === fid && t.start <= todayISO() && todayISO() <= t.end);
   const h = st.heating, v = st.ventilation, w = st.water, env = st.environment || {}, p = st.power || {};
   const pend = (k) => (s.pending.has(`${fid}:${k}`) ? ' is-pending' : '');
-  const waterOff = w.valve === 'closed' || w.latched || w.closed_by_facilities;
+  const waterOff = w && (w.valve === 'closed' || w.latched || w.closed_by_facilities);
+  const devs = st.devices || [];
+  const hasScreen = st.screen || devs.some((d) => d.type === 'shelly_wall_display');
   const flatAlerts = (st.alerts || []).map((a) => `<div class="alert alert--${a.level}"><span class="alert__bar"></span><div><div class="alert__text">${esc(a.text)}</div><div class="alert__do">${esc(a.do)}</div></div></div>`).join('');
   $('page').innerHTML = `
     <div class="chips">
@@ -701,52 +788,59 @@ function flatPage(fid) {
     </div>
     ${flatAlerts}
     <div class="cards">
-      <section class="card" aria-labelledby="c-water"><h2 id="c-water">Water</h2>
+      ${!devs.length ? '<section class="card"><h2>Devices</h2><p class="note">No devices yet. Put the flat\'s devices in its area in its floor\'s Home Assistant: they show here by themselves.</p></section>' : ''}
+      ${!w ? '' : `<section class="card" aria-labelledby="c-water"><h2 id="c-water">Water</h2>
         ${w.latched ? `<p class="note note--red">${w.leak ? 'The sensor under the shower is wet. Dry it before turning the water back on.' : 'Off after a leak. The sensor is dry now.'}</p>` : ''}
-        <dl class="facts"><dt>Valve</dt><dd>${esc({ open: 'On', closed: 'Off', opening: 'Turning on…', closing: 'Turning off…' }[w.valve] || 'Not responding')}</dd>
-          <dt>Leak sensor</dt><dd>${w.leak ? 'Wet' : 'Dry'}${w.sensor_battery != null ? ` · battery ${Math.round(w.sensor_battery)}%` : ''}</dd>
-          <dt>Flow</dt><dd>${w.flow == null ? '–' : `${w.flow} L/min`}</dd></dl>
-        ${!can('water') ? '' : `<div class="actions">${waterOff
+        <dl class="facts">${w.valve == null ? '' : `<dt>Valve</dt><dd>${esc({ open: 'On', closed: 'Off', opening: 'Turning on…', closing: 'Turning off…' }[w.valve] || 'Not responding')}</dd>`}
+          ${w.sensor ? `<dt>Leak sensor</dt><dd>${w.leak ? 'Wet' : 'Dry'}${w.sensor_battery != null ? ` · battery ${Math.round(w.sensor_battery)}%` : ''}</dd>` : ''}
+          ${w.meter ? `<dt>Flow</dt><dd>${w.flow == null ? '–' : `${w.flow} L/min`}</dd>` : ''}</dl>
+        ${!can('water') || w.valve == null ? '' : `<div class="actions">${waterOff
           ? `<button type="button" class="btn btn--gold${pend('water')}" data-act="water-on">Turn the water back on</button>`
           : `<button type="button" class="btn btn--red${pend('water')}" data-act="water-off">Turn the water off</button>`}</div>`}
-      </section>
-      <section class="card" aria-labelledby="c-heat"><h2 id="c-heat">Heating</h2>
+      </section>`}
+      ${!h ? '' : `<section class="card" aria-labelledby="c-heat"><h2 id="c-heat">Heating</h2>
         <dl class="facts"><dt>Now</dt><dd>${esc(deg(h.current))}</dd><dt>Set to</dt><dd>${esc(deg(h.target))}${h.heating ? ' · heating' : ''}</dd>
           <dt>Tenant can choose</dt><dd>${h.override && h.override.target != null ? 'No: set by you' : `${esc(deg(h.min))} to ${esc(deg(h.max))}`}</dd>
-          ${h.online ? '' : '<dt>Radiator</dt><dd>Not responding</dd>'}</dl>
+          ${h.online ? '' : '<dt>Heating</dt><dd>Not responding</dd>'}</dl>
         ${!can('control') ? '' : `<div class="actions">
           <button type="button" class="btn${pend('heat')}" data-act="heat-fixed">Set a temperature</button>
           <button type="button" class="btn${pend('heat')}" data-act="heat-max">Set a maximum</button>
           ${h.override ? `<button type="button" class="btn${pend('heat')}" data-act="heat-clear">Give control back</button>` : ''}
         </div>`}
-      </section>
-      <section class="card" aria-labelledby="c-air"><h2 id="c-air">Ventilation</h2>
+      </section>`}
+      ${!v ? '' : `<section class="card" aria-labelledby="c-air"><h2 id="c-air">Ventilation</h2>
         <dl class="facts"><dt>Running</dt><dd>${v.online ? esc(MODES[v.mode] || v.mode || '–') : 'Not responding'}${v.boost_until ? ` · boost until ${esc(time(new Date(v.boost_until * 1000)))}` : ''}</dd>
           <dt>Set by</dt><dd>${v.override ? 'You' : st.occupied ? 'The tenant' : 'The empty-flat setting'}</dd></dl>
         ${!can('control') ? '' : `<div class="actions">
           <button type="button" class="btn${pend('air')}" data-act="air-set">Set the ventilation</button>
           ${v.override ? `<button type="button" class="btn${pend('air')}" data-act="air-clear">Give control back</button>` : ''}
         </div>`}
-      </section>
-      <section class="card" aria-labelledby="c-lights"><h2 id="c-lights">Lights</h2>
+      </section>`}
+      ${!(st.lights || []).length ? '' : `<section class="card" aria-labelledby="c-lights"><h2 id="c-lights">Lights</h2>
         <div class="toggles">${st.lights.map((l) => `<button type="button" class="toggle${pend(`light:${l.circuit}`)}" data-act="light" data-circuit="${l.circuit}" aria-pressed="${l.on ? 'true' : 'false'}"${can('control') ? '' : ' disabled'}>
           <span>${esc(l.name)}</span><span class="toggle__state">${l.on === null ? 'Not responding' : l.on ? 'On' : 'Off'}</span></button>`).join('')}</div>
-        ${can('control') ? `<button type="button" class="btn${pend('lights')}" data-act="lights-off">All off</button>` : ''}
-      </section>
-      <section class="card" aria-labelledby="c-screen"><h2 id="c-screen">Screen</h2>
+        ${can('control') && st.lights.length > 1 ? `<button type="button" class="btn${pend('lights')}" data-act="lights-off">All off</button>` : ''}
+      </section>`}
+      ${!hasScreen ? '' : `<section class="card" aria-labelledby="c-screen"><h2 id="c-screen">Screen</h2>
         <p class="note">${st.screen ? 'Set up. It shows "This flat is empty" when nobody lives here, and comes back by itself with the next tenancy.' : 'Not set up yet. The screen shows a code to type in here.'}</p>
         ${!can('screens') ? '' : `<div class="actions">
           <button type="button" class="btn${st.screen ? '' : ' btn--gold'}${pend('screen')}" data-act="screen-pair">${st.screen ? 'Set up a replacement' : 'Set up its screen'}</button>
           ${st.screen ? `<button type="button" class="btn btn--red${pend('screen')}" data-act="screen-stop">Stop this screen</button>` : ''}
         </div>`}
-      </section>
+      </section>`}
       ${tenantAppCard(tenancy)}
-      <section class="card" aria-labelledby="c-env"><h2 id="c-env">Inside and power</h2>
-        <dl class="facts"><dt>Temperature</dt><dd>${esc(deg(env.temperature))}</dd><dt>Humidity</dt><dd>${env.humidity == null ? '–' : `${Math.round(env.humidity)}%`}</dd>
-          ${st.occupied ? '' : `<dt>Someone in</dt><dd>${env.presence ? 'Yes' : 'No'}</dd>`}
-          <dt>Whole flat</dt><dd>${esc(watts(p.whole_flat))}</dd><dt>Sockets</dt><dd>${esc(watts(p.sockets))}</dd>
-          ${Object.entries(p.appliances || {}).map(([k, val]) => `<dt>${esc(k.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()))}</dt><dd>${esc(watts(val))}</dd>`).join('')}</dl>
-      </section>
+      ${(() => {
+        // Only the readings and meters this flat has
+        const rows = [];
+        if ('temperature' in env) rows.push(`<dt>Temperature</dt><dd>${esc(deg(env.temperature))}</dd>`);
+        if ('humidity' in env) rows.push(`<dt>Humidity</dt><dd>${env.humidity == null ? '–' : `${Math.round(env.humidity)}%`}</dd>`);
+        if ('co2' in env) rows.push(`<dt>CO₂</dt><dd>${env.co2 == null ? '–' : `${Math.round(env.co2)} ppm`}</dd>`);
+        if ('presence' in env && !st.occupied) rows.push(`<dt>Someone in</dt><dd>${env.presence ? 'Yes' : 'No'}</dd>`);
+        if ('whole_flat' in p) rows.push(`<dt>Whole flat</dt><dd>${esc(watts(p.whole_flat))}</dd>`);
+        if ('sockets' in p) rows.push(`<dt>Sockets</dt><dd>${esc(watts(p.sockets))}</dd>`);
+        for (const [k, val] of Object.entries(p.appliances || {})) rows.push(`<dt>${esc(k.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()))}</dt><dd>${esc(watts(val))}</dd>`);
+        return rows.length ? `<section class="card" aria-labelledby="c-env"><h2 id="c-env">Inside and power</h2><dl class="facts">${rows.join('')}</dl></section>` : '';
+      })()}
       ${flatJobsCard(fid)}
       <section class="card" aria-labelledby="c-log"><h2 id="c-log">Recent</h2><ul class="loglist" id="flat-log">${
         s.flatLog && s.flatLog.fid === fid ? (s.flatLog.entries.slice(0, 12).map(logLine).join('') || '<li>Nothing yet.</li>') : '<li>Loading…</li>'}</ul></section>
@@ -822,8 +916,8 @@ function tenanciesPage() {
     .sort((a, b) => a.flat.localeCompare(b.flat, undefined, { numeric: true }) || a.start.localeCompare(b.start));
   $('page').innerHTML = `<p class="lede">A flat is occupied while a tenancy covers today; its screen and the tenant's access follow.</p>
     ${importCard()}
-    <div class="toolbar"><label><span class="sr">Find</span> <input id="tfilter" type="search" placeholder="Find a flat or reference" value="${esc(s.tfilter || '')}" aria-label="Find a flat or reference"></label>
-      <span class="toolbar__end"><button type="button" class="btn" data-act="t-moveout">Move flats out</button><button type="button" class="btn" data-act="t-import">Import from a spreadsheet</button><button type="button" class="btn btn--gold" data-act="tenancy-add">Add a tenancy</button></span></div>
+    <div class="toolbar toolbar--head"><button type="button" class="btn" data-act="t-moveout">Move flats out</button><button type="button" class="btn" data-act="t-import">${ico('upload')}Import from a spreadsheet</button><button type="button" class="btn btn--gold" data-act="tenancy-add">${ico('plus')}Add a tenancy</button></div>
+    <div class="toolbar"><label><span class="sr">Find</span> <input id="tfilter" type="search" placeholder="Find a flat or reference" value="${esc(s.tfilter || '')}" aria-label="Find a flat or reference"></label></div>
     ${list.length ? `<table class="table"><thead><tr><th>Flat</th><th>Reference</th><th>From</th><th>To</th><th></th><th>App</th><th></th></tr></thead><tbody>
       ${list.map((t) => `<tr><td><a href="#/flat/${encodeURIComponent(t.flat)}">${esc(t.flat)}</a></td><td>${esc(t.ref)}</td><td>${esc(dateText(t.start))}</td><td>${esc(dateText(t.end))}</td>
         <td>${esc(tenancyStatus(t))}</td><td>${esc(appShort(t))}</td><td><button type="button" class="link" data-act="tenancy-edit" data-id="${esc(t.id)}" aria-label="Change tenancy ${esc(t.ref)}">Change</button></td></tr>`).join('')}
@@ -945,7 +1039,7 @@ function messagesPage() {
       <p class="msg__text">${esc(m.text)}</p>
       <div class="msg__foot"><span class="who">Sent by ${esc(m.by)} · ${esc(when(m.at))}</span>${m.status !== 'ended' ? `<button type="button" class="btn btn--quiet-red" data-act="msg-end" aria-label="Take down the message to ${esc(toWords(m.to))}">Take it down</button>` : ''}</div></li>`;
   $('page').innerHTML = `<p class="lede">Messages show on the flats' screens until their end time; a tenant taps one to read it all. Important ones stay up until they end.</p>
-    <div class="toolbar"><span></span><span class="toolbar__end"><button type="button" class="btn btn--gold" data-act="msg-new">Send a message</button></span></div>
+    <div class="toolbar toolbar--head"><button type="button" class="btn btn--gold" data-act="msg-new">${ico('plus')}Send a message</button></div>
     ${groups.map(([k, label]) => { const l = s.msgs.messages.filter((m) => m.status === k).slice(0, k === 'ended' ? 20 : undefined); return k !== 'ended' || l.length ? `<section class="card" aria-labelledby="m-${k}"><h2 id="m-${k}">${label}${l.length ? ` <span class="count">${l.length}</span>` : ''}</h2>
       ${l.length ? `<ul class="msgs">${l.map(row).join('')}</ul>` : `<p class="note">${k === 'showing' ? 'No messages on the screens right now.' : 'None.'}</p>`}</section>` : ''; }).join('')}`;
 }
@@ -1109,6 +1203,31 @@ async function settingsPage() {
       ${s.settings.schema.filter((x) => x.group === g).map(fieldFor).join('')}</section>`).join('')}
     <div class="actions"><button type="button" class="btn btn--gold" data-act="save-settings">Save building settings</button>
       <button type="button" class="btn" data-act="reset-settings">Back to the defaults</button></div>`;
+  sectionsAside($('page'));
+}
+
+// A long page of cards (Settings) gets its sections listed down the side, as Luxeia's other tools do
+function sectionsAside(page) {
+  const lede = page.querySelector(':scope > .lede');
+  const body = document.createElement('div');
+  body.className = 'settings-main';
+  for (const el of [...page.children]) if (el !== lede) body.appendChild(el);
+  const heads = [...body.querySelectorAll('.settings-card > h2[id]')];
+  const aside = document.createElement('nav');
+  aside.className = 'settings-nav';
+  aside.setAttribute('aria-label', 'Sections of this page');
+  aside.innerHTML = `<p class="settings-nav__head">On this page</p>${heads.map((h) => `<a href="#/settings" data-to="${esc(h.id)}">${esc(h.textContent.trim())}</a>`).join('')}`;
+  aside.addEventListener('click', (e) => {
+    const a = e.target.closest('[data-to]');
+    if (!a) return;
+    e.preventDefault();
+    const h = document.getElementById(a.dataset.to);
+    if (h) h.closest('section').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+  });
+  const wrap = document.createElement('div');
+  wrap.className = 'settings-layout';
+  wrap.append(aside, body);
+  page.appendChild(wrap);
 }
 
 // --- jobs (docs/staff-and-jobs.md) ---------------------------------------------------
@@ -1420,10 +1539,10 @@ async function staffPage() {
   const owner = s.me.role === 'owner';
   const groups = [...new Set(st.rights.map((r) => r.group))];
   $('page').innerHTML = `<p class="lede">Everyone has their own account. What they can do comes from their role; their floors limit where. Contractors only see the flats of the jobs they're given, between their dates.</p>
-    <div class="toolbar"><span></span><button type="button" class="btn btn--gold" data-act="staff-add">Add someone</button></div>
+    <div class="toolbar toolbar--head"><button type="button" class="btn btn--gold" data-act="staff-add">${ico('plus')}Add someone</button></div>
     <div class="table-wrap"><table class="table staff-table"><thead><tr><th scope="col">Name</th><th scope="col">Role</th><th scope="col">Floors</th><th scope="col">Access</th><th scope="col">Last signed in</th><th scope="col"><span class="sr">Change</span></th></tr></thead><tbody>
       ${st.people.map((p) => `<tr class="${p.status !== 'active' ? 'is-off' : ''}">
-        <td><strong>${esc(p.name)}</strong>${p.company ? ` · ${esc(p.company)}` : ''}<div class="muted small">${esc(p.email)}</div></td>
+        <td><div class="person"><span class="avatar avatar--sm" aria-hidden="true">${esc(initials(p.name))}</span><div><span class="person__name">${esc(p.name)}</span>${p.company ? ` · ${esc(p.company)}` : ''}<span class="person__sub">${esc(p.email)}</span></div></div></td>
         <td>${esc(p.role_label)}</td><td>${esc(scopeText(p.scope))}</td>
         <td>${esc(accessText(p))}${p.access && p.status === 'active' ? `<div class="muted small">${esc(p.access)}</div>` : ''}</td>
         <td>${p.last ? esc(when(p.last)) : 'Never'}</td>
@@ -1510,7 +1629,7 @@ async function changePassword(forced = false) {
 function morePage() {
   $('title').textContent = 'More';
   const items = [...document.querySelectorAll('.nav__item--wide')].filter((a) => !a.hidden);
-  $('page').innerHTML = `<div class="card more">${items.map((a) => `<a class="more__item" href="${a.getAttribute('href')}">${esc(a.textContent.trim())}</a>`).join('')}</div>
+  $('page').innerHTML = `<div class="card more">${items.map((a) => `<a class="more__item" href="${a.getAttribute('href')}">${ico((PLACES[a.dataset.page] || [])[1] || 'layers')}${esc(a.textContent.trim())}</a>`).join('')}</div>
     <div class="card more"><p class="note">Signed in as <strong>${esc(s.me.name)}</strong> · ${esc(s.me.role_label)}${s.me.scope.length ? ` · ${esc(scopeText(s.me.scope))}` : ''}</p>
       <button type="button" class="more__item" data-act="change-password">Change your password</button>
       <button type="button" class="more__item" data-act="sign-out">Sign out</button></div>`;
@@ -1722,7 +1841,7 @@ document.addEventListener('click', async (e) => {
     const v = await ask({ title: `Turn off flat ${fid}'s water?`, fields: [reasonField], ok: 'Turn it off', danger: true, check: needReason });
     if (v) await command(fid, 'water.close', { reason: v.reason }, `${fid}:water`);
   } else if (act === 'water-on') {
-    if (st.water.leak) { toast('The sensor under the shower is still wet. Dry it first.'); return; }
+    if (st.water && st.water.leak) { toast('The sensor under the shower is still wet. Dry it first.'); return; }
     const v = await ask({ title: `Turn flat ${fid}'s water back on?`, fields: [{ html: '<p class="note">Check the shower tray is dry and nothing is leaking first.</p>' }, reasonField], ok: 'Turn it back on', check: needReason });
     if (v) {
       const r = await command(fid, 'water.reopen', { reason: v.reason }, `${fid}:water`);
@@ -1800,6 +1919,7 @@ async function firstOrSignIn() {
 function signedIn(me) {
   s.me = me;
   $('me-name').textContent = me.name;
+  $('me-avatar').textContent = initials(me.name);
   $('me-role').textContent = `${me.role_label}${me.scope.length ? ` · ${scopeText(me.scope)}` : ''}`;
   s.staff = null; s.j = null; s.jfilter = ''; s.m = null; s.msgs = null; s.importPreview = null; s.pol = null; s.dev = null; s.sup = null; s.cm = null; s.cmFlat = null; s.power = null; s.logf = {};
   $('signin').hidden = true;
@@ -1848,13 +1968,58 @@ $('first-form').addEventListener('submit', async (e) => {
   toast('Your account is set up. Add the facilities manager on the Staff page.');
 });
 
+// Pages that draw after loading (Staff, Settings…) get their icons too
+let decorating = 0;
+new MutationObserver(() => { cancelAnimationFrame(decorating); decorating = requestAnimationFrame(() => decorate($('page'))); })
+  .observe($('page'), { childList: true, subtree: true });
 $('sign-out').addEventListener('click', async () => { await api('POST', '/api/sign-out'); signedOut(); });
+// The top bar's find box: a flat's number opens the flat, a job's number the job
+$('find').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const q = $('find-q').value.trim();
+  if (!q || !s.b) return;
+  const flat = Object.keys(s.b.flats).concat(...s.b.floors.map((f) => f.flats)).find((f) => f.toLowerCase() === q.toLowerCase().replace(/^flat\s*/, ''));
+  const num = (q.match(/^(?:job[-\s]*)?(\d{1,6})$/i) || [])[1];
+  const job = s.j && num ? s.j.jobs.find((j) => Number(j.id.replace(/\D/g, '')) === Number(num)) : null;
+  if (flat) location.hash = `#/flat/${encodeURIComponent(flat)}`;
+  else if (job && /job/i.test(q)) location.hash = jobLink(job);
+  else if (job && !flat) location.hash = jobLink(job);
+  else { toast(`No flat or job called “${q}” here.`); return; }
+  $('find-q').value = '';
+  $('find-q').blur();
+});
 $('change-password').addEventListener('click', () => changePassword());
 document.addEventListener('change', (e) => { const el = e.target.closest('[data-act="pol-toggle"]'); if (el) policyToggle(el); const t = e.target.closest('[data-act="cm-tick"]'); if (t) commissionClick('cm-tick', t); });
 window.addEventListener('hashchange', () => { reportsReset(); if (route().page === 'staff') s.staff = null; if (route().page === 'maintenance') s.m = null; if (route().page === 'messages') s.msgs = null; if (route().page === 'policies') s.pol = null; if (route().page === 'commissioning') s.cm = null; if (route().page === 'commission') s.cmFlat = null; if (route().page === 'devices') s.dev = null; if (route().page === 'support') s.sup = null; if (route().page === 'flats') loadPower(true); render(); $('page').focus({ preventScroll: true }); window.scrollTo(0, 0); });
 setInterval(() => { if (s.me) render(); }, 30000);
 
+// On the plain address (not encrypted): when the building has its encrypted address and this
+// computer can reach it, go there, so nobody types a password on the plain one. If it can't
+// (the internet's down, so its name can't be looked up), say so calmly and carry on here.
+async function toEncrypted() {
+  if (location.protocol !== 'http:') return false;
+  const r = await api('GET', '/api/secure');
+  if (!r.ok || !r.url) return false;
+  const ctl = new AbortController();
+  const stop = setTimeout(() => ctl.abort(), 4000);
+  try {
+    await fetch(`${r.url}/api/secure`, { mode: 'no-cors', cache: 'no-store', signal: ctl.signal });
+    location.replace(`${r.url}/${location.hash}`);
+    return true;
+  } catch {
+    const note = $('plain-note');
+    note.textContent = '';
+    note.append('This connection isn’t encrypted. The encrypted address (', Object.assign(document.createElement('a'), { href: `${r.url}/`, textContent: r.url.replace('https://', '') }),
+      ') can’t be reached from here just now, often because the building’s internet is down.');
+    note.hidden = false;
+    return false;
+  } finally {
+    clearTimeout(stop);
+  }
+}
+
 (async () => {
+  if (await toEncrypted()) return;
   const r = await api('GET', '/api/me');
   if (r.ok && r.me) signedIn(r.me); else firstOrSignIn();
 })();

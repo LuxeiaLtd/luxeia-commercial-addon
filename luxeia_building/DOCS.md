@@ -6,7 +6,7 @@ controller by itself: there's nothing to choose and no floor number to type.
 
 ## Before you start
 
-The building is on Luxeia's admin page (Buildings), with its flats. On the
+The building is on Luxeia's admin page (Buildings), with its floors (its flats are the areas in each floor's Home Assistant). On the
 building's card you'll find this NUC's **set-up code** (each NUC has its own),
 and, for the facilities NUC, the **first account code**. Nothing is copied to
 this NUC, and it needs the internet the first time.
@@ -69,6 +69,16 @@ facilities app says which floors haven't joined yet and what to do.
   7am email.
 - **Updates:** only versions the owner approves for the building, one floor at
   a time in its window, the facilities NUC last.
+
+## The facilities app, encrypted (the facilities NUC)
+
+Within a few minutes of starting, the facilities NUC gets its own certificate
+through Luxeia's update server. Staff then open
+`https://facilities-….luxeia.co.uk:8443` (Luxeia's admin page shows the exact
+address under Setting up), with the padlock and nothing to install. The plain
+address, `http://<this NUC>:8700`, moves them there by itself, and stays as a
+fallback for when the building's internet is down, unless facilities switch it
+off in Settings › Access.
 
 ## Phone alerts (the facilities NUC)
 

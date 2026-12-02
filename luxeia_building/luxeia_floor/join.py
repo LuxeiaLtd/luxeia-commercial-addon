@@ -7,15 +7,20 @@ key with Luxeia's update server, luxeia_site/watched.py):
    fingerprint (sha256), with its key: the server knows which building and
    floor that key is, so nobody else can register for this floor.
 2. The server answers with where the facilities NUC is on the building
-   network (which the site controller told it the same way).
-3. The floor gives the secret itself to the site controller there. The site
-   controller asks the server for this floor's fingerprint, and if it
-   matches, gives the floor its own password for the site bus and the site
-   key. The server never sees either.
+   network and the site bus's certificate (which the site controller told
+   it the same way).
+3. The floor gives the secret itself to the site controller there, over an
+   encrypted connection that trusts that certificate and nothing else
+   (luxeia_site/tlsbus.py), so nobody on the building network can read it
+   or pretend to be the facilities NUC. The site controller asks the server
+   for this floor's fingerprint, and if it matches, gives the floor its own
+   password for the (encrypted) site bus and its own facilities key. The
+   server never sees either.
 
 What it's given is kept in the add-on's folder (joined.json), so the floor
 keeps working without the internet afterwards. If the site bus ever refuses
-it (a rebuilt facilities NUC), it joins again by itself.
+it, or can't be reached for a while (a rebuilt facilities NUC, with a new
+certificate), it joins again by itself, keeping what it has until it can.
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ from pathlib import Path
 
 import aiohttp
 
+from luxeia_site import tlsbus
 from luxeia_site.model import BUS_PORT
 
 log = logging.getLogger("luxeia_floor.join")
@@ -77,6 +83,24 @@ class Joiner:
         have = self.stored()
         if have:
             return have
+        return await self.join_again()
+
+    async def try_once(self) -> dict | None:
+        """One try at joining afresh (what's stored is kept until it works): what it's given, or None."""
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as http:
+            try:
+                got = await self._try(http)
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+                self._say(f"Can't join the building again yet: Luxeia's update server couldn't be reached ({type(e).__name__})")
+                return None
+        if got:
+            self._keep(got)
+            self._say("")
+            log.info("Joined the building's site bus again at %s", got["bus"].split("@")[-1])
+        return got
+
+    async def join_again(self) -> dict:
+        """Joins, trying again (longer each time) until it can."""
         wait = FIRST_WAIT
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as http:
             while True:
@@ -111,16 +135,26 @@ class Joiner:
         if not addresses:
             self._say("Waiting to join the building: set up the facilities NUC first (its Luxeia add-on, with its set-up code)")
             return None
+        cert = str(site.get("cert") or "")
+        if not tlsbus.valid_pem(cert) or not site.get("join_port"):
+            # Never in plain text: a facilities controller from before encryption is updated first
+            self._say("Waiting to join the building: the facilities NUC's Luxeia add-on needs updating "
+                      "(to 0.24 or newer) before floors can join it")
+            return None
+        ctx = tlsbus.client_context(cert)
         why = ""
         for addr in addresses:
             try:
-                async with http.post(f"http://{addr}:{int(site.get('port') or 8700)}/api/join",
+                async with http.post(f"https://{addr}:{int(site['join_port'])}/api/join", ssl=ctx,
                                      json={"floor": self.floor, "secret": secret}) as r:
                     got = await r.json(content_type=None)
                     if r.status == 200 and got.get("ok"):
-                        return {"bus": f"mqtt://{got['user']}:{got['password']}@{addr}:{int(got.get('bus_port') or BUS_PORT)}",
-                                "site_key": got["site_key"], "address": addr}
+                        return {"bus": f"mqtts://{got['user']}:{got['password']}@{addr}:{int(got.get('bus_port') or BUS_PORT)}",
+                                "site_key": got["site_key"], "address": addr, "cert": cert}
                     why = got.get("error") or f"it answered {r.status}"
+            except aiohttp.ClientConnectorCertificateError:
+                why = (f"at {addr} isn't the facilities NUC Luxeia's update server knows (its certificate doesn't match). "
+                       "Something on the building network may be pretending to be it")
             except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as e:
                 why = f"it couldn't be reached at {addr} ({type(e).__name__})"
         self._say(f"Can't join the building yet: the facilities NUC {why}. Trying again")

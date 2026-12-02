@@ -51,7 +51,11 @@ LABELS = {
     "tuya_radiator": "Radiator",
     "ultimate_sensor": "Room sensor (Ultimate Sensor)",
     "shelly_heating_relay": "Radiator switch (Shelly relay)",
+    "light": "Light",
+    "room_sensor": "Room sensor",
 }
+ENV_CLASSES = {("sensor", "temperature"), ("sensor", "humidity"), ("sensor", "carbon_dioxide"), ("sensor", "illuminance"),
+               ("binary_sensor", "occupancy"), ("binary_sensor", "presence"), ("binary_sensor", "motion")}
 
 NOT_A_FLAT = ("not_a_flat", "not a flat")
 A_FLAT = ("flat",)
@@ -136,6 +140,10 @@ def device_type(device: dict, ents: list[dict], states: dict, heating: str = "cl
         elif ("sensor", "temperature") in classes and ("sensor", "humidity") in classes and \
                 any(c in classes for c in (("binary_sensor", "occupancy"), ("binary_sensor", "presence"))):
             t = "ultimate_sensor"
+        elif "light" in domains:
+            t = "light"           # any make of light (a bulb, a dimmer, a Zigbee or Matter fitting)
+        elif classes & ENV_CLASSES:
+            t = "room_sensor"     # any make of sensor: its readings are used, whatever it has
     if heating == "relay" and not t and shelly and re.search(r"radiator|heating|heater", name) \
             and "switch" in domains:
         t = "shelly_heating_relay"
@@ -179,6 +187,16 @@ def _light_names(ents: list[dict], device: dict, template: list[str]) -> list[st
     return out[:4]
 
 
+def _generic_light_names(ents: list[dict], device_name: str) -> list[str]:
+    """Each light entity's name in Home Assistant (the device's own name when it has just one)."""
+    lights = sorted([e for e in ents if _domain(e["entity_id"]) == "light"], key=lambda e: e["entity_id"])
+    out = []
+    for e in lights:
+        n = str(e.get("name") or e.get("original_name") or "").strip()
+        out.append(n if n and len(lights) > 1 else device_name if len(lights) == 1 else n or e["entity_id"])
+    return out
+
+
 def find(floor: str, areas: list[dict], devices: list[dict], entities: list[dict], states: dict,
          template: dict, extra_models: dict | None = None) -> Found:
     """This floor's flats, from its Home Assistant's area, device and entity registries."""
@@ -215,6 +233,7 @@ def find(floor: str, areas: list[dict], devices: list[dict], entities: list[dict
         got: list[Device] = []
         unused: list[str] = []
         lights = list(template.get("lights") or [])
+        generic_lights: list[str] = []
         for d in sorted(by_area.get(area.get("area_id"), []), key=lambda d: d.get("id") or ""):
             ents = ents_by_device.get(d["id"], [])
             t = device_type(d, ents, states, heating, extra_models)
@@ -231,15 +250,21 @@ def find(floor: str, areas: list[dict], devices: list[dict], entities: list[dict
             extra = {"ha_id": d["id"], "model": str(d.get("model") or ""), "ha_name": name}
             if role == "appliance":
                 extra["appliance"] = _appliance(d, fid, found.areas[fid], list(template.get("appliances") or []))
-            if role == "lights":
+            if t == "shelly_pro_4pm":
                 lights = _light_names(ents, d, lights)
+            elif t == "light":
+                generic_lights += _generic_light_names(ents, name)
             got.append(Device(t, macs[0] if macs else "", _ip(d), fid, extra))
         appliances = list(template.get("appliances") or [])
         for dev in got:
             a = dev.extra.get("appliance")
             if a and a not in appliances:
                 appliances.append(a)
-        flat = Flat(fid, floor, got, lights, dict(template.get("ventilation") or {}), appliances,
+        # The Pro 4PM's channels first, then any other lights, in the order the floor maps them
+        if not any(d.type == "shelly_pro_4pm" for d in got):
+            lights = []
+        got.sort(key=lambda d: 0 if d.type == "shelly_pro_4pm" else 1)
+        flat = Flat(fid, floor, got, lights + generic_lights, dict(template.get("ventilation") or {}), appliances,
                     list(template.get("power") or []), heating)
         flat.missing = _missing(flat, template)
         found.flats.append(flat)

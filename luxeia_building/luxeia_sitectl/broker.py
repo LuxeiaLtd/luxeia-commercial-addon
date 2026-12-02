@@ -7,8 +7,12 @@ Assistant's backups). It writes Mosquitto's configuration, password file and
 access list (made from the site files, luxeia_site.busacl) and runs
 Mosquitto inside its own add-on, restarting it if it stops.
 
+It's encrypted (luxeia_site.tlsbus): the site controller makes its own
+certificate, and the bus listens for encrypted connections only.
+
 Floors get their password by joining (join.py): each join makes that floor a
-new password, so a replaced NUC locks the old one out. Mosquitto reads the new
+new password and a new facilities key of its own, so a replaced NUC locks the
+old one out, and a key seen on one floor works on no other. Mosquitto reads the new
 password file when told to (SIGHUP), without dropping anyone else.
 """
 
@@ -25,12 +29,13 @@ import shlex
 import signal
 from pathlib import Path
 
-from luxeia_site import Building
+from luxeia_site import Building, tlsbus
 from luxeia_site.model import BUS_PORT
 from luxeia_site.busacl import SITE_USER, acl, floor_user, users
 
 log = logging.getLogger("luxeia_sitectl.broker")
 
+RELOAD_AGAIN = 1.5  # seconds after the last change, Mosquitto is told to reload once more
 ITERATIONS = 20000  # as mosquitto_passwd makes them (PBKDF2-SHA512, "$7$"), checked against the real one in the tests
 
 
@@ -59,6 +64,7 @@ class Broker:
         self.path = self.data / "bus.json"
         self.proc: asyncio.subprocess.Process | None = None
         self.state = self._load()
+        self.cert_path, self.key_path = tlsbus.make_cert(self.dir, f"Luxeia site bus {building.key}")
         self.problem = ""
 
     # --- the passwords and the site key ------------------------------------------------
@@ -71,9 +77,15 @@ class Broker:
             if u not in state["passwords"]:
                 state["passwords"][u] = new_secret()
                 changed = True
-        if not state.get("site_key"):
-            state["site_key"] = new_secret("lxs_")
+        # Each floor's own facilities key (lxs_), given only to that floor when it joins: a key
+        # seen on one floor works on no other. (bus.json from before kept one for all: unused now.)
+        state.setdefault("floor_keys", {})
+        if state.pop("site_key", None):
             changed = True
+        for f in self.building.floors:
+            if f.id not in state["floor_keys"]:
+                state["floor_keys"][f.id] = new_secret("lxs_")
+                changed = True
         if changed:
             self._save(state)
         return state
@@ -90,13 +102,17 @@ class Broker:
     def site_password(self) -> str:
         return self.state["passwords"][SITE_USER]
 
+    def floor_key(self, floor: str) -> str:
+        return self.state["floor_keys"][floor]
+
     @property
-    def site_key(self) -> str:
-        return self.state["site_key"]
+    def cert(self) -> str:
+        """The bus's certificate (public: floors get it from Luxeia's update server)."""
+        return self.cert_path.read_text()
 
     def url(self, host: str = "127.0.0.1") -> str:
-        """The site controller's own sign-in to its bus."""
-        return f"mqtt://{SITE_USER}:{self.site_password}@{host}:{self.port}"
+        """The site controller's own sign-in to its bus (encrypted, like everyone's)."""
+        return f"mqtts://{SITE_USER}:{self.site_password}@{host}:{self.port}"
 
     def joined(self, floor: str) -> dict:
         return self.state["joined"].get(floor) or {}
@@ -107,6 +123,7 @@ class Broker:
         user = floor_user(floor)
         pw = new_secret()
         self.state["passwords"][user] = pw
+        self.state["floor_keys"][floor] = new_secret("lxs_")
         self.state["joined"][floor] = {"at": at, "proof": proof}
         self._save()
         self.write_files()
@@ -122,6 +139,10 @@ class Broker:
             conf: "\n".join([
                 "# The site bus, made by the Luxeia site controller: don't edit, it's made again on each start",
                 f"listener {self.port}",
+                # Encrypted only: the building network belongs to someone else (tlsbus.py)
+                f"certfile {self.cert_path}",
+                f"keyfile {self.key_path}",
+                "tls_version tlsv1.2",
                 "allow_anonymous false",
                 f"password_file {self.dir / 'passwd'}",
                 f"acl_file {self.dir / 'acl'}",
@@ -181,7 +202,21 @@ class Broker:
             wait = min(wait * 2, 60)
 
     def reload(self) -> None:
-        """Mosquitto reads its password file and access list again."""
+        """Mosquitto reads its password file and access list again: at once, and once more a
+        moment after the last change. Mosquitto drops a reload asked for while it's reloading
+        (it clears its flag when done), so when floors join and find their flats at the same
+        time, the last change was sometimes never read: a floor's flats then stayed shut out
+        (found in the replica, 1 December 2026)."""
+        self._hup()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if getattr(self, "_again", None):
+            self._again.cancel()
+        self._again = loop.call_later(RELOAD_AGAIN, self._hup)
+
+    def _hup(self) -> None:
         if self.proc and self.proc.returncode is None:
             try:
                 self.proc.send_signal(signal.SIGHUP)

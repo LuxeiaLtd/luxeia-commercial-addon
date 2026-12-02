@@ -150,6 +150,22 @@ button { font: inherit; color: inherit; cursor: pointer; }
     grid-template-areas: "lights" "heating" "air";
   }
 }
+/* Only the cards this flat has (every building's flats differ): the rest share the screen */
+.grid.no-lights { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); grid-template-areas: "heating air"; }
+.grid.no-heating { grid-template-rows: minmax(0, 1fr); grid-template-areas: "lights air"; }
+.grid.no-air { grid-template-rows: minmax(0, 1fr); grid-template-areas: "lights heating"; }
+.grid.just-one { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.grid.just-lights { grid-template-areas: "lights"; }
+.grid.just-heating { grid-template-areas: "heating"; }
+.grid.just-air { grid-template-areas: "air"; }
+.grid.just-none { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); grid-template-areas: "none"; }
+.nothing { grid-area: none; justify-content: center; align-items: center; text-align: center; }
+@media (max-aspect-ratio: 4/5) {
+  .grid.no-lights { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "heating" "air"; }
+  .grid.no-heating { grid-template-rows: minmax(0, 1.5fr) minmax(0, 1fr); grid-template-areas: "lights" "air"; }
+  .grid.no-air { grid-template-rows: minmax(0, 1.5fr) minmax(0, 1fr); grid-template-areas: "lights" "heating"; }
+  .grid.just-one { grid-template-rows: minmax(0, 1fr); }
+}
 
 .card {
   min-height: 0;

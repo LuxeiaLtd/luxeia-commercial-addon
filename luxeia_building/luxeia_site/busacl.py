@@ -2,8 +2,8 @@
 
 Every controller signs in to Mosquitto with its own user: `site` for the site
 controller, `floor-<id>` for each floor. The access rules (Mosquitto's ACL)
-are made from the site files (or the flats each floor has found in its Home
-Assistant's areas, made again as they change), so each floor can only publish its own flats'
+are made by the site controller (broker.py) from the flats each floor has
+found in its Home Assistant's areas (or a site file's), made again as they change, so each floor can only publish its own flats'
 state and only hear commands for its own flats, and only the site
 controller can send commands, tenancies and settings. Nothing else gets in:
 there's no anonymous access.

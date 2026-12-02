@@ -128,11 +128,20 @@ def map_flat(flat: Flat, devices: list[dict], entities: list[dict], states: dict
                                "model": ha.get("model") or "", "firmware": ha.get("sw_version") or "",
                                "update": next((e["entity_id"] for e in ents if e["entity_id"].startswith("update.")), "")}
         role = dev.role
-        if role == "lights":
-            fe.lights = (_pick(ents, states, "light") or _pick(ents, states, "switch"))[: len(flat.lights)]
-            fe.light_power = _pick(ents, states, "sensor", "power")[: len(flat.lights)]
-            for i, ent in enumerate(_pick(ents, states, "sensor", "energy")[: len(flat.lights)]):
-                fe.energy[f"light:{i}"] = ent
+        if role == "lights" and dev.type == "light":
+            # Any make of light: each light entity, after the Pro 4PM's channels (areas.py names them in this order)
+            for ent in sorted(e["entity_id"] for e in ents if _domain(e["entity_id"]) == "light"):
+                fe.light_power += [None] * (len(fe.lights) - len(fe.light_power))
+                fe.lights.append(ent)
+                fe.light_power.append(None)
+        elif role == "lights":
+            n = min(4, len(flat.lights)) if flat.lights else 4
+            chans = (_pick(ents, states, "light") or _pick(ents, states, "switch"))[:n]
+            base = len(fe.lights)
+            fe.lights += chans
+            fe.light_power += _pick(ents, states, "sensor", "power")[: len(chans)]
+            for i, ent in enumerate(_pick(ents, states, "sensor", "energy")[: len(chans)]):
+                fe.energy[f"light:{base + i}"] = ent
         elif role == "ventilation":
             fe.ventilation = _pick(ents, states, "switch")[:3]
         elif role == "leak":
@@ -148,11 +157,12 @@ def map_flat(flat: Flat, devices: list[dict], entities: list[dict], states: dict
         elif role == "heating_relay":
             fe.heating_switch = _first(ents, states, "switch", None)
         elif role == "environment":
-            fe.temperature = _first(ents, states, "sensor", "temperature")
-            fe.humidity = _first(ents, states, "sensor", "humidity")
-            fe.light_level = _first(ents, states, "sensor", "illuminance")
-            fe.presence = _first(ents, states, "binary_sensor", "occupancy", "presence", "motion")
-            fe.co2 = _first(ents, states, "sensor", "carbon_dioxide")
+            # One sensor or several (any make): each reading from the first that has it
+            fe.temperature = fe.temperature or _first(ents, states, "sensor", "temperature")
+            fe.humidity = fe.humidity or _first(ents, states, "sensor", "humidity")
+            fe.light_level = fe.light_level or _first(ents, states, "sensor", "illuminance")
+            fe.presence = fe.presence or _first(ents, states, "binary_sensor", "occupancy", "presence", "motion")
+            fe.co2 = fe.co2 or _first(ents, states, "sensor", "carbon_dioxide")
         elif role == "power":
             sensors = _pick(ents, states, "sensor", "power")
             for name, ent in zip(flat.power, sensors):

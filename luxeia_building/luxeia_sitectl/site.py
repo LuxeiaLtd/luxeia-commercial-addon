@@ -5,10 +5,12 @@ tenancies, which decide each flat's occupancy."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import os
 import re
+import secrets
 import time
 import uuid
 from datetime import date, datetime
@@ -49,8 +51,17 @@ TURNOVER_DEFAULTS = {
 }
 
 
+TENANT_CHECK_WORDS = {
+    "ok": "it opens from the internet",
+    "unset": "no address yet: set up the building's Cloudflare Tunnel, then put its address in the add-on's Tenants' app address",
+    "checking": "not checked yet",
+    "unreachable": "nothing answers there: check the Cloudflared add-on on this NUC is running and its tunnel is healthy",
+    "elsewhere": "something answers there, but not this building's app: check the tunnel's public hostname points at this NUC, port 8701",
+}
+
+
 class Site:
-    def __init__(self, building: Building, folder: Path, bus_url: str, clock=time.time):
+    def __init__(self, building: Building, folder: Path, bus_url: str, clock=time.time, bus_cert: str = ""):
         self.building = building
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -86,7 +97,11 @@ class Site:
         # Tenants' phone app (docs/tenant-app.md): sessions, codes, invites; its address, for the invite
         self.tenants = Tenants(self.folder, clock)
         self.commissioning = Commissioning(self.folder, clock)  # docs/commissioning.md › In the facilities app
-        self.tenant_url = os.environ.get("LUXEIA_TENANT_URL", "").rstrip("/")  # requests for Luxeia's help (docs/support.md)
+        self.tenant_url = os.environ.get("LUXEIA_TENANT_URL", "").rstrip("/")
+        # Whether the tenants' app opens from the internet through the building's tunnel, checked by
+        # asking it, at its own address, for a word only this controller knows (check_tenant_app)
+        self.tenant_word = secrets.token_hex(16)
+        self.tenant_check = "unset" if not self.tenant_url else "checking"  # requests for Luxeia's help (docs/support.md)
         self.turnover = {**TURNOVER_DEFAULTS, **self._read("turnover.json", {})}
         self.staff = None  # staff.Staff, set by web.make_app
         self.watched = None  # luxeia_site.watched.Watched, when set up with Luxeia's update server
@@ -102,6 +117,11 @@ class Site:
         self.client = make_client(f"luxeia-site-{building.key}-{uuid.uuid4().hex[:6]}")
         if u.username:
             self.client.username_pw_set(u.username, u.password or "")
+        if u.scheme == "mqtts":
+            # The site bus is encrypted; trust its own certificate only (luxeia_site/tlsbus.py)
+            from luxeia_site import tlsbus
+
+            tlsbus.use_on(self.client, bus_cert)
         self.client.on_connect = self._connected
         self.client.on_message = self._message
         self.client.reconnect_delay_set(1, 30)
@@ -390,10 +410,10 @@ class Site:
         finally:
             self.waiting.pop(qid, None)
 
-    async def floor_figures(self, start: float, end: float, period: str) -> tuple[dict, dict]:
+    async def floor_figures(self, start: float, end: float, period: str, floors: list[str] | None = None) -> tuple[dict, dict]:
         s = self.settings()
         limits = {"cold": s["alerts"]["too_cold"], "hot": s["reports"]["overheat"], "damp": s["alerts"]["damp_humidity"], "co2": s["reports"]["co2_high"]}
-        floors = [f.id for f in self.building.floors]
+        floors = [f.id for f in self.building.floors] if floors is None else floors
         got = await asyncio.gather(*(self.ask_floor(fl, {"kind": "report", "start": start, "end": end, "period": period, "limits": limits}) for fl in floors))
         answers, errors = {}, {}
         for fl, a in zip(floors, got):
@@ -403,10 +423,28 @@ class Site:
                 errors[fl] = a.get("error") or "no answer"
         return answers, errors
 
-    async def report(self, first: date, last: date, compare: bool = True, cache: bool = True) -> dict:
+    def scoped(self, floors: set[str] | None):
+        """The building, its alert history and log as someone limited to some
+        floors may see them (None: everything)."""
+        if floors is None:
+            return self.building, self.alert_history, self.log
+        flats = {f.id for f in self.building.flats if f.floor in floors}
+        b = dataclasses.replace(self.building, floors=[f for f in self.building.floors if f.id in floors],
+                                flats=[f for f in self.building.flats if f.floor in floors])
+        alerts = [a for a in self.alert_history if a.get("flat") in flats or (not a.get("flat") and str(a.get("floor", "")) in floors)]
+        log = [e for e in self.log if e.get("flat") in flats]
+        return b, alerts, log
+
+    async def report(self, first: date, last: date, compare: bool = True, cache: bool = True,
+                     floors: set[str] | None = None) -> dict:
+        """The building's report; floors: only those (for someone limited to
+        them), so nobody reads figures for floors they can't see."""
         from . import reports
 
-        key = (first.isoformat(), last.isoformat(), json.dumps(self.settings_changes, sort_keys=True))
+        if floors is not None and floors >= {f.id for f in self.building.floors}:
+            floors = None
+        building, alerts, log = self.scoped(floors)
+        key = (first.isoformat(), last.isoformat(), json.dumps(self.settings_changes, sort_keys=True), tuple(sorted(floors or [])))
         hit = self._reports_cache.get(key)
         if cache and hit and self.clock() - hit[0] < 300:
             return hit[1]
@@ -415,15 +453,16 @@ class Site:
         period = reports.choose_period(start, end)
         async def nothing():
             return {}, {}
+        only = [f.id for f in building.floors]
         (answers, errors), (before, _) = await asyncio.gather(
-            self.floor_figures(start, end, period),
-            self.floor_figures(start - (end - start), start, reports.choose_period(start - (end - start), start)) if compare else nothing())
+            self.floor_figures(start, end, period, only),
+            self.floor_figures(start - (end - start), start, reports.choose_period(start - (end - start), start), only) if compare else nothing())
         previous = None
         if before and len(before) == len(answers):
-            prev = reports.compile_report(self.building, start - (end - start), start, period, before, {}, self.tenancies, [], [], self.settings())
+            prev = reports.compile_report(building, start - (end - start), start, period, before, {}, self.tenancies, [], [], self.settings())
             previous = {"kwh": prev["totals"]["kwh"], "litres": prev["totals"]["litres"], "cost": prev["totals"]["cost_total"]}
-        out = reports.compile_report(self.building, start, end, period, answers, errors, self.tenancies,
-                                     self.alert_history, self.log, self.settings(), previous)
+        out = reports.compile_report(building, start, end, period, answers, errors, self.tenancies,
+                                     alerts, log, self.settings(), previous)
         if not errors and cache:
             self._reports_cache = {key: (self.clock(), out)}
         return out
@@ -864,6 +903,34 @@ class Site:
             self.note(f"{job['id']} done by itself: {why}", "system", job["flat"], job=job["id"])
             self.tell_job(job)
 
+    async def check_tenant_app(self) -> str:
+        """Opens the tenants' app at its address on the internet, as a tenant's phone would:
+        "ok", "unset" (no address yet), "unreachable" (nothing answers there: the tunnel's down or
+        missing) or "elsewhere" (something answers, but not this building's app)."""
+        import aiohttp
+
+        if not self.tenant_url:
+            self.tenant_check = "unset"
+            return self.tenant_check
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as http:
+                async with http.get(f"{self.tenant_url}/api/here", headers={"User-Agent": "LuxeiaBuilding-check"}) as r:
+                    body = await r.json(content_type=None) if r.status == 200 else {}
+            self.tenant_check = "ok" if isinstance(body, dict) and body.get("here") == self.tenant_word else "elsewhere"
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):
+            self.tenant_check = "unreachable"
+        return self.tenant_check
+
+    async def tenant_app_loop(self) -> None:
+        first = True
+        while True:
+            await asyncio.sleep(float(os.environ.get("LUXEIA_TENANT_CHECK_FIRST", "20")) if first else 600)
+            first = False
+            was = self.tenant_check
+            now = await self.check_tenant_app()
+            if now != was:  # said once each time it changes
+                (log.info if now == "ok" else log.warning)("The tenants' app at %s: %s", self.tenant_url or "(no address)", TENANT_CHECK_WORDS[now])
+
     async def unheard_loop(self) -> None:
         """A flat its floor has but this hasn't heard from (its state sent before the site bus let
         it through, when the flat was new): the floor is asked to send its flats again."""
@@ -876,11 +943,15 @@ class Site:
                     continue
                 if any(f.id not in self.flats for f in self.building.flats_on(fl.id)):
                     asked[fl.id] = now
+                    if self.broker:  # in case Mosquitto missed the access list that lets them through
+                        self.broker.reload()
+                        await asyncio.sleep(1)
                     self.client.publish(f"{self.base}/floor/{fl.id}/ask", json.dumps({"kind": "republish"}), qos=1)
 
     async def run(self) -> None:
         asyncio.create_task(self.alert_loop())
         asyncio.create_task(self.unheard_loop())
+        asyncio.create_task(self.tenant_app_loop())
         while True:
             await asyncio.sleep(float(os.environ.get("LUXEIA_MAINTENANCE_EVERY", "60")))
             try:

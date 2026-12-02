@@ -36,6 +36,7 @@ import logging
 import os
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
 from aiohttp import web
 
@@ -75,7 +76,7 @@ async def serve() -> int:
                         os.environ.get("LUXEIA_MOSQUITTO", ""))
         asyncio.create_task(broker.run())
         bus_url = broker.url()
-    site = Site(building, data, bus_url)
+    site = Site(building, data, bus_url, bus_cert=broker.cert if broker else "")
     site.broker = broker
     if os.environ.get("SUPERVISOR_TOKEN"):
         from .phones import Phones
@@ -120,6 +121,10 @@ async def serve() -> int:
                     **({"accounts": accounts} if accounts is not None else {}),
                     "joined": sorted(f.id for f in site.building.floors if site.floor_joined(f.id)),
                     "update": {"state": u.get("state"), "text": u.get("text", "")}, "now": site.now_status(),
+                    # The tenants' app through the building's tunnel (the admin page's Setting up)
+                    "tenantApp": {"state": site.tenant_check, **({"host": urlparse(site.tenant_url).hostname} if site.tenant_url else {})},
+                    # The facilities app's certificate (Luxeia's admin page, Setting up)
+                    "localCert": site.local_cert.status() if getattr(site, "local_cert", None) else {"state": "waiting"},
                     **({"commissioning": cm} if cm else {})}
 
         site.health = health_from_env(site.watched, own_state, phones.ha.send if phones else None)
@@ -127,8 +132,17 @@ async def serve() -> int:
     if broker:
         from .join import JoinDesk
 
-        site.join_desk = JoinDesk(site, broker, site.watched, int(os.environ.get("LUXEIA_PORT", "8700")))
+        from .join import JOIN_PORT
+
+        site.join_desk = JoinDesk(site, broker, site.watched, int(os.environ.get("LUXEIA_JOIN_PORT", JOIN_PORT)))
+        await site.join_desk.serve()
         asyncio.create_task(site.join_desk.run())
+    # The facilities app, encrypted on the building's own network (localcert.py)
+    from .localcert import PORT as SECURE_PORT, LocalCert
+
+    site.local_cert = LocalCert(site, site.watched, data, int(os.environ.get("LUXEIA_SECURE_PORT", SECURE_PORT)))
+    if site.watched:
+        asyncio.create_task(site.local_cert.run(float(os.environ.get("LUXEIA_CERT_FIRST", "30"))))
     staff = Staff(data, today=site.today, floors=[f.id for f in building.floors])
     if not staff.people:
         if os.environ.get("LUXEIA_FIRST_CODE") or layout.extra.get("first_account_code"):
@@ -157,6 +171,8 @@ async def serve() -> int:
     port = int(os.environ.get("LUXEIA_PORT", "8700"))
     await web.TCPSite(runner, "0.0.0.0", port).start()
     log.info("%s: %d floors, %d flats; facilities app on port %d", building.key, len(building.floors), len(building.flats), port)
+    # The same app, encrypted, once it has its certificate (now if it has one already)
+    await site.local_cert.serve(runner)
     from .tenant_web import make_tenant_app
 
     trunner = web.AppRunner(make_tenant_app(site), access_log=None)

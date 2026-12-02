@@ -171,7 +171,8 @@ async function tapLight(circuit) {
 
 function nudgeHeat(dir) {
   const h = s.flat.heating;
-  if (!h.online) { toast("The radiator isn't responding right now."); return; }
+  if (!h) return;
+  if (!h.online) { toast("The heating isn't responding right now."); return; }
   if (h.override && h.override.target != null) { toast('Building management have set your heating for now.'); return; }
   const hi = h.override && h.override.max != null ? Math.min(h.max, h.override.max) : h.max;
   const cur = s.heat ? s.heat.target : h.target;
@@ -184,6 +185,7 @@ function nudgeHeat(dir) {
 
 async function tapBoost() {
   const v = s.flat.ventilation;
+  if (!v) return;
   if (!v.online) { toast("The ventilation isn't responding right now."); return; }
   if (v.override) { toast('Building management have set your ventilation for now.'); return; }
   s.boost = true;
@@ -244,38 +246,50 @@ function homePage() {
     const state = offline ? 'Not responding' : p ? (on ? 'Turning on…' : 'Turning off…') : on ? 'On' : 'Off';
     return `<button type="button" class="tile${on && !offline ? ' is-on' : ''}${offline ? ' is-offline' : ''}${p ? ' is-pending' : ''}" data-act="light" data-circuit="${l.circuit}" aria-pressed="${on ? 'true' : 'false'}" aria-label="${esc(l.name)}, ${esc(state.replace('…', ''))}">${ICONS.light}<span class="tile__name">${esc(l.name)}</span><span class="tile__state">${esc(state)}</span></button>`;
   }).join('');
+  // Only what this flat's devices can do: a part it hasn't got is left out (every building differs)
+  const cards = [];
+  if ((f.lights || []).length) {
+    cards.push(`<section class="card" aria-labelledby="h-lights"><h2 id="h-lights">Lights</h2><div class="tiles">${lights}</div>
+      ${f.lights.length > 1 ? `<button type="button" class="button button--wide${s.allOff ? ' is-pending' : ''}" data-act="all-off">All lights off</button>` : ''}</section>`);
+  }
   const h = f.heating;
-  const target = s.heat ? s.heat.target : h.target;
-  const locked = (h.override && h.override.target != null) || !h.online;
-  let hs;
-  if (!h.online) hs = "The radiator isn't responding";
-  else if (h.override && h.override.target != null) hs = 'Set by building management';
-  else if (s.heat) hs = s.heat.sending ? 'Setting…' : `Set to ${deg(target)}`;
-  else if (h.current != null) hs = `Now ${deg(h.current)}${h.heating ? ' · warming up' : ''}`;
-  else hs = '';
-  const v = f.ventilation;
-  const left = v.boost_until ? Math.max(1, Math.ceil((v.boost_until * 1000 - now().getTime()) / 60000)) : 0;
-  const mode = !v.online ? 'Not responding' : v.override ? `${MODE_NAMES[v.mode] || 'Set'} · set by building management` : left ? `Boosting · ${left} min left` : (MODE_NAMES[v.mode] || '–');
-  const w = f.water || {};
-  const water = w.latched || w.leak ? 'Off: water was found under your shower. Building management will turn it back on once it\'s safe.' : w.valve === 'closed' ? 'Off: building management have turned it off.' : w.valve === 'open' ? 'On' : 'Not known right now';
-  const env = f.environment || {};
-  $('page').innerHTML = `${banners.join('')}
-    <section class="card" aria-labelledby="h-lights"><h2 id="h-lights">Lights</h2><div class="tiles">${lights}</div>
-      <button type="button" class="button button--wide${s.allOff ? ' is-pending' : ''}" data-act="all-off">All lights off</button></section>
-    <section class="card" aria-labelledby="h-heat"><h2 id="h-heat">Heating</h2>
+  if (h) {
+    const target = s.heat ? s.heat.target : h.target;
+    const locked = (h.override && h.override.target != null) || !h.online;
+    let hs;
+    if (!h.online) hs = "The heating isn't responding";
+    else if (h.override && h.override.target != null) hs = 'Set by building management';
+    else if (s.heat) hs = s.heat.sending ? 'Setting…' : `Set to ${deg(target)}`;
+    else if (h.current != null) hs = `Now ${deg(h.current)}${h.heating ? ' · warming up' : ''}`;
+    else hs = '';
+    cards.push(`<section class="card" aria-labelledby="h-heat"><h2 id="h-heat">Heating</h2>
       <div class="heat"><button type="button" class="round" data-act="cooler" aria-label="Lower the heating" aria-disabled="${locked}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
         <output class="heat__target${s.heat ? ' is-pending' : ''}" aria-live="polite" aria-label="Heating set to ${esc(deg(target))}">${esc(deg(target))}</output>
         <button type="button" class="round" data-act="warmer" aria-label="Raise the heating" aria-disabled="${locked}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
-      <p class="card__status">${esc(hs)}</p></section>
-    <section class="card" aria-labelledby="h-air"><h2 id="h-air">Ventilation</h2>
+      <p class="card__status">${esc(hs)}</p></section>`);
+  }
+  const v = f.ventilation;
+  if (v) {
+    const left = v.boost_until ? Math.max(1, Math.ceil((v.boost_until * 1000 - now().getTime()) / 60000)) : 0;
+    const mode = !v.online ? 'Not responding' : v.override ? `${MODE_NAMES[v.mode] || 'Set'} · set by building management` : left ? `Boosting · ${left} min left` : (MODE_NAMES[v.mode] || '–');
+    cards.push(`<section class="card" aria-labelledby="h-air"><h2 id="h-air">Ventilation</h2>
       <div class="row"><span class="row__value">${esc(mode)}</span></div>
-      <button type="button" class="button button--gold button--wide${left ? ' is-active' : ''}${s.boost ? ' is-pending' : ''}" data-act="boost" aria-disabled="${!v.online || !!v.override}">${left ? 'Stop boost' : 'Boost for 30 min'}</button></section>
-    <section class="card" aria-labelledby="h-water"><h2 id="h-water">Water</h2><p>${esc(water)}</p></section>
-    <section class="card" aria-labelledby="h-air2"><h2 id="h-air2">Your air</h2>
-      <div class="facts"><div class="fact"><span>Temperature</span><strong>${esc(deg(env.temperature))}</strong></div>
-        <div class="fact"><span>Humidity</span><strong>${env.humidity == null ? '–' : `${Math.round(env.humidity)}%`}</strong></div>
-        <div class="fact"><span>CO₂</span><strong>${env.co2 == null ? '–' : `${Math.round(env.co2)}`}</strong></div></div>
-      ${env.co2 != null && env.co2 > 1500 ? '<p class="card__status">The air is stuffy: open a window or boost the ventilation for a while.</p>' : ''}</section>
+      <button type="button" class="button button--gold button--wide${left ? ' is-active' : ''}${s.boost ? ' is-pending' : ''}" data-act="boost" aria-disabled="${!v.online || !!v.override}">${left ? 'Stop boost' : `Boost for ${esc(String(v.boost_minutes || 30))} min`}</button></section>`);
+  }
+  const w = f.water;
+  if (w && w.valve != null) {
+    const water = w.latched || w.leak ? 'Off: water was found under your shower. Building management will turn it back on once it\'s safe.' : w.valve === 'closed' ? 'Off: building management have turned it off.' : w.valve === 'open' ? 'On' : 'Not known right now';
+    cards.push(`<section class="card" aria-labelledby="h-water"><h2 id="h-water">Water</h2><p>${esc(water)}</p></section>`);
+  }
+  const env = f.environment || {};
+  const facts = [['temperature', 'Temperature', (x) => deg(x)], ['humidity', 'Humidity', (x) => `${Math.round(x)}%`], ['co2', 'CO₂', (x) => `${Math.round(x)}`]]
+    .filter(([k]) => k in env).map(([k, label, fmt]) => `<div class="fact"><span>${label}</span><strong>${env[k] == null ? '–' : esc(fmt(env[k]))}</strong></div>`);
+  if (facts.length) {
+    cards.push(`<section class="card" aria-labelledby="h-air2"><h2 id="h-air2">Your air</h2><div class="facts">${facts.join('')}</div>
+      ${env.co2 != null && env.co2 > 1500 ? `<p class="card__status">The air is stuffy: open a window${v ? ' or boost the ventilation' : ''} for a while.</p>` : ''}</section>`);
+  }
+  if (!cards.length) cards.push('<section class="card"><p class="card__status">There\'s nothing in your flat to control from here yet.</p></section>');
+  $('page').innerHTML = `${banners.join('')}${cards.join('')}
     <section class="card"><p class="card__status">Your access ends with your tenancy, on ${esc(dayText(s.me.ends))}.</p>
       <button type="button" class="button button--wide" data-act="sign-out">Sign out of this phone</button></section>`;
 }

@@ -26,6 +26,9 @@ DEVICE_TYPES: dict[str, dict] = {
     "ultimate_sensor": {"role": "environment", "shelly": False, "link": "poe"},
     # Only with `heating: relay`: switches the radiator's supply
     "shelly_heating_relay": {"role": "heating_relay", "shelly": True, "link": "wifi"},
+    # Any make, recognised by what it does (luxeia_site/areas.py): every building has its own devices
+    "light": {"role": "lights", "shelly": False, "link": "any", "many": True},             # anything with light entities
+    "room_sensor": {"role": "environment", "shelly": False, "link": "any", "many": True},  # temperature, humidity, CO2, light or presence
 }
 
 DEFAULT_SETTINGS: dict = {
@@ -76,14 +79,20 @@ DEFAULT_SETTINGS: dict = {
         "status": {"method": "GET", "path": ""},
         "closed_when": "",
     },
+    # The facilities app at its plain address on the building network (port 8700), beside the
+    # encrypted one (https://facilities-<id>.luxeia.co.uk:8443): on, as a fallback for when the
+    # internet's down; off, encrypted only (docs/security.md › The facilities app)
+    "access": {"plain": "on"},
     # The Pro 4PM's wall switch inputs: follow (latching switches) or flip
     # (push buttons). To confirm with the switches fitted.
     "light_switches": "follow",
 }
 
+# What a building's flats have in common, if anything: nothing is assumed (every building has its
+# own devices). `devices` lists what a standard flat should have, so one without it says so.
 DEFAULT_TEMPLATE: dict = {
     "id": "default",
-    "lights": ["Light 1", "Light 2", "Light 3", "Light 4"],
+    "lights": [],
     "ventilation": {"modes": {"background": 0, "normal": 1, "boost": 2}, "default": "normal"},
     "appliances": [],
     "power": ["sockets", "whole_flat"],

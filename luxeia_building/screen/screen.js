@@ -238,7 +238,7 @@ function settle() {
   for (const [c, p] of s.lights) {
     if (f.lights[c] && f.lights[c].on === p.want) { clearTimeout(p.timer); s.lights.delete(c); }
   }
-  if (s.heat && !s.heat.timer && !s.heat.sending && f.heating.target === s.heat.target) s.heat = null;
+  if (s.heat && !s.heat.timer && !s.heat.sending && f.heating && f.heating.target === s.heat.target) s.heat = null;
 }
 
 // --- taps ------------------------------------------------------------------------
@@ -299,8 +299,9 @@ async function allOff() {
 
 function heatAllowed() {
   const h = s.flat.heating;
+  if (!h) return false;
   if (h.override && h.override.target != null) { toast('The heating is set by building management.'); return false; }
-  if (!h.online) { toast("The radiator isn't responding. Building management have been told."); return false; }
+  if (!h.online) { toast("The heating isn't responding. Building management have been told."); return false; }
   return true;
 }
 
@@ -337,6 +338,7 @@ async function sendHeat() {
 
 async function tapBoost() {
   const v = s.flat.ventilation;
+  if (!v) return;
   if (v.override) { toast('The ventilation is set by building management.'); return; }
   if (!v.online) { toast("The ventilation isn't responding. Building management have been told."); return; }
   s.boost = true;
@@ -466,8 +468,18 @@ function render() {
   $('banners').innerHTML = banners.join('');
   $('app').classList.toggle('has-banner', banners.length > 0);
 
+  // Only the cards for what this flat has (every building's flats differ); the rest share the screen
+  const has = { lights: (f.lights || []).length > 0, heating: Boolean(f.heating), air: Boolean(f.ventilation) };
+  const grid = document.querySelector('.grid');
+  const shown = Object.keys(has).filter((k) => has[k]);
+  grid.className = ['grid', ...Object.keys(has).filter((k) => !has[k] && shown.length === 2).map((k) => `no-${k}`),
+    ...(shown.length < 2 ? ['just-one', `just-${shown[0] || 'none'}`] : [])].join(' ');
+  for (const k of Object.keys(has)) document.querySelector(`.card.${k}`).hidden = !has[k];
+  $('nothing').hidden = shown.length > 0;
+  $('all-off').hidden = (f.lights || []).length < 2;
+
   // Lights
-  $('tiles').innerHTML = f.lights.map((l) => {
+  $('tiles').innerHTML = (f.lights || []).map((l) => {
     const p = s.lights.get(l.circuit);
     const on = p ? p.want : l.on;
     const offline = l.on === null && !p;
@@ -479,6 +491,7 @@ function render() {
 
   // Heating
   const h = f.heating;
+  if (h) {
   const target = s.heat ? s.heat.target : h.target;
   const locked = (h.override && h.override.target != null) || !h.online;
   const t = $('target');
@@ -487,7 +500,7 @@ function render() {
   fit(t);
   for (const b of document.querySelectorAll('[data-action="warmer"],[data-action="cooler"]')) b.setAttribute('aria-disabled', locked ? 'true' : 'false');
   let status;
-  if (!h.online) status = "The radiator isn't responding";
+  if (!h.online) status = "The heating isn't responding";
   else if (h.override && h.override.target != null) status = 'Set by building management';
   else if (s.heat) status = s.heat.sending || !s.heat.timer ? 'Setting…' : `Set to ${deg(target)}`;
   else if (h.current != null && h.heating) status = `Now ${deg(h.current)} · warming up`;
@@ -495,16 +508,18 @@ function render() {
   else status = '';
   if (!locked && h.override && h.override.max != null && !s.heat) status += `${status ? ' · ' : ''}up to ${deg(h.override.max)}`;
   $('heating-status').textContent = status;
+  }
 
   // Ventilation
   const v = f.ventilation;
+  if (!v) return;
   const boost = $('boost');
   const left = v.boost_until ? Math.max(1, Math.ceil((v.boost_until * 1000 - now().getTime()) / 60000)) : 0;
   $('air-mode').textContent = !v.online ? 'Not responding'
     : v.override ? `${MODE_NAMES[v.mode] || 'Set'} · set by building management`
     : left ? `Boosting · ${left} min left`
     : (MODE_NAMES[v.mode] || '–');
-  boost.textContent = left ? 'Stop boost' : 'Boost for 30 min';
+  boost.textContent = left ? 'Stop boost' : `Boost for ${v.boost_minutes || 30} min`;
   boost.classList.toggle('is-active', Boolean(left));
   boost.classList.toggle('is-pending', s.boost);
   boost.setAttribute('aria-disabled', !v.online || v.override ? 'true' : 'false');

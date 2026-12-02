@@ -11,6 +11,7 @@ import asyncio
 import json
 import os
 import re
+import time
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -27,6 +28,11 @@ COOKIE = "luxeia_tenant"
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
        "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; manifest-src 'self'")
+# From one address, per 15 minutes (a phone, or a household behind one router)
+PER_ADDRESS = {"code": 20, "sign-in": 40}
+ADDRESS_WINDOW = 15 * 60
+TRIES = web.AppKey("tenant_tries", dict)
+SENDING = web.AppKey("tenant_sending", set)
 SENT = "If that email is on a tenancy here, a 6-digit code is on its way to it. It works for 15 minutes."
 
 
@@ -72,23 +78,54 @@ async def _body(request: web.Request) -> dict:
 
 
 # --- signing in ---------------------------------------------------------------------
+def _address(request: web.Request) -> str:
+    """Who's asking: through the building's Cloudflare Tunnel, the phone's own
+    address (Cloudflare's header); otherwise the connection's."""
+    return request.headers.get("CF-Connecting-IP", "").strip()[:64] or (request.remote or "")
+
+
+def _too_many(request: web.Request, kind: str) -> bool:
+    """True once one address has asked too often lately (the email's own
+    limits are in tenants.py; this stops one phone trying many emails)."""
+    tries = request.app[TRIES]
+    now = time.monotonic()
+    for k in [k for k, v in tries.items() if not v or now - v[-1] > ADDRESS_WINDOW]:
+        del tries[k]
+    key = (kind, _address(request))
+    recent = [t for t in tries.get(key, []) if now - t < ADDRESS_WINDOW]
+    recent.append(now)
+    tries[key] = recent
+    return len(recent) > PER_ADDRESS[kind]
+
+
+async def _send_code(site: Site, email: str, t: dict, code: str) -> None:
+    why = await site.tenant_email("code", email, t["flat"], code)
+    if why:
+        # Not said to the person (it would say whose email is here); it's in the log for facilities
+        site.note(f"A sign-in code for the phone app couldn't be sent: {why}", "system", t["flat"])
+
+
 async def ask_code(request: web.Request) -> web.Response:
-    """Always the same answer, so nobody can find out whose email is on a tenancy."""
+    """Always the same answer, as quickly for any email, so nobody can find out
+    whose email is on a tenancy: the code is sent after answering."""
     site = request.app[SITE]
     email = str((await _body(request)).get("email") or "").strip()[:120]
     if not EMAIL.match(email):
         return web.json_response({"ok": False, "error": "Give the email address on your tenancy."}, status=422)
+    if _too_many(request, "code"):
+        return web.json_response({"ok": True, "said": SENT})
     t, code = site.tenants.start(email, site.tenancies, site.today())
     if t and code:
-        why = await site.tenant_email("code", email, t["flat"], code)
-        if why:
-            # Not said to the person (it would say whose email is here); it's in the log for facilities
-            site.note(f"A sign-in code for the phone app couldn't be sent: {why}", "system", t["flat"])
+        task = asyncio.get_running_loop().create_task(_send_code(site, email, t, code))
+        request.app[SENDING].add(task)
+        task.add_done_callback(request.app[SENDING].discard)
     return web.json_response({"ok": True, "said": SENT})
 
 
 async def give_code(request: web.Request) -> web.Response:
     site = request.app[SITE]
+    if _too_many(request, "sign-in"):
+        return web.json_response({"ok": False, "error": "Too many tries from here. Wait a few minutes and try again."}, status=429)
     body = await _body(request)
     email = str(body.get("email") or "").strip()[:120]
     token, why = site.tenants.finish(email, str(body.get("code") or "")[:12], site.tenancies, site.today())
@@ -238,9 +275,17 @@ def _app_dir() -> Path | None:
     return None
 
 
+async def here(request: web.Request) -> web.Response:
+    """A word only this controller knows: the site controller asks for it at the app's internet
+    address to see that address really reaches this building's app (Site.check_tenant_app)."""
+    return web.json_response({"here": request.app[SITE].tenant_word})
+
+
 def make_tenant_app(site: Site, app_dir: Path | None = None) -> web.Application:
     app = web.Application(client_max_size=16 * 1024, middlewares=[headers])
     app[SITE] = site
+    app[TRIES] = {}
+    app[SENDING] = set()
     r = app.router
     r.add_post("/api/code", ask_code)
     r.add_post("/api/sign-in", give_code)
@@ -251,6 +296,8 @@ def make_tenant_app(site: Site, app_dir: Path | None = None) -> web.Application:
     r.add_get("/api/usage", usage)
     r.add_get("/api/live", live)
     r.add_get("/manifest.webmanifest", manifest)
+    # The site controller opens this at the app's internet address to see the tunnel works
+    r.add_get("/api/here", here)
     folder = app_dir or _app_dir()
     if folder:
         app[APP_DIR] = folder

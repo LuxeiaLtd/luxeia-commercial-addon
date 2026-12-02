@@ -95,17 +95,26 @@ class Commissioning:
         alerts = st.get("alerts") or []
         red = [a.get("text") or a.get("id") for a in alerts if a.get("level") == "red"]
         guard = next((a for a in alerts if a.get("id") in ("leak_guard", "flood_unplugged")), None)
-        return [
+        # Only checks for the devices this flat has: no building is assumed to have any of them
+        types = {d.get("type") for d in devices}
+        checks = [
             c("floor", "Its floor's controller is answering and ready", floor_ok, "Its floor's controller isn't answering, or isn't ready yet"),
-            c("found", "Every device is found in Home Assistant", not st.get("missing"), "Not found: " + ", ".join(st.get("missing") or [])),
+            c("devices", "It has devices in its area in Home Assistant", bool(devices),
+              "No devices yet: put the flat's devices in its area in its floor's Home Assistant"),
+            c("found", "It has everything the building's standard flat has", not st.get("missing"), "Missing: " + ", ".join(st.get("missing") or [])),
             c("answering", "Every device is answering", not down, "Not answering: " + ", ".join(down)),
-            c("sensor", "The leak sensor is reporting", bool(w.get("sensor_seen")) and not w.get("sensor_unplugged"),
-              "The leak sensor hasn't reported yet (press its button to wake it)" if not w.get("sensor_unplugged") else "The leak sensor's probe is unplugged"),
-            c("valve", "The water valve is answering", w.get("online"), "The water valve isn't answering"),
-            c("guard", "The leak guard on the flat's own relay is running", guard is None, (guard or {}).get("text", "")),
-            c("screen", "The flat's screen is set up", st.get("screen"), "No screen set up for this flat yet (set it up from its code)"),
-            c("alerts", "No urgent alerts", not red, "Urgent: " + "; ".join(red)),
         ]
+        if w.get("sensor"):
+            checks.append(c("sensor", "The leak sensor is reporting", bool(w.get("sensor_seen")) and not w.get("sensor_unplugged"),
+                            "The leak sensor hasn't reported yet (press its button to wake it)" if not w.get("sensor_unplugged") else "The leak sensor's probe is unplugged"))
+        if w.get("valve") is not None:
+            checks.append(c("valve", "The water valve is answering", w.get("online"), "The water valve isn't answering"))
+        if w.get("sensor") and w.get("valve") is not None:
+            checks.append(c("guard", "The leak guard on the flat's own relay is running", guard is None, (guard or {}).get("text", "")))
+        if "shelly_wall_display" in types or st.get("screen"):
+            checks.append(c("screen", "The flat's screen is set up", st.get("screen"), "No screen set up for this flat yet (set it up from its code)"))
+        checks.append(c("alerts", "No urgent alerts", not red, "Urgent: " + "; ".join(red)))
+        return checks
 
     def leak_proved(self, fid: str) -> float:
         at = (self.proofs.get(f"flat:{fid}") or {}).get("leak", 0)

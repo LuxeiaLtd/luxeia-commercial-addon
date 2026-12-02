@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.24.0
+
+Everything between a building's NUCs is now encrypted (the pen test's main finding):
+
+- The site bus is encrypted, and only encrypted: the facilities NUC makes its own certificate on its first start, and a plain-text connection is refused even with the right password.
+- Floors join on their own encrypted port (8703) and trust the facilities NUC's certificate and nothing else. They get it through Luxeia's update server, so something else on the building network can't read the traffic or pretend to be the facilities NUC.
+- Each floor has its own facilities key, so a key seen on one floor opens no other. A floor joining again gets a new one.
+- A floor that can't reach the site bus for a few minutes, for example because the facilities NUC was rebuilt with a new certificate, joins again by itself. It keeps what it has until that works, so it loses nothing without the internet.
+- Staff open the facilities app encrypted on the building's own network, with the normal padlock and nothing to install: at `https://facilities-….luxeia.co.uk:8443`, with a certificate that comes through Luxeia's update server and renews itself (the private key never leaves the NUC). The plain address moves people there by itself, and stays as a fallback for when the internet is down, unless facilities switch it off (Settings › Access).
+- The commissioning check knows the site bus is encrypted, and checks plain text gets no answer.
+- A floor's gateway tells anyone on the network only that it's running; what's wrong needs that floor's key. Log entries made with a floor's key say so.
+- Built from Home Assistant's base image for Alpine 3.24, not whatever is newest.
+- The screen's and the students' app's Boost button says the building's own boost length (a setting), not always 30 minutes.
+- The leak guard alert's advice is right: the floor still shuts the water off on a leak; ask Luxeia to restart the leak guard (there's no restart button on the flat's page).
+- Staff passwords are checked away from everything else, so a flood of sign-ins can't hold up alerts or the site bus. One address that keeps getting it wrong is paused for 10 minutes (after 20 tries). The staff file is readable only by the add-on.
+- Update the facilities NUC last (a building update does this by itself): its floors join again, encrypted, once it's updated. Luxeia's update server needs deploying first.
+
+## 0.23.1
+
+Security fixes from the pen test:
+
+- Reports and their spreadsheets show someone limited to some floors only those floors' flats, alerts and totals. Before, a technician for one floor could read every floor's report.
+- Spreadsheet downloads (reports, the log, maintenance, commissioning) never hold a formula. Text starting with = + - or @ is kept as text, so a job note or check name can't run as a formula in Excel.
+- Students asking for a sign-in code get their answer at once whoever they are. The code is emailed afterwards, so how long it takes no longer says whose email is on a tenancy. One phone can also only ask so often (20 codes and 40 sign-in tries in 15 minutes).
+- A screen's key is no longer accepted in a web address, only in the connection itself, where it can't end up in a log.
+- Set-up codes for screens: one address keeps only its newest 4 waiting, so nobody can use up a floor's places by asking over and over.
+- Staff passwords use a stronger hash (moved up when each person next signs in), and signing in takes the same time whether or not the email has an account.
+
+## 0.23.0
+
+- The facilities app is redesigned in the family of Luxeia's other staff tools: a white menu panel with grouped pages and icons, a top bar (where you are, find a flat or job, the time, Raise a job), big page titles with each page's own buttons beside them, figure tiles and cards with a gold icon square, charcoal filter chips and cleaner tables. Alerts opens on the building at a glance (urgent, to look at, floors answering, flats occupied, open jobs), and Settings lists its sections down the side. Light and dark, desktop and phone.
+
+## 0.22.0
+
+- Each flat shows only what its own devices can do: the screen, the tenants' app and the facilities app leave out lights, heating, ventilation, water and readings a flat has no device for (every building is different), and the screen lays out what's left to fill it. A flat with nothing says so.
+- Devices of any make are used, recognised by what they do: any light (Hue, Zigbee, Matter, a dimmer), any heating control, water valve, leak sensor or room sensor.
+- Nothing is assumed about a standard flat: a building can still list what its flats should have, and then a flat missing something says so.
+- Commands for something a flat hasn't got are refused in plain words; alerts and commissioning checks are only about the devices it has, and the welfare check and flushing reminders only run where a sensor or meter can see.
+
+## 0.21.1
+
+- Fixed: when several floors joined, or found their flats, at the same moment, one floor's flats could stay shut out of the site bus (Mosquitto missed the last reload of its access list), so the facilities app never heard from them. It's now told to reload once more after the last change, and a floor whose flats aren't heard from gets the access list reloaded and is asked to send them again.
+- The facilities controller opens the tenants' app at its internet address, as a student's phone would, every 10 minutes: Luxeia's admin page ticks off "Students' app opens" on the building's Setting up checklist, or says what's wrong (nothing answering through the tunnel, or the address reaching something else). The building's commissioning check uses it too.
+
 ## 0.21.0
 
 - Flats are the areas in each floor's Home Assistant: name an area with the flat's number ("Flat 3.04") and put its devices in it. Nothing about a flat is typed on the admin page any more, and a device added, removed or moved between areas is picked up within seconds. Devices are recognised by make and model; anything a standard flat has and a flat hasn't is listed as missing.

@@ -148,27 +148,47 @@ async def main() -> int:
         wait = min(wait * 2, 60)
 
 
+REJOIN_AFTER = float(os.environ.get("LUXEIA_REJOIN_AFTER", 180))  # off the site bus this long (seconds): join again, keeping what it has
+REJOIN_EVERY = 300   # and then no more often than this, doubling to an hour (each try is a write on
+                     # Luxeia's update server, whose free plan allows 1,000 a day across every building)
+REJOIN_MOST = 3600
+
+
 async def join_and_run(ctl, data: Path) -> None:
-    """Joins (or uses what it was given before), goes on the site bus, and joins again if the
-    site bus keeps refusing it (a rebuilt facilities NUC with new passwords)."""
+    """Joins (or uses what it was given before) and goes on the site bus. If the site bus keeps
+    refusing it, or can't be reached for a few minutes (a rebuilt facilities NUC, with new
+    passwords or a new certificate; a facilities controller that has just become encrypted),
+    it tries joining again, and keeps using what it has until a new join works, so a floor
+    without the internet loses nothing."""
+    import time
+
     from .bus import FloorBus
     from .join import Joiner
 
     joiner = Joiner(data, ctl.floor, ctl.watched)
     ctl.joiner = joiner
+    got = await joiner.join()
     while True:
-        got = await joiner.join()
         ctl.store.set_site_key(got["site_key"])
         refused = asyncio.Event()
-        bus = FloorBus(ctl, got["bus"], os.environ.get("LUXEIA_VERSION", ""))
+        bus = FloorBus(ctl, got["bus"], os.environ.get("LUXEIA_VERSION", ""), got.get("cert", ""))
         bus.on_refused = refused.set
         task = asyncio.create_task(bus.run())
         log.info("On the site bus at %s", got["bus"].split("@")[-1])
-        await refused.wait()
-        log.warning("The site bus keeps refusing this floor's sign-in: joining the building again")
+        new, tried, gap = None, 0.0, REJOIN_EVERY
+        while new is None:
+            await asyncio.sleep(5)
+            stuck = refused.is_set() or (bus.down_since is not None and time.monotonic() - bus.down_since > REJOIN_AFTER)
+            if not stuck:
+                gap = REJOIN_EVERY
+            elif time.monotonic() - tried > gap:
+                tried, gap = time.monotonic(), min(gap * 2, REJOIN_MOST)
+                log.warning("The site bus %s: trying to join the building again",
+                            "keeps refusing this floor's sign-in" if refused.is_set() else "can't be reached")
+                new = await joiner.try_once()
         bus.stop()
         task.cancel()
-        joiner.forget()
+        got = new
 
 
 if __name__ == "__main__":

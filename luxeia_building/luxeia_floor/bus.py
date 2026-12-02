@@ -35,7 +35,7 @@ def prefix(building_key: str) -> str:
 
 
 class FloorBus:
-    def __init__(self, ctl: Controller, url: str, version: str = ""):
+    def __init__(self, ctl: Controller, url: str, version: str = "", cert: str = ""):
         self.ctl = ctl
         self.loop = asyncio.get_running_loop()
         self.base = prefix(ctl.building.key)
@@ -45,11 +45,18 @@ class FloorBus:
         self.client = make_client(f"luxeia-floor-{ctl.building.key}-{ctl.floor}-{uuid.uuid4().hex[:6]}")
         if u.username:
             self.client.username_pw_set(u.username, u.password or "")
+        if u.scheme == "mqtts":
+            # Encrypted, trusting the facilities NUC's own certificate only (luxeia_site/tlsbus.py)
+            from luxeia_site import tlsbus
+
+            tlsbus.use_on(self.client, cert)
         self.client.will_set(f"{self.base}/floor/{self.floor}/status", json.dumps({"online": False}), qos=1, retain=True)
         self.client.on_connect = self._connected
         self.client.on_message = self._message
+        self.client.on_disconnect = self._disconnected
         self.client.reconnect_delay_set(1, 30)
         self.connected = False
+        self.down_since: float | None = time.monotonic()   # off the bus since (None: on it)
         self.refused = 0
         self.on_refused = None   # called when the site bus keeps refusing this floor's sign-in
         self.client.connect_async(u.hostname or "localhost", u.port or 1883, keepalive=30)
@@ -100,6 +107,11 @@ class FloorBus:
     def _audit(self, entry: dict) -> None:
         self.client.publish(f"{self.base}/floor/{self.floor}/audit", json.dumps(entry), qos=1)
 
+    def _disconnected(self, *args) -> None:
+        if self.connected or self.down_since is None:
+            self.down_since = time.monotonic()
+        self.connected = False
+
     # --- in ------------------------------------------------------------------------
     def _connected(self, client, userdata, flags, rc, *props) -> None:
         failed = getattr(rc, "is_failure", None)
@@ -113,6 +125,7 @@ class FloorBus:
             return
         self.refused = 0
         self.connected = True
+        self.down_since = None
         self._subscribe_flats()
         client.subscribe(f"{self.base}/site/occupancy", qos=1)
         # The site controller lets a floor speak for flats found in its Home Assistant once it

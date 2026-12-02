@@ -17,7 +17,7 @@ lighting plus sockets.
 
 from __future__ import annotations
 
-import csv
+from . import safecsv
 import io
 import statistics
 from datetime import date, datetime, timedelta
@@ -445,7 +445,7 @@ FLAT_COLUMNS = [
 
 def csv_flats(report: dict) -> str:
     out = io.StringIO()
-    w = csv.writer(out)
+    w = safecsv.writer(out)
     apps = sorted({k for r in report["flats"] for k in r["appliances"]})
     w.writerow([c for c, _ in FLAT_COLUMNS] + [f"{APPLIANCE_NAMES.get(a, a)} kWh" for a in apps] + ["Flags"])
     for r in report["flats"]:
@@ -457,7 +457,7 @@ def csv_flats(report: dict) -> str:
 def csv_periods(report: dict, tz: str) -> str:
     """One row per flat per period: for pivot tables."""
     out = io.StringIO()
-    w = csv.writer(out)
+    w = safecsv.writer(out)
     period = report["range"]["period"]
     fmt = {"hour": "%Y-%m-%d %H:%M", "day": "%Y-%m-%d", "month": "%Y-%m"}[period]
     zone = ZoneInfo(tz)
@@ -473,7 +473,7 @@ def csv_alerts(alerts: list[dict], start: float, end: float, tz: str) -> str:
     from .notify import ALERT_NAMES
 
     out = io.StringIO()
-    w = csv.writer(out)
+    w = safecsv.writer(out)
     zone = ZoneInfo(tz)
     when = lambda t: datetime.fromtimestamp(t, zone).strftime("%Y-%m-%d %H:%M") if t else ""  # noqa: E731
     w.writerow(["Raised", "Alert", "Level", "Flat", "Floor", "What", "On it", "By", "Minutes to on it", "Resolved", "Minutes to resolve"])

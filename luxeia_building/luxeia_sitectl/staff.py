@@ -21,6 +21,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 from datetime import date
 from pathlib import Path
@@ -64,8 +65,27 @@ ROLES = {
 LEGACY = {"facilities": "manager"}  # accounts from before roles
 
 
-def _hash(password: str, salt: bytes) -> str:
-    return hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1, dklen=32).hex()
+COST = 2**16       # scrypt's n for new passwords; older accounts (2**14, no "n") move up when they next sign in
+_DUMMY_SALT = secrets.token_bytes(16)
+_SAVING = threading.Lock()
+
+
+def _hash(password: str, salt: bytes, n: int = COST) -> str:
+    return hashlib.scrypt(password.encode(), salt=salt, n=n, r=8, p=1, dklen=32, maxmem=256 * 1024 * 1024).hex()
+
+
+def _new_hash(password: str) -> dict:
+    salt = secrets.token_bytes(16)
+    return {"salt": salt.hex(), "hash": _hash(password, salt), "n": COST}
+
+
+def _matches(p: dict | None, password: str) -> bool:
+    """Whether the password is this account's. With no account, the same work
+    is done anyway, so the time taken doesn't say which emails have one."""
+    if not p:
+        _hash(str(password or ""), _DUMMY_SALT)
+        return False
+    return hmac.compare_digest(_hash(str(password or ""), bytes.fromhex(p["salt"]), int(p.get("n") or 2**14)), p["hash"])
 
 
 def temporary_password() -> str:
@@ -107,9 +127,16 @@ class Staff:
         self.failures: dict[str, list[float]] = {}
 
     def save(self) -> None:
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"people": self.people, "roles": self.role_rights}, indent=1))
-        os.replace(tmp, self.path)
+        """Read only by this add-on (it holds the password hashes). Sign-ins check passwords on
+        another thread (web.py), so writes take turns."""
+        with _SAVING:
+            text = json.dumps({"people": self.people, "roles": self.role_rights}, indent=1)
+            tmp = self.path.with_suffix(".tmp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(text)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, self.path)
 
     # --- roles ---------------------------------------------------------------------
     def rights_of(self, role: str) -> list[str]:
@@ -145,8 +172,7 @@ class Staff:
         role = LEGACY.get(role, role)
         if role not in ROLES:
             raise ValueError(f"the role is one of {', '.join(ROLES)}")
-        salt = secrets.token_bytes(16)
-        self.people[email] = {"name": name.strip() or email, "role": role, "salt": salt.hex(), "hash": _hash(password, salt),
+        self.people[email] = {"name": name.strip() or email, "role": role, **_new_hash(password),
                               "scope": [], "status": "active", "from": "", "until": "", "phone": "", "company": "",
                               "added": time.time(), "by": more.get("by", "set-up"), "must_change": bool(more.get("must_change"))}
         self.save()
@@ -215,9 +241,8 @@ class Staff:
         if err:
             return None, "", err
         password = temporary_password()
-        salt = secrets.token_bytes(16)
         self.people[email] = {"scope": [], "status": "active", "from": "", "until": "", "phone": "", "company": "", **clean,
-                              "salt": salt.hex(), "hash": _hash(password, salt), "added": time.time(), "by": actor["name"], "must_change": True}
+                              **_new_hash(password), "added": time.time(), "by": actor["name"], "must_change": True}
         self.save()
         return self.public(email), password, ""
 
@@ -254,22 +279,20 @@ class Staff:
         if err:
             return "", err
         password = temporary_password()
-        salt = secrets.token_bytes(16)
-        p.update({"salt": salt.hex(), "hash": _hash(password, salt), "must_change": True})
+        p.update({**_new_hash(password), "must_change": True})
         self.sessions = {k: v for k, v in self.sessions.items() if v["email"] != email.strip().lower()}
         self.save()
         return password, ""
 
     def change_password(self, email: str, old: str, new: str) -> str:
         p = self.people.get(email)
-        if not p or not hmac.compare_digest(_hash(str(old or ""), bytes.fromhex(p["salt"])), p["hash"]):
+        if not p or not _matches(p, old):
             return "Your current password isn't right."
         if len(str(new or "")) < MIN_PASSWORD:
             return f"Choose a password of at least {MIN_PASSWORD} characters."
         if new == old:
             return "Choose a new password, not the same one."
-        salt = secrets.token_bytes(16)
-        p.update({"salt": salt.hex(), "hash": _hash(new, salt), "must_change": False})
+        p.update({**_new_hash(new), "must_change": False})
         self.save()
         return ""
 
@@ -315,7 +338,7 @@ class Staff:
             return False, f"Your access ended on {_long_date(p['until'])}."
         return True, ""
 
-    # --- the first account (docs/runbook.md step 4) ------------------------------------
+    # --- the first account (docs/runbook.md step 3) ------------------------------------
     def first_account(self, code_wanted: str, data: dict) -> tuple[str, str]:
         """(session, "") or ("", why). While nobody has an account, whoever has the add-on's
         "First account code" (set in Home Assistant, so only its administrator) makes Luxeia's
@@ -356,14 +379,15 @@ class Staff:
         if len(recent) >= 5:
             return "", "Too many tries. Wait 10 minutes and try again."
         p = self.people.get(email)
-        ok = bool(p) and hmac.compare_digest(_hash(str(password or ""), bytes.fromhex(p["salt"])), p["hash"])
-        if not ok:
+        if not _matches(p, password):
             self.failures[email] = recent + [now]
             return "", "That email and password don't match."
         may, why = self.access(p)
         if not may:
             return "", why
         self.failures.pop(email, None)
+        if int(p.get("n") or 2**14) < COST:
+            p.update(_new_hash(str(password)))  # an older, cheaper hash: made stronger now the password is known
         token = secrets.token_urlsafe(32)
         self.sessions[token] = {"email": email, "until": now + SESSION_SECONDS}
         p["last"] = now

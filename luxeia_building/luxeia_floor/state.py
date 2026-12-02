@@ -82,12 +82,24 @@ def device_list(fe: FlatEntities, states: dict) -> list[dict]:
     return sorted(out, key=lambda x: x["name"])
 
 
+def heating_kind(flat: Flat, fe: FlatEntities) -> str:
+    """How this flat is heated, from the devices it really has: "climate" (a radiator Home
+    Assistant controls), "relay" (its supply switched) or "" (nothing to heat with)."""
+    if fe.climate and (flat.heating == "climate" or not fe.heating_switch):
+        return "climate"
+    return "relay" if fe.heating_switch else ""
+
+
 def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: dict, now: float) -> dict:
+    """The flat as every app sees it: only what its own devices can do. A part it has no device
+    for is left out (lights it hasn't, environment readings it has no sensor for) or None
+    (heating, ventilation, water), so no app shows a control that does nothing."""
     lo, hi = rules.heating_limits(rec, settings)
     climate = _st(states, fe.climate)
     cattr = climate.get("attributes") or {}
     temp = _num(states, fe.temperature)
-    if flat.heating == "climate":
+    kind = heating_kind(flat, fe)
+    if kind == "climate":
         current = cattr.get("current_temperature", temp)
         heating_on = cattr.get("hvac_action") == "heating" if "hvac_action" in cattr else None
         heating_online = available(states, fe.climate)
@@ -103,15 +115,18 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
     ov_h = rec.get("heating_override")
     ov_v = rec.get("ventilation_override")
     battery = _num(states, fe.flood_battery)
+    has_water = bool(fe.valve or fe.flood_moisture or fe.water_flow or fe.water_total)
+    env = {"temperature": (fe.temperature, temp), "humidity": (fe.humidity, None), "light": (fe.light_level, None),
+           "presence": (fe.presence, None), "co2": (fe.co2, None)}
     return {
         "flat": flat.id,
         "occupied": bool(rec.get("occupied")),
         "lights": [
-            {"circuit": i, "name": name, "on": _on(states, fe.lights[i]) if i < len(fe.lights) else None,
+            {"circuit": i, "name": flat.lights[i] if i < len(flat.lights) else f"Light {i + 1}", "on": _on(states, eid),
              "power": _num(states, fe.light_power[i]) if i < len(fe.light_power) else None}
-            for i, name in enumerate(flat.lights)
+            for i, eid in enumerate(fe.lights)
         ],
-        "heating": {
+        "heating": None if not kind else {
             "current": current,
             "target": rules.heating_target(rec, settings),
             "heating": heating_on,
@@ -121,15 +136,18 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
             "override": ov_h,
             "online": heating_online,
         },
-        "ventilation": {
+        "ventilation": None if not fe.ventilation else {
             "mode": rules.mode_from_relays(relays, flat.ventilation) if vent_online else None,
             "modes": list((flat.ventilation.get("modes") or {}).keys()),
             "boost_until": rec.get("boost_until") if rec.get("boost_until", 0) > now else None,
+            # How long a boost lasts in this building (a setting), so the button says so
+            "boost_minutes": int((settings.get("ventilation") or {}).get("boost_minutes") or 30),
             "override": ov_v,
             "online": vent_online,
         },
-        "water": {
-            "valve": valve if valve not in GONE else "unknown",
+        "water": None if not has_water else {
+            # None: no valve (a flat can have a leak sensor or a meter without one)
+            "valve": None if not fe.valve else valve if valve not in GONE else "unknown",
             "leak": bool(lk["wet"]),
             "latched": bool(lk["latched"]),
             "closed_by_facilities": bool(lk["closed_by_facilities"]),
@@ -137,15 +155,13 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
             "sensor_battery": battery,
             "sensor_unplugged": _on(states, fe.flood_unplugged) is True,
             "sensor_seen": seen(states, fe.flood_moisture, fe.flood_battery),
-            "online": available(states, fe.valve),
+            "online": available(states, fe.valve) if fe.valve else None,
+            "sensor": bool(fe.flood_moisture),
+            "meter": bool(fe.water_flow),
         },
-        "environment": {
-            "temperature": temp,
-            "humidity": _num(states, fe.humidity),
-            "light": _num(states, fe.light_level),
-            "presence": _on(states, fe.presence),
-            "co2": _num(states, fe.co2),
-        },
+        # Only the readings it has a sensor for
+        "environment": {k: (v if v is not None else (_on(states, eid) if k == "presence" else _num(states, eid)))
+                        for k, (eid, v) in env.items() if eid},
         "power": {
             **{name: _num(states, eid) for name, eid in fe.power.items()},
             "appliances": {name: _num(states, eid) for name, eid in fe.appliances.items()},
@@ -162,7 +178,8 @@ TENANT_FIELDS = ("flat", "occupied", "lights", "heating", "ventilation", "water"
 def tenant_view(state: dict) -> dict:
     """What a screen or tenant sees: no facilities-only detail."""
     out = {k: state[k] for k in TENANT_FIELDS if k in state}
-    out["water"] = {k: state["water"][k] for k in ("valve", "leak", "latched")}
+    w = state.get("water")
+    out["water"] = {k: w[k] for k in ("valve", "leak", "latched")} if w and (w.get("valve") is not None or w.get("sensor")) else None
     out["alerts"] = [{"id": a["id"], "level": a["level"], "text": a["tenant"]} for a in state.get("alerts", []) if a.get("tenant")]
-    out["environment"] = {k: v for k, v in state["environment"].items() if k != "presence"}
+    out["environment"] = {k: v for k, v in (state.get("environment") or {}).items() if k != "presence"}
     return out

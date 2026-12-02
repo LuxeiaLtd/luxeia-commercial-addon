@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from pathlib import Path
 
 from aiohttp import WSMsgType, web
@@ -25,7 +26,7 @@ NOT_FOUND = {"ok": False, "error": "Not found."}
 
 def _caller(request: web.Request) -> dict | None:
     auth = request.headers.get("Authorization", "")
-    key = auth[7:].strip() if auth.startswith("Bearer ") else request.query.get("key", "")
+    key = auth[7:].strip() if auth.startswith("Bearer ") else ""
     who = request.app[CONTROLLER].store.who(key)
     if not who:
         return None
@@ -41,10 +42,15 @@ def _unauthorised() -> web.Response:
 
 
 async def health(request: web.Request) -> web.Response:
+    """Anyone on the network hears only whether it's running and ready (for the watchdog and
+    the commissioning check); what's wrong and its set-up need this floor's key."""
     ctl = request.app[CONTROLLER]
-    watched = getattr(ctl, "watched", None)
-    return web.json_response({"ok": True, "ready": ctl.ready and ctl.ha_ok,
-                              "watched": watched.status() if watched else {"set_up": False, "problem": "no set-up code"}})
+    out = {"ok": True, "ready": ctl.ready and ctl.ha_ok}
+    c = _caller(request)
+    if c and c["role"] == "facilities":
+        watched = getattr(ctl, "watched", None)
+        out["watched"] = watched.status() if watched else {"set_up": False, "problem": "no set-up code"}
+    return web.json_response(out)
 
 
 async def my_flat(request: web.Request) -> web.Response:
@@ -90,7 +96,11 @@ async def command(request: web.Request) -> web.Response:
         return web.json_response({"ok": False, "error": "That request couldn't be read."}, status=400)
     if not isinstance(body, dict) or not isinstance(body.get("command"), str):
         return web.json_response({"ok": False, "error": "That request couldn't be read."}, status=400)
-    by = str(body.get("by") or "") if c["role"] == "facilities" else f"flat {fid}"
+    # The site controller sends nothing here (everything goes over the site bus), so a command
+    # with this floor's facilities key is an engineer's tool: the name it gives is noted as
+    # its say-so, never as a person's own entry (the pen test, 2 December 2026)
+    given = re.sub(r"\s+", " ", str(body.get("by") or "")).strip()[:60]
+    by = (f"{given} (with this floor's key)" if given else "this floor's facilities key") if c["role"] == "facilities" else f"flat {fid}"
     result = await ctl.command(fid, body["command"], body, c["role"], by or "building management")
     return web.json_response(result, status=200 if result["ok"] else 422)
 
@@ -98,7 +108,7 @@ async def command(request: web.Request) -> web.Response:
 async def pair_start(request: web.Request) -> web.Response:
     """A screen with no key asks for a set-up code to show (no key needed:
     the code does nothing until facilities type it in for a flat)."""
-    p = request.app[CONTROLLER].new_pairing()
+    p = request.app[CONTROLLER].new_pairing(request.remote or "")
     if not p:
         return web.json_response({"ok": False, "error": "Too many screens are waiting to be set up. Try again in a few minutes."}, status=429)
     return web.json_response({"ok": True, **p})
@@ -113,7 +123,9 @@ async def pair_wait(request: web.Request) -> web.Response:
 
 
 async def flat_key(request: web.Request) -> web.Response:
-    """A new key for a flat's screen (site key only); the last one stops at once."""
+    """A new flat key (lxf_), for an engineer's tool, with this floor's facilities key; the last
+    one stops at once. Screens get their own key (lxd_) by their set-up code instead, and the
+    students' app goes through the site controller over the bus, with no key here."""
     c = _caller(request)
     if not c:
         return _unauthorised()
@@ -122,7 +134,7 @@ async def flat_key(request: web.Request) -> web.Response:
     if c["role"] != "facilities" or fid not in ctl.flats:
         return web.json_response(NOT_FOUND, status=404)
     key = ctl.store.add_key("flat", fid)
-    ctl.store.audit(fid, "New screen key made; the old one no longer works", by="site controller")
+    ctl.store.audit(fid, "New flat key made for an engineer's tool; the old one no longer works", by="this floor's facilities key")
     ctl.poke(fid)  # live connections check their key now, so the old screen stops at once
     return web.json_response({"ok": True, "key": key})
 
@@ -153,14 +165,14 @@ AUTH_SECONDS = 10
 async def live(request: web.Request) -> web.StreamResponse:
     """Every change to the flat(s) the key may see, and commands back.
 
-    A browser can't send a header on a WebSocket, so the key may come as the
-    first message ({"type": "auth", "key": "…"}) rather than in the address,
-    where it could end up in a log. Close codes: 4003 no or wrong key, 4001
+    A browser can't send a header on a WebSocket, so the key comes as the
+    first message ({"type": "auth", "key": "…"}); never in the address, where
+    it could end up in a log. Close codes: 4003 no or wrong key, 4001
     the key was replaced (the flat changed hands) while connected.
     """
     ctl = request.app[CONTROLLER]
     auth = request.headers.get("Authorization", "")
-    key = auth[7:].strip() if auth.startswith("Bearer ") else request.query.get("key", "")
+    key = auth[7:].strip() if auth.startswith("Bearer ") else ""
     ws = web.WebSocketResponse(heartbeat=30)
     await ws.prepare(request)
     if not key:

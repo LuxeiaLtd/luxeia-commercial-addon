@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from pathlib import Path
 
 from aiohttp import WSMsgType, web
@@ -20,7 +21,7 @@ from . import jobs as jb
 from .notify import ALERT_NAMES, payload
 from . import tenancies as tn
 from .messages import LEVELS
-from .site import Site
+from .site import TENANT_CHECK_WORDS, Site
 from .staff import RIGHTS, Staff
 
 SITE = web.AppKey("site", Site)
@@ -116,10 +117,34 @@ def _flat_ok(request: web.Request, who: dict, fid: str) -> None:
         _refuse(404, "That flat isn't one of yours.")
 
 
+def _secure_url(site) -> str:
+    """The facilities app's encrypted address (localcert.py), once it has its certificate."""
+    lc = getattr(site, "local_cert", None)
+    return lc.url() if lc else ""
+
+
+def _plain_allowed(site) -> bool:
+    return str(((site.settings().get("access") or {}).get("plain")) or "on") != "off"
+
+
 @web.middleware
 async def headers(request: web.Request, handler):
-    response = await handler(request)
-    response.headers["Content-Security-Policy"] = CSP
+    site = request.app[SITE]
+    secure = _secure_url(site) if not request.secure else ""
+    # Facilities switched the plain address off (Settings › Access): only the encrypted one
+    # works. Never before the encrypted address works, so nobody is ever shut out.
+    if secure and request.path != "/api/secure" and not _plain_allowed(site):
+        if request.path.startswith("/api/"):
+            response = web.json_response({"ok": False, "error": f"Open the facilities app at its encrypted address: {secure}", "secure": secure}, status=403)
+        else:
+            response = web.Response(status=302, headers={"Location": secure + "/"})
+    else:
+        response = await handler(request)
+    csp = CSP
+    if secure:
+        # The plain page may check the encrypted address answers, then move there (app.js)
+        csp = csp.replace("connect-src 'self'", f"connect-src 'self' {secure}")
+    response.headers["Content-Security-Policy"] = csp
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
     if request.path.startswith("/api/"):
@@ -130,16 +155,39 @@ async def headers(request: web.Request, handler):
 
 
 # --- signing in ----------------------------------------------------------------------
+FAILS_PER_ADDRESS = 20       # wrong sign-ins from one address, per 10 minutes (each email also pauses after 5)
+SIGN_IN_FAILS = web.AppKey("sign_in_fails", dict)
+SIGN_IN_LOCK = web.AppKey("sign_in_lock", asyncio.Lock)
+
+
 async def sign_in(request: web.Request) -> web.Response:
+    """Checking a password takes real work (staff.py), done away from everything else, so a
+    flood of sign-ins can't hold up alerts or the site bus; one address that keeps getting it
+    wrong (trying email after email) is paused."""
     body = await _body(request)
-    token, error = request.app[STAFF].sign_in(body.get("email"), body.get("password"))
+    fails = request.app[SIGN_IN_FAILS]
+    now, who_from = time.monotonic(), request.remote or ""
+    recent = [t for t in fails.get(who_from, []) if now - t < 600]
+    if len(recent) >= FAILS_PER_ADDRESS:
+        return web.json_response({"ok": False, "error": "Too many tries from here. Wait 10 minutes and try again."}, status=429)
+    async with request.app[SIGN_IN_LOCK]:
+        token, error = await asyncio.to_thread(request.app[STAFF].sign_in, body.get("email"), body.get("password"))
     if error:
+        fails[who_from] = recent + [now]
+        for k in [k for k, v in fails.items() if not v or now - v[-1] > 600]:
+            del fails[k]
         return web.json_response({"ok": False, "error": error}, status=401)
     who = request.app[STAFF].who(token)
     request.app[SITE].note("Signed in to the facilities app", who["name"])
     r = web.json_response({"ok": True, "me": who})
     r.set_cookie(COOKIE, token, httponly=True, samesite="Strict", secure=request.secure, max_age=12 * 3600, path="/")
     return r
+
+
+async def secure_address(request: web.Request) -> web.Response:
+    """Where the facilities app is encrypted (no sign-in: the name is public anyway)."""
+    site = request.app[SITE]
+    return web.json_response({"ok": True, "url": _secure_url(site), "encrypted": request.secure, "plain_allowed": _plain_allowed(site)})
 
 
 def _first_code(request: web.Request) -> str:
@@ -168,19 +216,6 @@ async def first_account(request: web.Request) -> web.Response:
     r = web.json_response({"ok": True, "me": who})
     r.set_cookie(COOKIE, token, httponly=True, samesite="Strict", secure=request.secure, max_age=12 * 3600, path="/")
     return r
-
-
-async def join(request: web.Request) -> web.Response:
-    """A floor's controller joining the site bus (join.py): no staff sign-in, its proof is its
-    one-off secret, checked with Luxeia's update server."""
-    desk = request.app[SITE].join_desk
-    if not desk:
-        return web.json_response({"ok": False, "error": "This site controller isn't running the site bus."}, status=503)
-    body = await _body(request)
-    got, why = await desk.join(body.get("floor"), body.get("secret"), request.remote or "")
-    if not got:
-        return web.json_response({"ok": False, "error": why}, status=403)
-    return web.json_response({"ok": True, **got})
 
 
 async def sign_out(request: web.Request) -> web.Response:
@@ -531,7 +566,7 @@ async def audit(request: web.Request) -> web.Response:
 
 
 async def audit_csv(request: web.Request) -> web.Response:
-    import csv
+    from . import safecsv
     import io
     from datetime import datetime
     from zoneinfo import ZoneInfo
@@ -540,7 +575,7 @@ async def audit_csv(request: web.Request) -> web.Response:
     site = request.app[SITE]
     tz = ZoneInfo(site.building.timezone)
     buf = io.StringIO()
-    w = csv.writer(buf)
+    w = safecsv.writer(buf)
     w.writerow(["When", "Flat", "What", "Who"])
     for e in reversed(_log_filtered(request, who)):
         w.writerow([datetime.fromtimestamp(e.get("at", 0), tz).strftime("%Y-%m-%d %H:%M:%S"), e.get("flat", ""), e.get("what", ""), e.get("by", "")])
@@ -694,8 +729,10 @@ def _flat_sheet(site: Site, fid: str) -> dict:
     floor = site.building.flat(fid).floor
     auto = c.flat_auto(fid, site.flats.get(fid), site.floors.get(floor, {}))
     proved = c.leak_proved(fid)
-    auto.append({"id": "proved", "text": "The leak shut-off has been seen working (the sensor wetted, the water off)", "ok": bool(proved),
-                 "why": "" if proved else "Not seen yet: do the leak test and the system ticks this by itself", "at": proved or None})
+    w = (site.flats.get(fid) or {}).get("water") or {}
+    if w.get("sensor") and w.get("valve") is not None:  # only a flat with both can shut its own water off
+        auto.append({"id": "proved", "text": "The leak shut-off has been seen working (the sensor wetted, the water off)", "ok": bool(proved),
+                     "why": "" if proved else "Not seen yet: do the leak test and the system ticks this by itself", "at": proved or None})
     changed = c.devices_check(f"flat:{fid}", site.flats.get(fid))
     if changed:
         auto.append(changed)
@@ -724,7 +761,9 @@ def _building_sheet(site: Site, floors: list[dict]) -> dict:
         {"id": "luxeia", "text": "Luxeia's update server hears from the building", "ok": bool(w and w.last_beat), "why": "Not yet: put the facilities controller's set-up code in its add-on"},
         {"id": "phones", "text": "At least one phone is signed in for alerts", "ok": phones > 0, "why": "No phones yet: sign facilities' phones in to this NUC's Home Assistant app"},
         {"id": "tenancies", "text": "Tenancies are in, with tenants' emails", "ok": with_email > 0, "why": "No tenancies with emails yet (Tenancies › Import from a spreadsheet)"},
-        {"id": "tenant_app", "text": "The tenants' app has its address (the tunnel)", "ok": bool(site.tenant_url), "why": "Not set: the site controller's tenant_url option, once the tunnel is set up"},
+        {"id": "tenant_app", "text": "The tenants' app opens from the internet (the building's tunnel)", "ok": site.tenant_check == "ok",
+         "why": "Not checked yet: it's checked within a minute of starting" if site.tenant_check == "checking" else
+                TENANT_CHECK_WORDS[site.tenant_check].capitalize()},
         {"id": "floors", "text": "Every floor is signed off", "ok": bool(floors) and signed == len(floors), "why": f"{signed} of {len(floors)} floors signed off"},
     ]
     return site.commissioning.sheet("building", auto)
@@ -841,7 +880,7 @@ async def put_commission_tests(request: web.Request) -> web.Response:
 
 async def commissioning_csv(request: web.Request) -> web.Response:
     """The commissioning record: every flat, floor and the building, each test, who and when."""
-    import csv
+    from . import safecsv
     import io
     from datetime import datetime
     from zoneinfo import ZoneInfo
@@ -852,7 +891,7 @@ async def commissioning_csv(request: web.Request) -> web.Response:
     t = lambda at: datetime.fromtimestamp(at, tz).strftime("%Y-%m-%d %H:%M") if at else ""  # noqa: E731
     view = _commissioning_view(site, who)
     buf = io.StringIO()
-    w = csv.writer(buf)
+    w = safecsv.writer(buf)
     w.writerow(["Where", "Status", "Test", "Kind", "Passed", "By", "When", "Note"])
     sheets = [_flat_sheet(site, f["flat"]) for fl in view["floors"] for f in fl["flats"]] + view["floors"] + ([view["building"]] if "building" in view else [])
     for sh in sheets:
@@ -891,10 +930,16 @@ def _report_dates(request: web.Request) -> tuple:
     return first, last
 
 
+def _report_floors(site: Site, who: dict) -> set[str] | None:
+    """Someone limited to some floors gets a report of only those."""
+    return visible_floors(site, who) if who.get("scope") else None
+
+
 async def get_report(request: web.Request) -> web.Response:
-    _need(request, "view", "reports")
+    who = _need(request, "view", "reports")
+    site = request.app[SITE]
     first, last = _report_dates(request)
-    return web.json_response({"ok": True, "report": await request.app[SITE].report(first, last)})
+    return web.json_response({"ok": True, "report": await site.report(first, last, floors=_report_floors(site, who))})
 
 
 async def get_report_csv(request: web.Request) -> web.Response:
@@ -906,13 +951,14 @@ async def get_report_csv(request: web.Request) -> web.Response:
     table = request.match_info["table"]
     if table not in ("flats", "periods", "alerts"):
         raise web.HTTPNotFound()
-    report = await site.report(first, last)
+    floors = _report_floors(site, who)
+    report = await site.report(first, last, floors=floors)
     if table == "flats":
         text = reports.csv_flats(report)
     elif table == "periods":
         text = reports.csv_periods(report, site.building.timezone)
     else:
-        text = reports.csv_alerts(site.alert_history, report["range"]["start"], report["range"]["end"], site.building.timezone)
+        text = reports.csv_alerts(site.scoped(floors)[1], report["range"]["start"], report["range"]["end"], site.building.timezone)
     site.note(f"Downloaded the {table} report for {first.isoformat()} to {last.isoformat()}", who["name"])
     name = f"{site.building.key.replace('/', '-')}-{table}-{first.isoformat()}-to-{last.isoformat()}.csv"
     # A byte-order mark, so Excel reads £ and ° properly
@@ -1384,14 +1430,14 @@ async def put_maintenance_settings(request: web.Request) -> web.Response:
 
 
 async def maintenance_csv(request: web.Request) -> web.Response:
-    import csv
+    from . import safecsv
     import io
 
     who = _need(request, "view")
     site = request.app[SITE]
     m = site.maintenance
     buf = io.StringIO()
-    w = csv.writer(buf)
+    w = safecsv.writer(buf)
     w.writerow(["Check", "Where", "Scope", "Every (days)", "Statutory", "Last done", "Next due", "Status", "Done on", "By", "Note"])
     status = {"ok": "Up to date", "soon": "Due soon", "overdue": "Overdue", "never": "Never recorded"}
     for c in m.checks:
@@ -1498,12 +1544,14 @@ def make_app(site: Site, staff: Staff, app_dir: Path | None = None, first_code: 
     app = web.Application(client_max_size=64 * 1024, middlewares=[headers])
     app[SITE] = site
     app[STAFF] = staff
+    app[SIGN_IN_FAILS] = {}
+    app[SIGN_IN_LOCK] = asyncio.Lock()
     # The add-on's "First account code" option (LUXEIA_FIRST_CODE), for the building's first account
     app[FIRST_CODE] = os.environ.get("LUXEIA_FIRST_CODE", "") if first_code is None else first_code
     site.staff = staff
     r = app.router
     r.add_post("/api/sign-in", sign_in)
-    r.add_post("/api/join", join)
+    r.add_get("/api/secure", secure_address)
     r.add_get("/api/first-account", first_account_state)
     r.add_post("/api/first-account", first_account)
     r.add_post("/api/sign-out", sign_out)

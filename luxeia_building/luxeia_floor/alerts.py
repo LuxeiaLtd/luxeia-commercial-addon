@@ -21,7 +21,7 @@ TEXT = {
     "flood_battery": ("amber", "The leak sensor's battery is low", "Replace its batteries.", ""),
     "flood_unplugged": ("red", "The leak sensor's probe is unplugged", "Plug the probe back in.", ""),
     "valve_offline": ("red", "The water valve isn't responding", "Check its power and Wi-Fi.", ""),
-    "leak_guard": ("red", "The flat's leak guard isn't running", "Restart it from the flat's page.", ""),
+    "leak_guard": ("red", "The flat's leak guard isn't running", "The floor's computer still shuts the water off on a leak. Ask Luxeia to restart the leak guard on the flat's water relay.", ""),
     "too_cold": ("amber", "The flat is too cold", "Check the radiator.", ""),
     "too_hot": ("amber", "The flat is too hot", "Check the radiator and ventilation.", ""),
     "damp": ("amber", "The flat has been damp for hours", "Check the ventilation and boost it.",
@@ -64,30 +64,32 @@ def evaluate(state: dict, rec: dict, settings: dict, conditions: dict, now: floa
     if kind:
         add(kind, lk["since"] or now)
 
-    w = state["water"]
-    seen = parse_time(w["sensor_seen"]) if w["sensor_seen"] else 0
+    # Only the devices the flat has: a part it hasn't is None or left out (state.flat_state)
+    w = state.get("water") or {}
+    env = state.get("environment") or {}
+    seen = parse_time(w["sensor_seen"]) if w.get("sensor_seen") else 0
     if seen:
         add("flood_quiet", lasting(conditions, "flood_quiet", now - seen >= a["flood_quiet_hours"] * 3600, now, 0))
-    add("flood_battery", lasting(conditions, "flood_battery", w["sensor_battery"] is not None and w["sensor_battery"] < a["battery_low"], now, 0))
-    add("valve_offline", lasting(conditions, "valve_offline", not w["online"], now, a["critical_offline_minutes"] * 60))
+    add("flood_battery", lasting(conditions, "flood_battery", w.get("sensor_battery") is not None and w["sensor_battery"] < a["battery_low"], now, 0))
+    add("valve_offline", lasting(conditions, "valve_offline", w.get("valve") is not None and not w.get("online"), now, a["critical_offline_minutes"] * 60))
     if guard_running is False:
         add("leak_guard", lasting(conditions, "leak_guard", True, now, 120))
     else:
         conditions.pop("leak_guard", None)
     add("flood_unplugged", lasting(conditions, "flood_unplugged", bool(w.get("sensor_unplugged")), now, 0))
 
-    t = state["environment"]["temperature"]
+    t = env.get("temperature")
     hours = a["temperature_hours"] * 3600
     add("too_cold", lasting(conditions, "too_cold", bool(rec.get("occupied")) and t is not None and t < a["too_cold"], now, hours))
     add("too_hot", lasting(conditions, "too_hot", t is not None and t > a["too_hot"], now, hours))
-    hum = state["environment"]["humidity"]
+    hum = env.get("humidity")
     add("damp", lasting(conditions, "damp", hum is not None and hum > a["damp_humidity"], now, a["damp_hours"] * 3600))
-    add("ventilation_offline", lasting(conditions, "ventilation_offline", not state["ventilation"]["online"], now, a["critical_offline_minutes"] * 60))
-    add("heating_offline", lasting(conditions, "heating_offline", not state["heating"]["online"], now, a["offline_minutes"] * 60))
-    add("presence_void", lasting(conditions, "presence_void", not rec.get("occupied") and state["environment"]["presence"] is True, now, a["presence_void_minutes"] * 60))
+    add("ventilation_offline", lasting(conditions, "ventilation_offline", bool(state.get("ventilation")) and not state["ventilation"]["online"], now, a["critical_offline_minutes"] * 60))
+    add("heating_offline", lasting(conditions, "heating_offline", bool(state.get("heating")) and not state["heating"]["online"], now, a["offline_minutes"] * 60))
+    add("presence_void", lasting(conditions, "presence_void", not rec.get("occupied") and env.get("presence") is True, now, a["presence_void_minutes"] * 60))
     # Water running on and on with nobody detected (a tap left on, or a leak the shower sensor can't see)
     flow = w.get("flow")
-    presence = state["environment"]["presence"]
+    presence = env.get("presence")
     add("water_running", lasting(conditions, "water_running", bool(flow) and flow > 0 and presence is not True, now, a["running_minutes"] * 60))
     # An empty flat cold enough to freeze (an occupied one is "too cold")
     add("frost", lasting(conditions, "frost", not rec.get("occupied") and t is not None and t < a["frost"], now, hours))

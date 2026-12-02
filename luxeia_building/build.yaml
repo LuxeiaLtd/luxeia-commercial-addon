@@ -1,5 +1,11 @@
 # Home Assistant's own base images (Alpine). HA OS builds the add-on on the
-# NUC from these when it's installed.
+# NUC from these when it's installed. Pinned to an Alpine release, not :latest
+# (the pen test, 2 December 2026), so a NUC gets what was tested and its
+# packages (Mosquitto, openssl, Python) come from that release's security
+# updates; move them on deliberately, with the add-on's version. (The
+# Supervisor refuses an exact image digest here, so the release tag is as
+# close as it gets; exact package versions would break installs once Alpine
+# replaces them.)
 build_from:
-  amd64: ghcr.io/home-assistant/amd64-base:latest
-  aarch64: ghcr.io/home-assistant/aarch64-base:latest
+  amd64: ghcr.io/home-assistant/amd64-base:3.24
+  aarch64: ghcr.io/home-assistant/aarch64-base:3.24
