@@ -83,6 +83,9 @@ DEFAULT_SETTINGS: dict = {
     # encrypted one (https://facilities-<id>.luxeia.co.uk:8443): on, as a fallback for when the
     # internet's down; off, encrypted only (docs/security.md › The facilities app)
     "access": {"plain": "on"},
+    # A tripwire touched (luxeia_site/tripwire.py): the building goes into Watch by itself (on),
+    # or only says so (off) (docs/security.md › Tripwires)
+    "security": {"auto_watch": "on"},
     # The Pro 4PM's wall switch inputs: follow (latching switches) or flip
     # (push buttons). To confirm with the switches fitted.
     "light_switches": "follow",

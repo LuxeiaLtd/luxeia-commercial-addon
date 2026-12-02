@@ -39,6 +39,8 @@ SCHEMA: list[dict] = [
     {"path": "alerts.welfare_days", "group": "Alerts", "label": "Welfare check: no movement or water in an occupied flat for (0: off)", "kind": "number", "min": 0, "max": 14, "step": 0.5, "unit": "days"},
     {"path": "access.plain", "group": "Access", "label": "The facilities app's plain address (not encrypted; a fallback for when the internet is down)", "kind": "choice",
      "choices": [["on", "Allowed"], ["off", "Off: encrypted only"]]},
+    {"path": "security.auto_watch", "group": "Security", "label": "When a tripwire is touched", "kind": "choice",
+     "choices": [["on", "Go into Watch by itself"], ["off", "Only say so"]]},
     {"path": "reports.electricity_price", "group": "Reports", "label": "Electricity price", "kind": "number", "min": 0, "max": 200, "step": 0.01, "unit": "p per kWh"},
     {"path": "reports.electricity_carbon", "group": "Reports", "label": "Electricity's carbon", "kind": "number", "min": 0, "max": 2, "step": 0.001, "unit": "kg CO₂e per kWh"},
     {"path": "reports.water_price", "group": "Reports", "label": "Water price, with sewerage", "kind": "number", "min": 0, "max": 50, "step": 0.01, "unit": "£ per m³"},

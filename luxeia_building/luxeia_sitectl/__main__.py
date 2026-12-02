@@ -78,6 +78,9 @@ async def serve() -> int:
         bus_url = broker.url()
     site = Site(building, data, bus_url, bus_cert=broker.cert if broker else "")
     site.broker = broker
+    from luxeia_site.tripwire import ports_from_env
+
+    from .guard import Guard
     if os.environ.get("SUPERVISOR_TOKEN"):
         from .phones import Phones
 
@@ -89,6 +92,9 @@ async def serve() -> int:
 
     phones = site.phones if os.environ.get("SUPERVISOR_TOKEN") else None
     site.watched = from_env("site", "", lambda: ("up" if phones.connected else "down") if phones else "")
+    # Lockdown and tripwires (guard.py): before anything answers, so a kept lockdown holds from the start
+    site.guard = Guard(site, site.watched, Path(os.environ.get("LUXEIA_CONFIG_DIR", "/config")), ports_from_env())
+    asyncio.create_task(site.guard.run())
     if site.watched:
         asyncio.create_task(site.watched.run())
         from luxeia_site.health import from_env as health_from_env
@@ -125,6 +131,8 @@ async def serve() -> int:
                     "tenantApp": {"state": site.tenant_check, **({"host": urlparse(site.tenant_url).hostname} if site.tenant_url else {})},
                     # The facilities app's certificate (Luxeia's admin page, Setting up)
                     "localCert": site.local_cert.status() if getattr(site, "local_cert", None) else {"state": "waiting"},
+                    # Lockdown and tripwires (Luxeia's admin page)
+                    "security": site.guard.status(),
                     **({"commissioning": cm} if cm else {})}
 
         site.health = health_from_env(site.watched, own_state, phones.ha.send if phones else None)

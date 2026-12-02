@@ -163,6 +163,13 @@ class Watched:
         if self.problem:
             log.info("Watched by Luxeia's update server again")
         self.problem, self._said, self._refused = "", "", False
+        if self.on_answer:
+            # The building's lockdown comes with each beat (lockdown.py): a floor isolated from the
+            # site bus still hears when it ends
+            try:
+                self.on_answer(answer or {})
+            except Exception:  # noqa: BLE001  (the beat stands either way)
+                log.exception("handling the update server's answer failed")
         try:
             every = int((answer or {}).get("every", EVERY))
         except (TypeError, ValueError):
@@ -170,6 +177,7 @@ class Watched:
         return min(max(every, 60), 3600)
 
     _refused = False
+    on_answer = None   # called with the update server's answer to each beat
 
     def _say(self, what: str, level: int = logging.WARNING, refused: bool = False) -> None:
         self._refused = refused

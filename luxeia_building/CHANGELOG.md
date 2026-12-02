@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.25.0
+
+For when the building may be under attack, from inside or out:
+
+- **Lockdown**, in three levels. **Watch**: every sign-in and refused request is counted, contractors can't sign in, and settings, staff and updates are frozen. **Lockdown**: the students' app is paused (it says the screen still works) and every phone signed out; only Luxeia and facilities managers can sign in. **Isolate**: each floor leaves the site bus and runs its flats on its own, shown calmly in amber. Leak shut-off, heating and every flat's own rules carry on at every level.
+- Luxeia starts any level and ends it on its admin page, signed with Luxeia's approval key, which every controller checks itself. Facilities managers can start Watch or Lockdown in Settings › Lockdown and tripwires; Luxeia is told at once, and only Luxeia ends it. A red line on every page says which level is on, since when, by whom and why.
+- **Tripwires**: ports 23 and 3389 on every NUC, the addresses attackers' tools try first, signing in as admin or root, and a decoy key in the add-on's config folder. A touch is a red alert, an email to Luxeia, and Watch by itself (Settings › Security can make it only say so).
+- **Renew every key** (Settings › Lockdown and tripwires): every password, key and the certificate between the NUCs, every student's phone and everyone's sign-in at once, and the screens' keys if chosen. The floors join again by themselves.
+- The health report counts the places each NUC backs up to off site, so the admin page can say when the tamper-proof second place is missing.
+- Needs Luxeia's update server deployed first (it signs lockdowns and keeps tripwires). If another add-on on a NUC needs port 23 or 3389, blank that one in the controller's Network settings.
+
 ## 0.24.0
 
 Everything between a building's NUCs is now encrypted (the pen test's main finding):

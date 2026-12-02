@@ -72,7 +72,9 @@ class FloorBus:
     def status(self) -> None:
         self.client.publish(f"{self.base}/floor/{self.floor}/status", json.dumps({
             "online": True, "version": self.version, "ha": "ok" if self.ctl.ha_ok else "not answering", "ready": self.ctl.ready,
-            "flats": sorted(self.ctl.flats), "at": time.time()}), qos=1, retain=True)
+            "flats": sorted(self.ctl.flats), "at": time.time(),
+            # Its tripwires: the newest touch, for the facilities app (it tells Luxeia itself)
+            **({"security": self.ctl.tripwires.status()} if getattr(self.ctl, "tripwires", None) else {})}), qos=1, retain=True)
 
     def flats_found(self) -> None:
         """What this floor's Home Assistant says its flats are (luxeia_site/areas.py), for the
@@ -133,6 +135,7 @@ class FloorBus:
         client.subscribe(f"{self.base}/site/flats", qos=1)
         client.subscribe(f"{self.base}/site/settings", qos=1)
         client.subscribe(f"{self.base}/site/messages", qos=1)
+        client.subscribe(f"{self.base}/site/lockdown", qos=1)
         client.subscribe(f"{self.base}/floor/{self.floor}/ask", qos=1)
         self.loop.call_soon_threadsafe(self._republish)
 
@@ -156,6 +159,8 @@ class FloorBus:
             mine = set((data.get("floors") or {}).get(self.floor) or [])
             if mine & set(self.ctl.flats):
                 self.loop.call_soon_threadsafe(self._allowed)
+        elif msg.topic.endswith("/site/lockdown") and isinstance(data, dict):
+            self.loop.call_soon_threadsafe(self._lockdown, data)
         elif msg.topic.endswith("/site/messages") and isinstance(data, dict):
             self.loop.call_soon_threadsafe(self.ctl.apply_messages, data.get("messages") or [])
         elif msg.topic == f"{self.base}/floor/{self.floor}/ask" and isinstance(data, dict):
@@ -166,6 +171,29 @@ class FloorBus:
         elif msg.topic.endswith("/command") and isinstance(data, dict):
             fid = msg.topic.split("/")[-2]
             self._run(self._command(fid, data))
+
+    def _lockdown(self, data: dict) -> None:
+        """The building's lockdown, passed on by the site controller: Luxeia's part is checked
+        against its signature here; facilities' own part is taken from the site bus."""
+        st = getattr(self.ctl, "lockdown", None)
+        if st is None:
+            return
+        from luxeia_site import approval
+
+        try:
+            st.accept(data.get("signed"))
+        except approval.ApprovalError as e:
+            log.warning("The lockdown passed on by the site controller was refused: %s", e)
+        st.from_site(data.get("local"))
+        renewal = data.get("renewal") if isinstance(data.get("renewal"), dict) else None
+        if renewal and renewal.get("screens") and float(renewal.get("at") or 0) > float(self.ctl.store.read_json("renewal.json", {}).get("at") or 0):
+            # Every screen key renewed: each screen shows a new set-up code
+            for fid in list(self.ctl.flats):
+                if self.ctl.store.has_key(fid, "screen"):
+                    self.ctl.store.remove_flat_key(fid, "screen")
+                    self.ctl.store.audit(fid, "The screen's key was renewed with every key: it shows a new set-up code", by="facilities")
+                    self.ctl.poke(fid)
+            self.ctl.store.write_json("renewal.json", {"at": float(renewal["at"])})
 
     def _allowed(self) -> None:
         """The site bus now lets this floor speak for its flats: subscribe and publish them again."""

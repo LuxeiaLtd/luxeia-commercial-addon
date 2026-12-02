@@ -19,6 +19,7 @@ from aiohttp import WSMsgType, web
 
 from luxeia_floor.policy import TENANT
 from luxeia_floor.state import tenant_view
+from luxeia_site.tripwire import decoy_path
 
 from .site import Site
 
@@ -38,7 +39,17 @@ SENT = "If that email is on a tenancy here, a 6-digit code is on its way to it. 
 
 @web.middleware
 async def headers(request: web.Request, handler):
+    guard = request.app[SITE].guard
     try:
+        if guard and decoy_path(request.path):
+            # On the internet, scanners try these all day: counted, never an alarm
+            guard.tripwires.counted += 1
+            raise web.HTTPNotFound(text="Not found")
+        if guard and guard.level >= 2 and request.path.startswith("/api/") and request.path != "/api/here":
+            # Lockdown (luxeia_site/lockdown.py): the app is paused; the flat's screen still works
+            raise web.HTTPServiceUnavailable(text=json.dumps({"ok": False, "paused": True,
+                "error": "The app is paused for now. Your flat's screen still works, and its heating, lights and water carry on as normal."}),
+                content_type="application/json")
         response = await handler(request)
     except web.HTTPException as e:
         response = e

@@ -106,7 +106,39 @@ async def main() -> int:
     from luxeia_site.watched import from_env
 
     ctl.watched = from_env("floor", floor, lambda: "up" if ctl.ha_ok else "down")
+    # Lockdown (luxeia_site/lockdown.py): kept here, so a floor isolated from the site bus holds it,
+    # and hears it end through its heartbeat's answer
+    from luxeia_site import approval, lockdown
+    from luxeia_site.tripwire import Tripwires, ports_from_env
+
+    ctl.lockdown = lockdown.State(Path(data), ctl.watched.building_id if ctl.watched else "")
+
+    def heard(answer: dict) -> None:
+        try:
+            if ctl.lockdown.accept(answer.get("lockdown")):
+                log.warning("The building's lockdown: %s", ctl.lockdown.view()["name"])
+        except approval.ApprovalError as e:
+            log.warning("The lockdown from Luxeia's update server was refused: %s", e)
+
+    async def tell_luxeia(event: dict) -> None:
+        import aiohttp
+
+        w = ctl.watched
+        if not w:
+            return
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as http:
+                key = await w.key(http)
+                if key:
+                    await http.post(f"{w.server}/v1/building-tripwire", json={k: event[k] for k in ("what", "detail", "from")},
+                                    headers={**w._ua(), "Authorization": f"Bearer {key}"})
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
+            pass
+
+    ctl.tripwires = Tripwires(Path(data), tell_luxeia, Path(os.environ.get("LUXEIA_CONFIG_DIR", "/config")), ports_from_env())
+    asyncio.create_task(ctl.tripwires.listen())
     if ctl.watched:
+        ctl.watched.on_answer = heard
         asyncio.create_task(ctl.watched.run())
         from luxeia_site.health import from_env as health_from_env
 
@@ -114,7 +146,8 @@ async def main() -> int:
             return {"role": "floor", "ready": bool(ctl.ready and ctl.ha_ok), "flats": len(ctl.flats),
                     "notFound": sum(1 for fe in ctl.entities.values() if fe.missing),
                     **({"areaProblems": len(ctl.found.problems)} if ctl.found and ctl.found.problems else {}),
-                    **({"layout": layout.problem} if layout.problem else {})}
+                    **({"layout": layout.problem} if layout.problem else {}),
+                    "security": {"level": ctl.lockdown.level, "tripwires": ctl.tripwires.status()}}
 
         ctl.health = health_from_env(ctl.watched, own_state, ha.send)
         asyncio.create_task(ctl.health.run(float(os.environ.get("LUXEIA_HEALTH_FIRST", "300"))))
@@ -152,6 +185,7 @@ REJOIN_AFTER = float(os.environ.get("LUXEIA_REJOIN_AFTER", 180))  # off the site
 REJOIN_EVERY = 300   # and then no more often than this, doubling to an hour (each try is a write on
                      # Luxeia's update server, whose free plan allows 1,000 a day across every building)
 REJOIN_MOST = 3600
+ISOLATE = 3   # luxeia_site/lockdown.py
 
 
 async def join_and_run(ctl, data: Path) -> None:
@@ -178,6 +212,17 @@ async def join_and_run(ctl, data: Path) -> None:
         new, tried, gap = None, 0.0, REJOIN_EVERY
         while new is None:
             await asyncio.sleep(5)
+            if ctl.lockdown.level >= ISOLATE:
+                # Isolate: off the site bus, running its flats on its own, until Luxeia ends it
+                log.warning("The building is isolated: leaving the site bus; this floor runs its flats on its own")
+                bus.stop()
+                task.cancel()
+                while ctl.lockdown.level >= ISOLATE:
+                    await asyncio.sleep(5)
+                log.info("Isolation has ended: back on the site bus")
+                bus = None
+                new = got
+                break
             stuck = refused.is_set() or (bus.down_since is not None and time.monotonic() - bus.down_since > REJOIN_AFTER)
             if not stuck:
                 gap = REJOIN_EVERY
@@ -186,8 +231,9 @@ async def join_and_run(ctl, data: Path) -> None:
                 log.warning("The site bus %s: trying to join the building again",
                             "keeps refusing this floor's sign-in" if refused.is_set() else "can't be reached")
                 new = await joiner.try_once()
-        bus.stop()
-        task.cancel()
+        if bus:
+            bus.stop()
+            task.cancel()
         got = new
 
 

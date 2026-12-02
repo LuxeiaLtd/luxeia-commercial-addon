@@ -24,6 +24,7 @@ ALERT_NAMES = {
     "valve_offline": "Water valve not responding",
     "leak_guard": "Leak guard not running",
     "floor_offline": "A floor's controller not answering",
+    "tripwire": "A tripwire touched (someone may be looking for a way in)",
     "too_cold": "Flat too cold",
     "too_hot": "Flat too hot",
     "damp": "Flat damp",
@@ -41,6 +42,7 @@ ALERT_NAMES = {
 DEFAULT_RULES: dict[str, dict] = {
     "leak": {"send": True, "phones": ["all"], "critical": True, "delay": 0, "repeat": 10},
     "floor_offline": {"send": True, "phones": ["all"], "critical": True, "delay": 5, "repeat": 30},
+    "tripwire": {"send": True, "phones": ["all"], "critical": False, "delay": 0, "repeat": 0},
     "valve_offline": {"send": True, "phones": ["all"], "critical": False, "delay": 0, "repeat": 0},
     "flood_quiet": {"send": True, "phones": ["all"], "critical": False, "delay": 0, "repeat": 0},
     "flood_unplugged": {"send": True, "phones": ["all"], "critical": False, "delay": 0, "repeat": 0},

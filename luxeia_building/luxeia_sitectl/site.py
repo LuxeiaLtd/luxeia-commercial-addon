@@ -96,6 +96,7 @@ class Site:
         self.support: list[dict] = self._read("support.json", [])
         # Tenants' phone app (docs/tenant-app.md): sessions, codes, invites; its address, for the invite
         self.tenants = Tenants(self.folder, clock)
+        self.guard = None   # the building's lockdown and tripwires (guard.py), set when it starts
         self.commissioning = Commissioning(self.folder, clock)  # docs/commissioning.md › In the facilities app
         self.tenant_url = os.environ.get("LUXEIA_TENANT_URL", "").rstrip("/")
         # Whether the tenants' app opens from the internet through the building's tunnel, checked by
@@ -201,6 +202,8 @@ class Site:
             if parts[2] == "status" and isinstance(data, dict):
                 was = self.floors[parts[1]].get("online")
                 self.floors[parts[1]] = data
+                if self.guard:
+                    self.guard.floor_status(parts[1], data.get("security"))
                 if was and not data.get("online"):
                     self.note(f"Floor {parts[1]}'s controller went offline", "system")
                 elif was is False and data.get("online") and self.log:
@@ -270,6 +273,11 @@ class Site:
     def publish_flats(self) -> None:
         self.client.publish(f"{self.base}/site/flats", json.dumps({"floors": {
             fl.id: sorted(f.id for f in self.building.flats_on(fl.id)) for fl in self.building.floors}}), qos=1, retain=True)
+
+    def publish_lockdown(self, signed: dict | None, local: dict | None, renewal: dict | None = None) -> None:
+        """The building's lockdown, for the floors (retained: one joining later has it too), and
+        when every screen key was last renewed."""
+        self.client.publish(f"{self.base}/site/lockdown", json.dumps({"signed": signed, "local": local, "renewal": renewal}), qos=1, retain=True)
 
     def _tell(self, kind: str, data) -> None:
         for listener in list(self.listeners):
@@ -988,6 +996,11 @@ class Site:
                                "text": f"Floor {fl} hasn't joined the building yet",
                                "do": "On that floor's NUC, install the Luxeia building controller add-on and type its set-up code "
                                      "(on Luxeia's admin page, Buildings). It joins by itself within a few minutes."})
+            elif not s.get("online") and self.guard and self.guard.level >= 3:
+                # Isolated on purpose (lockdown.py): said calmly, with no phone alert
+                alerts.append({"id": "floor_isolated", "level": "amber", "flat": "", "floor": fl, "since": 0,
+                               "text": f"Floor {fl} is isolated: it runs its flats on its own",
+                               "do": "The building is in Isolate. Its flats keep their heating, lights and leak protection; Luxeia ends it."})
             elif not s.get("online"):
                 alerts.append({"id": "floor_offline", "level": "red", "flat": "", "floor": fl, "since": s.get("at") or 0,
                                "text": f"Floor {fl}'s controller isn't answering",
@@ -1004,6 +1017,8 @@ class Site:
                 extra.append({"id": "areas", "level": "amber", "flat": "", "floor": fl, "since": 0,
                                "text": f"Floor {fl}'s Home Assistant areas need a look",
                                "do": " ".join(problems[:3]) + (f" (and {len(problems) - 3} more)" if len(problems) > 3 else "")})
+        if self.guard:
+            extra += self.guard.alerts()
         alerts += extra
         alerts.sort(key=lambda a: (a["level"] != "red", a.get("since") or 0))
         on_it = {k: st["on_it"] for k, st in self.notifier.active.items() if st["on_it"]}
@@ -1023,7 +1038,8 @@ class Site:
                        for f in self.building.floors],
             "flats": self.flats,
             "alerts": alerts,
-            "extra_alerts": [a for a in alerts if a["id"] in ("flat_clash", "areas")],
+            "extra_alerts": [a for a in alerts if a["id"] in ("flat_clash", "areas", "tripwire")],
+            "lockdown": self.guard.view() if self.guard else {"level": 0, "name": "Normal"},
             "occupancy": self.occupancy(),
             "bus": self.bus_ok,
             "phones": {"connected": bool(self.phones and self.phones.connected), "list": self.phone_list()},

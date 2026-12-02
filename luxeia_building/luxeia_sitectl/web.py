@@ -16,11 +16,13 @@ from pathlib import Path
 from aiohttp import WSMsgType, web
 
 from luxeia_site import settings as site_settings
+from luxeia_site.tripwire import decoy_name, decoy_path
 
 from . import jobs as jb
 from .notify import ALERT_NAMES, payload
 from . import tenancies as tn
 from .messages import LEVELS
+
 from .site import TENANT_CHECK_WORDS, Site
 from .staff import RIGHTS, Staff
 
@@ -41,7 +43,28 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' 
 
 
 def _who(request: web.Request) -> dict | None:
-    return request.app[STAFF].who(request.cookies.get(COOKIE, ""))
+    who = request.app[STAFF].who(request.cookies.get(COOKIE, ""))
+    guard = request.app[SITE].guard
+    if who and guard and not _allowed_in(who, guard.level):
+        return None
+    return who
+
+
+# Lockdown (luxeia_site/lockdown.py): who can still sign in, and what's frozen
+LOCKDOWN_ROLES = {"owner", "manager"}
+FROZEN = {"settings", "staff", "updates"}
+
+
+def _allowed_in(who: dict, level: int) -> bool:
+    if level >= 2:
+        return who["role"] in LOCKDOWN_ROLES
+    return not (level >= 1 and who["role"] == "contractor")
+
+
+def _lockdown_name(request: web.Request) -> str:
+    guard = request.app[SITE].guard
+    from luxeia_site.lockdown import NAMES
+    return NAMES[guard.level] if guard else ""
 
 
 def _refuse(status: int, error: str):
@@ -55,8 +78,19 @@ def _need(request: web.Request, *rights: str) -> dict:
     if not who:
         _refuse(401, "Sign in first.")
     if any(r not in who["rights"] for r in rights):
+        _counted(request)
         _refuse(403, CANT)
+    guard = request.app[SITE].guard
+    if guard and guard.level and FROZEN & set(rights) and request.method not in ("GET", "HEAD"):
+        _counted(request)
+        _refuse(403, f"That's frozen while the building is in {_lockdown_name(request)}. Luxeia ends it.")
     return who
+
+
+def _counted(request: web.Request) -> None:
+    guard = request.app[SITE].guard
+    if guard and guard.level:
+        guard.counts["refused"] += 1
 
 
 async def _body(request: web.Request) -> dict:
@@ -109,7 +143,8 @@ def log_visible(site: Site, who: dict, entry: dict, flats: set[str] | None = Non
 def alert_visible(site: Site, who: dict, alert: dict, flats: set[str], floors: set[str]) -> bool:
     if alert.get("flat"):
         return alert["flat"] in flats
-    return "view" in who["rights"] and alert.get("floor") in floors
+    # The whole building's (a tripwire on the facilities NUC): everyone who sees the building
+    return "view" in who["rights"] and (alert.get("floor") in floors or not alert.get("floor"))
 
 
 def _flat_ok(request: web.Request, who: dict, fid: str) -> None:
@@ -130,6 +165,16 @@ def _plain_allowed(site) -> bool:
 @web.middleware
 async def headers(request: web.Request, handler):
     site = request.app[SITE]
+    guard = site.guard
+    if guard:
+        # Tripwires (luxeia_site/tripwire.py): the addresses attackers' tools try, and the decoy key
+        auth = request.headers.get("Authorization", "")
+        if decoy_path(request.path):
+            guard.tripwires.trip("page", f"Someone asked the facilities app for {request.path[:60]}", request.remote or "")
+            return web.Response(status=404, text="Not found")
+        if auth.startswith("Bearer ") and guard.tripwires.is_decoy_key(auth[7:].strip()):
+            guard.tripwires.trip("key", "Someone used the decoy facilities key (it's only in a file on the NUC)", request.remote or "")
+            return web.json_response({"ok": False, "error": "Sign in first."}, status=401)
     secure = _secure_url(site) if not request.secure else ""
     # Facilities switched the plain address off (Settings › Access): only the encrypted one
     # works. Never before the encrypted address works, so nobody is ever shut out.
@@ -165,6 +210,9 @@ async def sign_in(request: web.Request) -> web.Response:
     flood of sign-ins can't hold up alerts or the site bus; one address that keeps getting it
     wrong (trying email after email) is paused."""
     body = await _body(request)
+    guard = request.app[SITE].guard
+    if guard and decoy_name(body.get("email")):
+        guard.tripwires.trip("name", f"Someone tried to sign in to the facilities app as “{str(body.get('email'))[:40]}”", request.remote or "")
     fails = request.app[SIGN_IN_FAILS]
     now, who_from = time.monotonic(), request.remote or ""
     recent = [t for t in fails.get(who_from, []) if now - t < 600]
@@ -178,10 +226,54 @@ async def sign_in(request: web.Request) -> web.Response:
             del fails[k]
         return web.json_response({"ok": False, "error": error}, status=401)
     who = request.app[STAFF].who(token)
+    if guard and not _allowed_in(who, guard.level):
+        request.app[STAFF].sign_out(token)
+        guard.counts["refused"] += 1
+        request.app[SITE].note(f"Refused a sign-in during {_lockdown_name(request)}", who["name"])
+        return web.json_response({"ok": False, "error": f"The building is in {_lockdown_name(request)}: only Luxeia and facilities managers can sign in until Luxeia ends it."}, status=403)
+    if guard and guard.level:
+        guard.counts["sign_ins"] += 1
     request.app[SITE].note("Signed in to the facilities app", who["name"])
     r = web.json_response({"ok": True, "me": who})
     r.set_cookie(COOKIE, token, httponly=True, samesite="Strict", secure=request.secure, max_age=12 * 3600, path="/")
     return r
+
+
+async def get_security(request: web.Request) -> web.Response:
+    """The building's lockdown and tripwires (Settings › Security)."""
+    who = _need(request, "view")
+    guard = request.app[SITE].guard
+    from luxeia_site import lockdown as ld
+    if not guard:
+        return web.json_response({"ok": False, "error": "Security isn't running on this controller."})
+    return web.json_response({"ok": True, "lockdown": guard.view(), "can_start": "lockdown" in who["rights"],
+                              "levels": [{"level": k, "name": ld.NAMES[k], "what": ld.WHAT[k], "local": k in (ld.WATCH, ld.LOCKDOWN)} for k in ld.NAMES if k],
+                              "trips": guard.trips()[:20], "tripwires": guard.tripwires.status(), "problem": guard.problem,
+                              "luxeia_ready": bool(guard.watched)})
+
+
+async def start_lockdown(request: web.Request) -> web.Response:
+    who = _need(request, "lockdown")
+    body = await _body(request)
+    try:
+        level = int(body.get("level"))
+    except (TypeError, ValueError):
+        level = -1
+    why = await request.app[SITE].guard.start(level, str(body.get("reason") or ""), who["name"])
+    if why:
+        return web.json_response({"ok": False, "error": why}, status=400)
+    return await get_security(request)
+
+
+async def renew_keys(request: web.Request) -> web.Response:
+    """Renew every key (docs/security.md): the site bus's passwords, keys and certificate, every
+    student's phone, everyone's sign-in, the decoy key, and the screens' keys if chosen."""
+    who = _need(request, "lockdown")
+    body = await _body(request)
+    why = await request.app[SITE].guard.renew(who["name"], bool(body.get("screens")))
+    if why:
+        return web.json_response({"ok": False, "error": why}, status=400)
+    return web.json_response({"ok": True})
 
 
 async def secure_address(request: web.Request) -> web.Response:
@@ -1551,6 +1643,9 @@ def make_app(site: Site, staff: Staff, app_dir: Path | None = None, first_code: 
     site.staff = staff
     r = app.router
     r.add_post("/api/sign-in", sign_in)
+    r.add_get("/api/security", get_security)
+    r.add_post("/api/security/lockdown", start_lockdown)
+    r.add_post("/api/security/renew", renew_keys)
     r.add_get("/api/secure", secure_address)
     r.add_get("/api/first-account", first_account_state)
     r.add_post("/api/first-account", first_account)

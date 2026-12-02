@@ -226,6 +226,11 @@ class BuildingUpdates:
             self._set("stopped", self.stopped["text"])
             return
         today = self.now().date()
+        guard = getattr(self.site, "guard", None)
+        if guard and guard.level:
+            from luxeia_site.lockdown import NAMES
+            self._set("held", f"Held while the building is in {NAMES[guard.level]}")
+            return
         if held_until(self.server_hold, today):
             self._set("held", f"Held by Luxeia until {self.server_hold['until']}{': ' + self.server_hold['reason'] if self.server_hold.get('reason') else ''}")
             return

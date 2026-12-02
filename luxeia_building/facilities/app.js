@@ -128,6 +128,7 @@ function connect() {
     else if (m.type === 'flats') { clearTimeout(s.reloadTimer); s.reloadTimer = setTimeout(load, 300); }  // flats found in, or gone from, a floor's Home Assistant
     else if (m.type === 'tenant_app') s.b.tenant_app = { ...(s.b.tenant_app || {}), [m.data.tenancy]: m.data.status };
     else if (m.type === 'settings') s.settingsChanged = true;
+    else if (m.type === 'lockdown') { s.b.lockdown = m.data; s.settingsChanged = true; lockdownNote(); if (route().page === 'settings') soon(); }
     else if (m.type === 'updates') { s.updates = { ok: true, ...m.data }; if (route().page === 'settings') soon(); }
     else if (m.type === 'job' && s.j) {
       s.j.jobs = s.j.jobs.filter((x) => x.id !== m.data.id);
@@ -162,6 +163,10 @@ function rebuildAlerts() {
     // Being set up: never joined the site bus. Calm, with what to do (the site controller sends no phone alert)
     out.push({ id: 'floor_joining', level: 'amber', flat: '', floor: f.id, since: 0, text: `Floor ${f.id} hasn't joined the building yet`,
       do: "On that floor's NUC, install the Luxeia building controller add-on and type its set-up code (on Luxeia's admin page, Buildings). It joins by itself within a few minutes." });
+  } else if (!f.online && s.b.lockdown && s.b.lockdown.level >= 3) {
+    // Isolated on purpose: calm, and no phone alert (the site controller's list says the same)
+    out.push({ id: 'floor_isolated', level: 'amber', flat: '', floor: f.id, since: 0, text: `Floor ${f.id} is isolated: it runs its flats on its own`,
+      do: "The building is in Isolate. Its flats keep their heating, lights and leak protection; Luxeia ends it." });
   } else if (!f.online) {
     out.push({ id: 'floor_offline', level: 'red', flat: '', floor: f.id, since: f.at || 0, text: `Floor ${f.id}'s controller isn't answering`,
       do: "Check the floor's NUC has power and network. Its flats keep running as they were." });
@@ -294,6 +299,7 @@ function render(full = true) {
   }
   $('clock').innerHTML = s.b ? `<strong>${esc(time(now()))}</strong><span>${esc(new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: tz() }).format(now()))}</span>` : '';
   $('top-new').hidden = !can('jobs.manage') || page === 'jobs';
+  lockdownNote();
   $('conn').textContent = s.live === 'down' ? "Reconnecting to the building…" : s.b && !s.b.bus ? 'The site bus is reconnecting…' : '';
   const reds = s.b ? s.b.alerts.filter((a) => a.level === 'red' && !a.quiet).length : 0;
   const all = s.b ? s.b.alerts.filter((a) => !a.quiet).length : 0;
@@ -1140,14 +1146,65 @@ function updatesCard() {
     </div></section>`;
 }
 
+// --- lockdown and tripwires (docs/security.md › Lockdown) ------------------------------
+function lockdownNote() {
+  const l = s.b && s.b.lockdown;
+  const note = $('lockdown-note');
+  if (!l || !l.level) { note.hidden = true; return; }
+  note.innerHTML = `<strong>${esc(l.name)}</strong> since ${esc(when(l.since))}${l.by ? `, started by ${esc(l.by)}` : ''}${l.reason ? `: “${esc(l.reason)}”` : ''}. ${esc(l.what)} Only Luxeia ends it.`;
+  note.hidden = false;
+}
+
+function securityCard() {
+  const x = s.security;
+  if (!x || !x.ok) return `<section class="card settings-card" aria-labelledby="s-lockdown"><h2 id="s-lockdown">Lockdown and tripwires</h2>
+    <p class="note">${esc((x && x.error) || 'Loading…')}</p></section>`;
+  const l = x.lockdown;
+  const tw = x.tripwires;
+  return `<section class="card settings-card" aria-labelledby="s-lockdown"><h2 id="s-lockdown">Lockdown and tripwires</h2>
+    <p class="note">If you think the building is under attack or someone is getting into things they shouldn't (a student, or someone from outside), put it into Watch or Lockdown. Leak shut-off, heating and every flat's own rules carry on at every level. Only Luxeia ends it, and Luxeia is told at once.</p>
+    ${x.problem ? `<p class="note note--red">${esc(x.problem)}</p>` : ''}
+    <div class="lockdown-levels">
+      <div class="lockdown-level${!l.level ? ' is-on' : ''}"><div><strong>Normal</strong><p class="muted small">Everything as normal.</p></div>${!l.level ? '<span class="chip chip--gold">Now</span>' : ''}</div>
+      ${x.levels.map((v) => `<div class="lockdown-level${l.level === v.level ? ' is-on' : ''}"><div><strong>${esc(v.name)}</strong><p class="muted small">${esc(v.what)}</p></div>
+        ${l.level === v.level ? '<span class="chip chip--red">Now</span>' : l.level < v.level && v.local && x.can_start ? `<button type="button" class="btn btn--red" data-act="lockdown-start" data-level="${v.level}">Start ${esc(v.name)}</button>` : !v.local && l.level < v.level ? '<span class="muted small">Luxeia only</span>' : ''}</div>`).join('')}
+    </div>
+    ${l.level ? `<p class="note">${esc(l.name)} since ${esc(when(l.since))}, started by ${esc(l.by || (l.source === 'luxeia' ? 'Luxeia' : 'facilities'))}${l.reason ? `: “${esc(l.reason)}”` : ''}.${l.counts ? ` Since then: ${l.counts.sign_ins} sign-in${l.counts.sign_ins === 1 ? '' : 's'}, ${l.counts.refused} refused request${l.counts.refused === 1 ? '' : 's'}.` : ''}</p>` : ''}
+    <h3 class="sub">Tripwires</h3>
+    <p class="note">Things nobody honest touches: ${tw.ports.length ? `the ${tw.ports.join(' and ')} ports on this NUC, ` : ''}the addresses attackers' tools try first, signing in as admin or root, and a decoy key. A touch is a red alert, Luxeia is told, and the building goes into Watch by itself unless that's switched off below (Security).${tw.scans ? ` The students' app has turned away ${tw.scans} scanner request${tw.scans === 1 ? '' : 's'} from the internet (normal, and only counted).` : ''}</p>
+    <h3 class="sub">Renew every key</h3>
+    <p class="note">After a scare: every password and key between the NUCs, every student's phone and everyone's sign-in (you'll sign in again), all at once. The floors join again by themselves within a few minutes; this needs the building's internet. Leak protection carries on throughout.</p>
+    ${x.can_start ? '<div class="actions"><button type="button" class="btn btn--red" data-act="renew-keys">Renew every key</button></div>' : ''}
+    ${x.trips.length ? `<ul class="trips">${x.trips.map((t) => `<li>${esc(when(t.at))}: ${esc(t.detail)}${t.from ? ` (from ${esc(t.from)})` : ''}</li>`).join('')}</ul>` : '<p class="note">Nothing has touched them in the last day.</p>'}
+  </section>`;
+}
+
+async function startLockdown(level) {
+  const v = (s.security.levels || []).find((x) => x.level === level);
+  const r0 = await ask({
+    title: `Start ${v.name}?`,
+    fields: [{ html: `<p class="note">${esc(v.what)} Only Luxeia can end it, and Luxeia is told now.</p>` },
+      { name: 'reason', label: 'What has happened (for the log and for Luxeia)', textarea: true, rows: 3 }],
+    ok: `Start ${v.name}`, danger: true,
+    check: (x) => (!x.reason.trim() ? 'Say what has happened.' : ''),
+  });
+  if (!r0) return;
+  const r = await api('POST', '/api/security/lockdown', { level, reason: r0.reason });
+  if (!r.ok) { toast(r.error || "That didn't work."); return; }
+  s.security = r;
+  s.b.lockdown = r.lockdown;
+  toast(`${v.name} started. Luxeia has been told.`);
+  render();
+}
+
 // --- settings: phone alerts and the building's settings ----------------------------
 async function settingsPage() {
   $('title').textContent = 'Settings';
   if (!s.settings || !s.notify || s.settingsChanged) {
     s.settingsChanged = false;
-    const [a, b, u] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/notify'), api('GET', '/api/updates')]);
+    const [a, b, u, x] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/notify'), api('GET', '/api/updates'), api('GET', '/api/security')]);
     if (!a.ok || !b.ok) { $('page').innerHTML = '<p class="lede">These couldn\'t be loaded. Try again in a moment.</p>'; return; }
-    s.settings = a; s.notify = b; s.updates = u;
+    s.settings = a; s.notify = b; s.updates = u; s.security = x;
   }
   if (route().page !== 'settings') return;
   const n = s.notify;
@@ -1197,6 +1254,7 @@ async function settingsPage() {
       </div>
       <button type="button" class="btn btn--gold" data-act="save-notify">Save phone alerts</button>
     </section>
+    ${securityCard()}
     ${updatesCard()}
     ${jobsSettingsCard()}
     ${groups.map((g) => `<section class="card settings-card" aria-labelledby="g-${esc(g)}"><h2 id="g-${esc(g)}">${esc(g)}</h2>
@@ -1786,6 +1844,21 @@ document.addEventListener('click', async (e) => {
     const r = await api('POST', '/api/alerts/on-it', { key: el.dataset.key });
     if (r.ok) { s.onIt[el.dataset.key] = s.me.name; rebuildAlerts(); render(); toast('Everyone has been told you\'re dealing with it.'); }
     else { el.classList.remove('is-busy'); toast(r.error || "That didn't work."); }
+    return;
+  }
+  if (act === 'lockdown-start') { await startLockdown(Number(el.dataset.level)); return; }
+  if (act === 'renew-keys') {
+    const v = await ask({
+      title: 'Renew every key?',
+      fields: [{ html: '<p class="note">Every password and key between the NUCs, every student\'s phone and everyone\'s sign-in, including yours: you\'ll sign in again in a moment. The floors join again by themselves within a few minutes.</p><label class="check"><input type="checkbox" name="screens"> The flats\' screens too (each then shows a new set-up code to type in here: only if a screen\'s key may have got out)</label>' }],
+      ok: 'Renew every key', danger: true,
+    });
+    if (!v) return;
+    const screens = !!document.querySelector('#dialog-body input[name="screens"]:checked');
+    const r = await api('POST', '/api/security/renew', { screens });
+    if (!r.ok) { toast(r.error || "That didn't work."); return; }
+    toast('Renewing every key. Sign in again in a moment.');
+    setTimeout(() => location.reload(), 6000);
     return;
   }
   if (act === 'updates-hold' || act === 'updates-release') {

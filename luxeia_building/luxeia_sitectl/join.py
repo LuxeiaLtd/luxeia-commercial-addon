@@ -166,6 +166,9 @@ class JoinDesk:
         floor, secret = str(floor or ""), str(secret or "")
         if self._limited(who):
             return None, "Too many tries. Wait 10 minutes."
+        guard = getattr(self.site, "guard", None)
+        if guard and guard.level >= 3:
+            return None, "The building is isolated: floors join again once Luxeia ends it."
         if floor not in {f.id for f in self.site.building.floors}:
             return None, f"This building has no floor {floor}."
         if not secret.startswith("lxj_") or len(secret) < 30:

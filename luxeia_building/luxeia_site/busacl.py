@@ -48,6 +48,8 @@ def acl(building: Building, extra_readers: list[str] = (), addon_users: bool = T
         f"topic write {base}/site/messages",
         # Which floor speaks for which flats, once this list lets it (flats found in Home Assistant)
         f"topic write {base}/site/flats",
+        # The building's lockdown, passed on to the floors (luxeia_site/lockdown.py)
+        f"topic write {base}/site/lockdown",
         # Asking a floor for its figures for a report (luxeia_floor/report.py)
         f"topic write {base}/floor/+/ask",
         "",
@@ -59,6 +61,7 @@ def acl(building: Building, extra_readers: list[str] = (), addon_users: bool = T
                   f"topic read {base}/site/settings",
                   f"topic read {base}/site/messages",
                   f"topic read {base}/site/flats",
+                  f"topic read {base}/site/lockdown",
                   f"topic read {base}/floor/{f.id}/ask"]
         for flat in building.flats_on(f.id):
             lines += [f"topic write {base}/flat/{flat.id}/state",

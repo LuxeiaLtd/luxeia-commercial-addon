@@ -47,6 +47,7 @@ RIGHTS = [
     ("reports", "Reports", "See reports and download the figures"),
     ("settings", "Settings", "Change the building's settings, phone alerts and job timings"),
     ("updates", "Settings", "Hold Luxeia's updates"),
+    ("lockdown", "Settings", "Start Watch or Lockdown when the building may be under attack (only Luxeia ends it)"),
     ("staff", "Staff", "Add staff, and change and switch off their accounts"),
 ]
 RIGHT_KEYS = [r[0] for r in RIGHTS]

@@ -84,6 +84,10 @@ def backup_config(answer) -> dict | None:
         "agents": agents,
         # anything but this NUC's own disk (hassio.local on Home Assistant OS, backup.local otherwise)
         "offsite": any(not a.endswith(".local") for a in agents),
+        # How many places off this NUC (docs/security.md › Backups): Home Assistant Cloud keeps only
+        # the latest, so a second one that keeps 30 days and can't be deleted (Backblaze B2 or
+        # Cloudflare R2 with a bucket lock) is the copy to go back to after an attack
+        "offsite_count": sum(1 for a in agents if not a.endswith(".local")),
         "cloud": "cloud.cloud" in agents,
     }
     for key, name in (("last_completed_automatic_backup", "ok"), ("last_attempted_automatic_backup", "tried")):

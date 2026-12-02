@@ -15,3 +15,5 @@ network:
   8702/tcp: The site bus, encrypted, which the floors join by themselves (facilities NUC)
   8703/tcp: Where floors join the site bus, encrypted (facilities NUC)
   8443/tcp: The facilities app, encrypted (facilities NUC)
+  2323/tcp: A tripwire on port 23 (an alarm, not a service)
+  3389/tcp: A tripwire on port 3389 (an alarm, not a service)

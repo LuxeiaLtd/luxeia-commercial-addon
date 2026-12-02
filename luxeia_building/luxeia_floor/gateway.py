@@ -16,6 +16,8 @@ from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
+from luxeia_site.tripwire import decoy_path
+
 from .controller import Controller
 
 log = logging.getLogger(__name__)
@@ -269,6 +271,16 @@ def _screen_folder() -> Path | None:
 
 @web.middleware
 async def security_headers(request: web.Request, handler):
+    tw = getattr(request.app[CONTROLLER], "tripwires", None)
+    if tw:
+        # Tripwires (luxeia_site/tripwire.py): the addresses attackers' tools try, and the decoy key
+        auth = request.headers.get("Authorization", "")
+        if decoy_path(request.path):
+            tw.trip("page", f"Someone asked the floor's gateway for {request.path[:60]}", request.remote or "")
+            return web.Response(status=404, text="Not found")
+        if auth.startswith("Bearer ") and tw.is_decoy_key(auth[7:].strip()):
+            tw.trip("key", "Someone used the decoy facilities key (it's only in a file on the NUC)", request.remote or "")
+            return web.json_response(NOT_FOUND, status=401)
     response = await handler(request)
     if request.path.startswith("/screen"):
         response.headers["Content-Security-Policy"] = SCREEN_CSP

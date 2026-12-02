@@ -149,6 +149,14 @@ class Tenants:
             self._save()
         return len(gone)
 
+    def sign_out_everyone(self) -> int:
+        """Lockdown (luxeia_site/lockdown.py): every phone signed out at once. How many."""
+        n = len(self.sessions)
+        if n:
+            self.sessions.clear()
+            self._save()
+        return n
+
     # --- invites when a tenancy starts ---------------------------------------------
     def to_invite(self, tenancies: list[dict], today: date) -> list[dict]:
         """Tenancies running today with an email and no invite yet: ones that couldn't be sent are

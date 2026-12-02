@@ -130,6 +130,18 @@ class Broker:
         self.reload()
         return pw
 
+    def renew(self) -> None:
+        """Renew every key (guard.py): every password, every floor's facilities key and the bus's
+        certificate are made again. Floors' old sign-ins stop; each joins again by itself through
+        Luxeia's update server (join.py). The proofs already used stay used."""
+        self.state["passwords"] = {u: new_secret() for u in users(self.building)}
+        self.state["floor_keys"] = {f.id: new_secret("lxs_") for f in self.building.floors}
+        self._save()
+        for p in (self.cert_path, self.key_path):
+            p.unlink(missing_ok=True)
+        self.cert_path, self.key_path = tlsbus.make_cert(self.dir, f"Luxeia site bus {self.building.key}")
+        self.write_files()
+
     # --- Mosquitto's files ----------------------------------------------------------------
     def write_files(self) -> Path:
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -173,6 +185,9 @@ class Broker:
         conf = self.write_files()
         wait = 2.0
         while True:
+            if self.paused:   # Isolate (guard.py): closed until the lockdown eases
+                await asyncio.sleep(1)
+                continue
             args = shlex.split(self.command.format(conf=conf, dir=self.dir, port=self.port))
             try:
                 self.proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
@@ -192,6 +207,9 @@ class Broker:
                 log.info("site bus: %s", line)
             code = await self.proc.wait()
             self.proc = None
+            if self.paused:
+                self.problem = "closed while the building is isolated"
+                continue
             if taken:
                 self.problem = (f"port {self.port} is taken: if Home Assistant's own Mosquitto add-on is running on this NUC, "
                                 "stop it (the site controller runs the site bus itself now)")
@@ -222,6 +240,17 @@ class Broker:
                 self.proc.send_signal(signal.SIGHUP)
             except ProcessLookupError:
                 pass
+
+    paused = False
+
+    async def pause(self) -> None:
+        """Isolate: the site bus closes, and stays closed until resume()."""
+        self.paused = True
+        await self.stop()
+
+    def resume(self) -> None:
+        self.paused = False
+        self.problem = ""
 
     async def stop(self) -> None:
         if self.proc and self.proc.returncode is None:
