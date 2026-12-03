@@ -4,7 +4,7 @@
 # Packaged by scripts/package-addon.sh building; published to
 # LuxeiaLtd/luxeia-commercial-addon from the owner's computer only.
 name: Luxeia building controller
-version: "0.25.0"
+version: "0.25.1"
 slug: luxeia_building
 description: Every NUC in a Luxeia building. Type its set-up code and start it.
 url: https://luxeia.co.uk

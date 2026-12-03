@@ -796,10 +796,13 @@ function flatPage(fid) {
     <div class="cards">
       ${!devs.length ? '<section class="card"><h2>Devices</h2><p class="note">No devices yet. Put the flat\'s devices in its area in its floor\'s Home Assistant: they show here by themselves.</p></section>' : ''}
       ${!w ? '' : `<section class="card" aria-labelledby="c-water"><h2 id="c-water">Water</h2>
-        ${w.latched ? `<p class="note note--red">${w.leak ? 'The sensor under the shower is wet. Dry it before turning the water back on.' : 'Off after a leak. The sensor is dry now.'}</p>` : ''}
+        ${!w.latched ? '' : w.valve == null
+          ? `<p class="note note--red">${w.leak ? 'The sensor under the shower is wet. This flat has no water valve: turn the water off at its stopcock.' : 'The sensor is dry now. Clear the alert once the flat has been checked.'}</p>`
+          : `<p class="note note--red">${w.leak ? 'The sensor under the shower is wet. Dry it before turning the water back on.' : 'Off after a leak. The sensor is dry now.'}</p>`}
         <dl class="facts">${w.valve == null ? '' : `<dt>Valve</dt><dd>${esc({ open: 'On', closed: 'Off', opening: 'Turning on…', closing: 'Turning off…' }[w.valve] || 'Not responding')}</dd>`}
           ${w.sensor ? `<dt>Leak sensor</dt><dd>${w.leak ? 'Wet' : 'Dry'}${w.sensor_battery != null ? ` · battery ${Math.round(w.sensor_battery)}%` : ''}</dd>` : ''}
           ${w.meter ? `<dt>Flow</dt><dd>${w.flow == null ? '–' : `${w.flow} L/min`}</dd>` : ''}</dl>
+        ${can('water') && w.valve == null && w.latched ? `<div class="actions"><button type="button" class="btn btn--gold${pend('water')}" data-act="leak-clear">Clear the leak alert</button></div>` : ''}
         ${!can('water') || w.valve == null ? '' : `<div class="actions">${waterOff
           ? `<button type="button" class="btn btn--gold${pend('water')}" data-act="water-on">Turn the water back on</button>`
           : `<button type="button" class="btn btn--red${pend('water')}" data-act="water-off">Turn the water off</button>`}</div>`}
@@ -1919,6 +1922,13 @@ document.addEventListener('click', async (e) => {
     if (v) {
       const r = await command(fid, 'water.reopen', { reason: v.reason }, `${fid}:water`);
       if (r.ok) toast(`Flat ${fid}'s water is turning back on.`);
+    }
+  } else if (act === 'leak-clear') {
+    if (st.water && st.water.leak) { toast('The sensor under the shower is still wet. Dry it first.'); return; }
+    const v = await ask({ title: `Clear flat ${fid}'s leak alert?`, fields: [{ html: '<p class="note">This flat has no water valve. Check the shower tray is dry and nothing is leaking first.</p>' }, reasonField], ok: 'Clear it', check: needReason });
+    if (v) {
+      const r = await command(fid, 'water.reopen', { reason: v.reason }, `${fid}:water`);
+      if (r.ok) toast(`Flat ${fid}'s leak alert is cleared.`);
     }
   } else if (act === 'heat-fixed' || act === 'heat-max') {
     const fixed = act === 'heat-fixed';

@@ -44,4 +44,29 @@ if [ -n "${LUXEIA_DRY:-}" ]; then
   echo "token=${#SUPERVISOR_TOKEN} code=${#LUXEIA_CODE} version=$LUXEIA_VERSION"
   exit 0
 fi
-exec python3 -m luxeia_building
+# If the controller ever stops by itself (it shouldn't: it retries Home Assistant and the site bus
+# on its own), it's started again here, waiting a little longer each time, so a floor's leak
+# protection doesn't wait for anyone to notice. Home Assistant stopping the add-on still stops it.
+child=""
+stop() { [ -n "$child" ] && kill -TERM "$child" 2>/dev/null; wait "$child" 2>/dev/null; exit 0; }
+trap stop TERM INT
+pause="${LUXEIA_RESTART_WAIT:-5}"
+while true; do
+  started=$(date +%s)
+  python3 -m luxeia_building &
+  child=$!
+  set +e
+  wait "$child"
+  code=$?
+  set -e
+  child=""
+  [ "$code" -eq 0 ] && exit 0
+  # It ran a good while before stopping: start again promptly
+  [ $(( $(date +%s) - started )) -gt 600 ] && pause="${LUXEIA_RESTART_WAIT:-5}"
+  log "The controller stopped unexpectedly (code $code): starting it again in ${pause}s"
+  sleep "$pause" &
+  child=$!
+  wait "$child" || true
+  child=""
+  pause=$(( pause * 2 > 60 ? 60 : pause * 2 ))
+done

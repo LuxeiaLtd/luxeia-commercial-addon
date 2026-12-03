@@ -110,6 +110,11 @@ def evaluate(state: dict, rec: dict, settings: dict, conditions: dict, now: floa
         level, text, do, tenant = TEXT[key]
         if key == "devices_offline":
             text = f"{state['offline']} device{'s' if state['offline'] != 1 else ''} not responding"
+        if key == "leak" and w.get("valve") is None:
+            # No valve to turn off: someone has to (docs/leak-protection.md)
+            text = "Leak detected under the shower; this flat has no water valve, so the water is still on"
+            do = "Go now and turn the water off at the flat's stopcock. Clear the alert once it's dry."
+            tenant = "Water was detected under your shower. Building management have been told."
         if key == "not_found":
             text = f"{len(state['missing'])} device(s) not found in Home Assistant: {', '.join(state['missing'])}"
         out.append({"id": key, "level": level, "since": since, "text": text, "do": do, "tenant": tenant})

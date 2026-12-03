@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.25.1
+
+Fixes from the first real floor:
+
+- A floor's controller no longer stops when Home Assistant restarts (an update or a reboot): it waits for Home Assistant to be ready and carries on. On the first floor it stopped for 40 minutes. The facilities controller's phone alerts wait the same way.
+- If a controller ever does stop by itself, the add-on starts it again within seconds, without waiting for anyone to notice.
+- A flat with a leak sensor but no water valve: nothing tries to turn off a valve it hasn't got (it was asked every 5 minutes), and the "water off in empty flats" setting leaves it alone. A leak there is a red alert saying the water is still on and someone must turn it off at the stopcock. Facilities clear it once it's dry (Clear the leak alert, on the flat's page).
+
 ## 0.25.0
 
 For when the building may be under attack, from inside or out:

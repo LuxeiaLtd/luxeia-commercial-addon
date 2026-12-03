@@ -172,8 +172,12 @@ async def main() -> int:
             while ha.connected.is_set():
                 await asyncio.sleep(1)
             log.warning("Lost the connection to Home Assistant; reconnecting")
-        except (HAError, OSError, asyncio.TimeoutError) as e:
-            log.warning("Home Assistant isn't answering (%s); trying again in %ss", e, wait)
+        except HAError as e:
+            log.warning("%s; trying again in %ss", e, wait)
+        except (OSError, asyncio.TimeoutError) as e:
+            log.warning("Home Assistant isn't answering (%s); trying again in %ss", type(e).__name__, wait)
+        except Exception:  # noqa: BLE001  (never stop over a surprise: the flats' leak protection depends on this)
+            log.exception("Something unexpected went wrong with Home Assistant's connection; trying again in %ss", wait)
         ctl.ha_ok = False
         ctl.ready = False
         await ha.close()

@@ -41,12 +41,22 @@ class HA:
     async def connect(self) -> None:
         if self._session is None:
             self._session = aiohttp.ClientSession()
-        self._ws = await self._session.ws_connect(self.url, heartbeat=30, max_msg_size=64 * 1024 * 1024)
-        hello = await self._ws.receive_json()
+        try:
+            self._ws = await self._session.ws_connect(self.url, heartbeat=30, max_msg_size=64 * 1024 * 1024)
+            hello = await self._ws.receive_json()
+        except aiohttp.WSServerHandshakeError as e:
+            # Home Assistant starting or restarting (an update, a reboot): the Supervisor answers
+            # 400/502 until it's ready. Tried again, never a reason to stop.
+            raise HAError(f"Home Assistant isn't ready yet ({e.status})") from e
+        except (aiohttp.ClientError, TypeError, ValueError) as e:
+            raise HAError(f"Home Assistant isn't answering ({type(e).__name__})") from e
         if hello.get("type") != "auth_required":
             raise HAError(f"unexpected greeting: {hello.get('type')}")
-        await self._ws.send_json({"type": "auth", "access_token": self.token})
-        answer = await self._ws.receive_json()
+        try:
+            await self._ws.send_json({"type": "auth", "access_token": self.token})
+            answer = await self._ws.receive_json()
+        except (aiohttp.ClientError, TypeError, ValueError) as e:
+            raise HAError(f"Home Assistant closed the connection while signing in ({type(e).__name__})") from e
         if answer.get("type") != "auth_ok":
             raise HAError("Home Assistant refused the add-on's token")
         self._reader = asyncio.create_task(self._read())

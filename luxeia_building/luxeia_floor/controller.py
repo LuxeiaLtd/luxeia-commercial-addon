@@ -312,22 +312,39 @@ class Controller:
     # --- leak protection --------------------------------------------------------
     async def _leak(self, fid: str, event: dict, now: float, by: str = "system", quiet: bool = False) -> str:
         rec = self.store.flats[fid]
+        fe = self.entities.get(fid)
+        valve = bool(fe and fe.valve)
+        if not valve:
+            # A flat without a water valve (a leak sensor alone, or nothing): there's nothing to turn
+            # off, so no retrying, no "water off" from an empty-flat policy, and an earlier one is let go
+            if event["type"] in ("tick", "close"):
+                if rec["leak"].get("closed_by_facilities") or rec["leak"].get("expect"):
+                    rec["leak"] = {**rec["leak"], "closed_by_facilities": False, "expect": "", "attempts": 0}
+                    self.store.save()
+                return ""
         new, actions, error = leak.step(rec["leak"], event, now)
         if error:
             return error
+        if not valve and new.get("latched") and not rec["leak"].get("latched"):
+            log.warning("Flat %s: water detected under the shower, but it has no water valve in Home Assistant to turn off: "
+                        "someone needs to turn it off at the stopcock", fid)
         rec["leak"] = new
         self.store.save()
         for a in actions:
-            if a[0] == "close_valve":
-                await self._call_valve(fid, "close_valve")
-            elif a[0] == "open_valve":
-                await self._call_valve(fid, "open_valve")
+            if a[0] in ("close_valve", "open_valve"):
+                if valve:
+                    await self._call_valve(fid, a[0])
             elif a[0] == "reset_guard":
                 await self.reset_guard(fid)
             elif a[0] == "audit" and not quiet:
                 person = event["type"] in ("reopen", "close")
                 extra = {"reason": event["reason"]} if person and event.get("reason") else {}
-                self.store.audit(fid, a[1], by=by if person else "system", **extra)
+                text = a[1]
+                if not valve:
+                    text = ({"reopen": f"Leak alert cleared by {event.get('by') or 'building management'} (this flat has no water valve)"}.get(event["type"])
+                            or text.replace(": turning the water off", ": this flat has no water valve, so turn it off at the stopcock")
+                            .replace("the water stays off until building management turn it back on", "clear the alert once the flat has been checked"))
+                self.store.audit(fid, text, by=by if person else "system", **extra)
         return ""
 
     async def _call_valve(self, fid: str, service: str) -> None:
@@ -674,7 +691,9 @@ class Controller:
         if part == "ventilation" and not (fe and fe.ventilation):
             return "This flat has no ventilation the system can run."
         if part == "water" and not (fe and fe.valve):
-            return "This flat has no water valve the system can turn."
+            # Without a valve, a leak's alert can still be cleared once the sensor is dry
+            if not (command == "water.reopen" and fe and fe.flood_moisture):
+                return "This flat has no water valve the system can turn."
         return ""
 
     async def _light(self, fid: str, circuit: int, on: bool) -> str:
@@ -692,6 +711,8 @@ class Controller:
         last_guard_check = 0.0
         while True:
             await asyncio.sleep(TICK_SECONDS)
+            if not self.ha.connected.is_set():
+                continue  # Home Assistant away (restarting): nothing can be sent; checked again once it's back (load → tick)
             try:
                 await self.tick()
                 if self.clock() - last_guard_check >= GUARD_CHECK_SECONDS:

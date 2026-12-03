@@ -49,6 +49,9 @@ class Phones:
             except (HAError, OSError, asyncio.TimeoutError) as e:
                 self.error = str(e) or type(e).__name__
                 log.warning("phone alerts: the facilities NUC's Home Assistant isn't answering (%s)", self.error)
+            except Exception as e:  # noqa: BLE001  (phone alerts must never stop over a surprise)
+                self.error = type(e).__name__
+                log.exception("phone alerts: something unexpected went wrong; trying again")
             self.connected = False
             await self.ha.close()
             await asyncio.sleep(wait)
