@@ -16,9 +16,10 @@ from . import rules
 TENANT = {"lights.set", "lights.all", "heating.set", "ventilation.boost", "ventilation.cancel_boost"}
 FACILITIES = TENANT | {"heating.override", "ventilation.override", "occupancy.set", "water.close", "water.reopen",
                        "screen.pair", "screen.stop"}
-ROLES = {"tenant": TENANT, "facilities": FACILITIES}
+ROLES = {"tenant": TENANT, "screen": TENANT, "facilities": FACILITIES}
 
 EMPTY = "This flat is empty."
+EMPTY_HEATING = "While the flat is empty, the building sets the heating."
 MANAGED = "Set by building management."
 
 
@@ -32,8 +33,10 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
         return {}, [], "That isn't something this can do."
     if command not in ROLES.get(role, set()):
         return {}, [], "Only building management can do that."
-    tenant = role == "tenant"
-    if tenant and not rec.get("occupied"):
+    # A flat's screen and its tenant are judged alike, but the screen still works in an empty flat
+    # (staff use it there); a tenant's own key or phone only while they live there
+    tenant = role in ("tenant", "screen")
+    if role == "tenant" and not rec.get("occupied"):
         return {}, [], EMPTY
 
     if command == "lights.set":
@@ -46,6 +49,8 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
         return {}, [("lights_all", bool(body.get("on")))], ""
 
     if command == "heating.set":
+        if tenant and not rec.get("occupied"):
+            return {}, [], EMPTY_HEATING
         if tenant and not rules.tenant_may_set_heating(rec):
             return {}, [], MANAGED
         try:

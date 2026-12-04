@@ -828,7 +828,7 @@ def _flat_sheet(site: Site, fid: str) -> dict:
     changed = c.devices_check(f"flat:{fid}", site.flats.get(fid))
     if changed:
         auto.append(changed)
-    return {**c.sheet(f"flat:{fid}", auto), "flat": fid, "floor": floor}
+    return {**c.sheet(f"flat:{fid}", auto, c.flat_has(site.flats.get(fid))), "flat": fid, "floor": floor}
 
 
 def _floor_sheet(site: Site, floor: str, flats: list[dict]) -> dict:

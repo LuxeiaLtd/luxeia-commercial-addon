@@ -60,6 +60,16 @@ TENANT_CHECK_WORDS = {
 }
 
 
+
+def names_floor(flat: str, floor: str) -> bool:
+    """Whether a flat's number says which floor it's on: '1.01', '1-01' or '101' on floor 1.
+    'Room 1' (flat '1') doesn't, so another floor's 'Room 1' would clash with it."""
+    flat, floor = flat.lower(), str(floor).lower()
+    parts = re.split(r"[.\-]", flat, maxsplit=1)
+    if len(parts) > 1:
+        return parts[0] == floor or (parts[0].isdigit() and floor.isdigit() and int(parts[0]) == int(floor))
+    return flat.startswith(floor) and len(flat) - len(floor) >= 2
+
 class Site:
     def __init__(self, building: Building, folder: Path, bus_url: str, clock=time.time, bus_cert: str = ""):
         self.building = building
@@ -1017,6 +1027,19 @@ class Site:
                 extra.append({"id": "areas", "level": "amber", "flat": "", "floor": fl, "since": 0,
                                "text": f"Floor {fl}'s Home Assistant areas need a look",
                                "do": " ".join(problems[:3]) + (f" (and {len(problems) - 3} more)" if len(problems) > 3 else "")})
+        if site_settings.get(self.building.settings, "flats.floor_in_number") != "off":
+            for fl, found in self.found.items():
+                if fl not in self.floors:
+                    continue
+                bad = [f for f in (found or {}).get("flats") or [] if not names_floor(str(f.get("id") or ""), fl)]
+                if bad:
+                    names = [f"'{f.get('area') or f.get('id')}'" for f in bad]
+                    shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+                    extra.append({"id": "flat_numbers", "level": "amber", "flat": "", "floor": fl, "since": 0,
+                                  "text": f"Floor {fl}'s flat numbers don't say the floor",
+                                  "do": f"Rename {shown} in floor {fl}'s Home Assistant areas with the floor and flat, "
+                                        f"like 'Flat {fl}.01', so another floor's can't clash with them. If the building "
+                                        "numbers its flats another way, switch this check off in Settings › Flats."})
         if self.guard:
             extra += self.guard.alerts()
         alerts += extra

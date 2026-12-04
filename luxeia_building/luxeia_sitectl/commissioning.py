@@ -24,6 +24,8 @@ DEFAULT_TESTS = {
         ("radiator", "The radiator heats when the target is raised"),
         ("ventilation", "Each ventilation mode runs (listen, or check the unit's display)"),
         ("leak", "The leak test: wetting the sensor turns the water off within 30 seconds, with the floor's NUC unplugged and with it running"),
+        ("leak_alert", "The leak test: wetting the sensor raises the red leak alert (this flat has no water valve, so the water stays on)"),
+        ("updates", "Each device's own automatic firmware updates are switched off (in its own settings page or app): Luxeia installs firmware deliberately"),
         ("tidy", "Devices labelled, covers on, and the flat left tidy"),
     ],
     "floor": [
@@ -40,6 +42,12 @@ DEFAULT_TESTS = {
         ("trained", "The facilities team have been shown the facilities app"),
     ],
 }
+# A flat's test that's only for a flat with a certain device: a flat is asked only about what
+# Home Assistant found in its area (nothing is assumed: a room without a valve has no valve test)
+NEEDS = {"switches": "lights", "screen": "screen", "radiator": "heating", "ventilation": "ventilation",
+         "leak": "valve", "leak_alert": "sensor_only", "updates": "devices"}
+# Tests added to the defaults after a building may have saved its list: added to it once
+LATER_DEFAULTS = {"flat": ["leak_alert", "updates"]}
 PROOF_DAYS = 365
 
 
@@ -58,14 +66,57 @@ class Commissioning:
         self.clock = clock
         saved = json.loads(self.path.read_text()) if self.path.exists() else {}
         self.tests: dict[str, list[dict]] = saved.get("tests") or {k: [{"id": i, "text": t} for i, t in v] for k, v in DEFAULT_TESTS.items()}
+        self.added: list[str] = saved.get("added") if "tests" in saved else [f"{k}:{i}" for k, ids in LATER_DEFAULTS.items() for i in ids]
+        self._add_later_defaults()
         self.ticks: dict[str, dict[str, dict]] = saved.get("ticks", {})     # "flat:3.04" → {test id: {by, at, note}}
         self.signed: dict[str, dict] = saved.get("signed", {})              # "flat:3.04" → {by, at, note}
         self.proofs: dict[str, dict] = saved.get("proofs", {})              # "flat:3.04" → {"leak": at}
 
+    def _add_later_defaults(self) -> None:
+        """A test added to the defaults since this building saved its list joins it, once (in its
+        default place); one taken out of the list afterwards stays out."""
+        added = set(self.added or [])
+        for kind, ids in LATER_DEFAULTS.items():
+            order = [i for i, _ in DEFAULT_TESTS[kind]]
+            for tid in ids:
+                if f"{kind}:{tid}" in added:
+                    continue
+                added.add(f"{kind}:{tid}")
+                have = self.tests.setdefault(kind, [])
+                if any(t["id"] == tid for t in have):
+                    continue
+                text = dict(DEFAULT_TESTS[kind])[tid]
+                after = order[:order.index(tid)]
+                at = max((n + 1 for n, t in enumerate(have) if t["id"] in after), default=len(have))
+                have.insert(at, {"id": tid, "text": text})
+        self.added = sorted(added)
+
     def save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"tests": self.tests, "ticks": self.ticks, "signed": self.signed, "proofs": self.proofs}, indent=1))
+        tmp.write_text(json.dumps({"tests": self.tests, "added": self.added, "ticks": self.ticks, "signed": self.signed, "proofs": self.proofs}, indent=1))
         os.replace(tmp, self.path)
+
+    @staticmethod
+    def flat_has(st: dict | None) -> set[str] | None:
+        """What a flat has, from what its floor found in its area (None: not heard from yet)."""
+        if not st:
+            return None
+        w = st.get("water") or {}
+        devices = st.get("devices") or []
+        has = {"lights"} if st.get("lights") else set()
+        if st.get("heating"):
+            has.add("heating")
+        if st.get("ventilation"):
+            has.add("ventilation")
+        if w.get("valve") is not None:
+            has.add("valve")
+        elif w.get("sensor"):
+            has.add("sensor_only")
+        if st.get("screen") or any(d.get("type") == "shelly_wall_display" for d in devices):
+            has.add("screen")
+        if devices:
+            has.add("devices")
+        return has
 
     # --- what the floors show ----------------------------------------------------------
     def see_flat(self, fid: str, st: dict) -> bool:
@@ -121,11 +172,13 @@ class Commissioning:
         return at if at and self.clock() - at < PROOF_DAYS * 86400 else 0
 
     # --- where each stands --------------------------------------------------------------
-    def sheet(self, scope: str, auto: list[dict]) -> dict:
+    def sheet(self, scope: str, auto: list[dict], has: set[str] | None = None) -> dict:
+        """has: what a flat has (flat_has); its tests for devices it hasn't are left out."""
         kind = scope.split(":")[0]
         ticks = self.ticks.get(scope, {})
+        tests = [t for t in self.tests.get(kind, []) if kind != "flat" or has is None or NEEDS.get(t["id"]) in (None, *has)]
         hand = [{**t, "done": t["id"] in ticks, **({"by": ticks[t["id"]]["by"], "at": ticks[t["id"]]["at"], "note": ticks[t["id"]].get("note", "")} if t["id"] in ticks else {})}
-                for t in self.tests.get(kind, [])]
+                for t in tests]
         auto_ok = all(a["ok"] for a in auto)
         hand_ok = all(h["done"] for h in hand)
         signed = self.signed.get(scope)

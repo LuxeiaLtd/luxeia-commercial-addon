@@ -301,6 +301,7 @@ function heatAllowed() {
   const h = s.flat.heating;
   if (!h) return false;
   if (h.override && h.override.target != null) { toast('The heating is set by building management.'); return false; }
+  if (!s.flat.occupied) { toast('While the flat is empty, the building sets the heating.'); return false; }
   if (!h.online) { toast("The heating isn't responding. Building management have been told."); return false; }
   return true;
 }
@@ -397,15 +398,17 @@ function theme() {
 
 // Shrinks the heating number until it fits between − and +, so it's never
 // cut off, whatever the screen (it once lost its degree sign at 720px)
-function fit(el) {
+function fit(el, smallest = 18) {
   el.style.fontSize = '';
   let size = parseFloat(getComputedStyle(el).fontSize);
-  while (el.scrollWidth > el.clientWidth + 0.5 && size > 18) {
-    size -= 2;
+  while (el.scrollWidth > el.clientWidth + 0.5 && size > smallest) {
+    size -= 1;
     el.style.fontSize = `${size}px`;
   }
 }
 window.addEventListener('resize', () => render());
+// Sizes that fit (fit()) are measured again once the fonts arrive, as they're wider than the stand-in
+if (document.fonts) document.fonts.addEventListener('loadingdone', () => render());
 
 function notice(title, text) {
   $('app').hidden = true;
@@ -436,13 +439,13 @@ function render() {
       ? notice("Can't reach the building's system", 'Trying again…')
       : notice('Opening…', '');
   }
-  if (!f.occupied) return notice('This flat is empty', 'This screen comes back on when the flat is lived in again.');
+  // An empty flat's screen still works (staff use it there): it just says the flat is empty
   $('notice').hidden = true;
   $('app').hidden = false;
 
   const d = now();
   $('time').textContent = timeText(d);
-  $('day').textContent = dayText(d);
+  $('day').textContent = f.occupied ? dayText(d) : `${dayText(d)} · Empty flat`;
   const env = f.environment || {};
   $('env').innerHTML = `<div class="top__temp">${env.temperature == null ? '' : esc(deg(env.temperature))}</div>`
     + `<div class="top__humidity">${env.humidity == null ? '' : `Humidity ${esc(Math.round(env.humidity))}%`}</div>`;
@@ -488,12 +491,19 @@ function render() {
     return `<button type="button" class="${cls}" data-action="light" data-circuit="${l.circuit}" aria-pressed="${on ? 'true' : 'false'}" aria-label="${esc(l.name)}, ${esc(state.replace('…', ''))}">`
       + `${ICONS.light}<span class="tile__name">${esc(l.name)}</span><span class="tile__state">${esc(state)}</span></button>`;
   }).join('');
+  // A name wraps only between words; a word too long for its tile is made smaller, never split,
+  // and every name takes the same size, so they still match
+  const names = [...document.querySelectorAll('.tile__name')];
+  names.forEach((el) => fit(el, 11));
+  const size = Math.min(...names.map((el) => parseFloat(getComputedStyle(el).fontSize)));
+  names.forEach((el) => { el.style.fontSize = `${size}px`; });
 
   // Heating
   const h = f.heating;
   if (h) {
   const target = s.heat ? s.heat.target : h.target;
-  const locked = (h.override && h.override.target != null) || !h.online;
+  const empty = !f.occupied;
+  const locked = (h.override && h.override.target != null) || !h.online || empty;
   const t = $('target');
   t.textContent = deg(target);
   t.classList.toggle('is-pending', Boolean(s.heat));
@@ -502,6 +512,7 @@ function render() {
   let status;
   if (!h.online) status = "The heating isn't responding";
   else if (h.override && h.override.target != null) status = 'Set by building management';
+  else if (empty) status = h.current != null ? `Now ${deg(h.current)} · set for an empty flat` : 'Set for an empty flat';
   else if (s.heat) status = s.heat.sending || !s.heat.timer ? 'Setting…' : `Set to ${deg(target)}`;
   else if (h.current != null && h.heating) status = `Now ${deg(h.current)} · warming up`;
   else if (h.current != null) status = `Now ${deg(h.current)}`;

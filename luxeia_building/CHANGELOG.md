@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.26.2
+
+- **The facilities app warns when a floor's flat numbers don't say the floor**, like areas named "Room 1" instead of "Flat 1.01". Another floor's "Room 1" would clash with it. The warning is amber, with no phone alert, and names the areas to rename. A building that numbers its flats another way can switch it off (Settings › Flats).
+
+## 0.26.1
+
+- **The flat's screen:** the light tiles are two equal columns that stay inside their card. A long light name used to push the second column into the card's edge. Names wrap only between words. If one word is too long for its tile, every name gets a little smaller, so they still match.
+- **Reports:** "empty the whole time" lists flats in number order.
+
+## 0.26.0
+
+- **A flat's screen keeps working when nobody lives there**, so staff can use it in an empty flat. It says "Empty flat" beside the date. The lights and Boost work (Boost runs its usual time, then the ventilation goes back to low), and the heating stays on the empty-flat setting: − and + say why. A tenant's own phone still can't control a flat once their tenancy has ended.
+- **Commissioning asks each flat only about what it has**, from the devices in its area in Home Assistant. A room with no water valve has no valve, leak guard or water-off test. It's asked to check the red leak alert instead.
+- **A new test on every flat's sheet: each device's automatic firmware updates switched off.** Luxeia installs firmware deliberately. A building that already saved its list of tests gets the new ones once.
+- A room with no valve is never checked for a leak guard, so it can't show "the flat's leak guard isn't running".
+
 ## 0.25.1
 
 Fixes from the first real floor:

@@ -83,6 +83,9 @@ DEFAULT_SETTINGS: dict = {
     # encrypted one (https://facilities-<id>.luxeia.co.uk:8443): on, as a fallback for when the
     # internet's down; off, encrypted only (docs/security.md › The facilities app)
     "access": {"plain": "on"},
+    # A flat's number should say its floor ("Flat 1.01", "101"), or two floors' "Room 1" clash: the
+    # facilities app warns (on) or doesn't (off) (luxeia_sitectl/site.py, names_floor)
+    "flats": {"floor_in_number": "on"},
     # A tripwire touched (luxeia_site/tripwire.py): the building goes into Watch by itself (on),
     # or only says so (off) (docs/security.md › Tripwires)
     "security": {"auto_watch": "on"},

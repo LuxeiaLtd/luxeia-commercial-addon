@@ -75,15 +75,17 @@ def relay_should_heat(current: float | None, target: float, on: bool, seconds_si
 
 
 def ventilation_mode(rec: dict, ventilation: dict, now: float, settings: dict | None = None) -> str:
-    """override > void (background, unless that policy is off) > boost > the template's default."""
+    """override > boost > void (background, unless that policy is off) > the template's default.
+    A boost beats the empty-flat setting: staff boost an empty flat from its screen, and it goes
+    back to background when the boost ends."""
     modes = ventilation.get("modes") or {}
     ov = rec.get("ventilation_override")
     if ov in modes:
         return ov
-    if not rec.get("occupied") and policy_on(settings or {}, "void_ventilation"):
-        return "background" if "background" in modes else ventilation["default"]
     if rec.get("boost_until", 0) > now and "boost" in modes:
         return "boost"
+    if not rec.get("occupied") and policy_on(settings or {}, "void_ventilation"):
+        return "background" if "background" in modes else ventilation["default"]
     return ventilation["default"]
 
 

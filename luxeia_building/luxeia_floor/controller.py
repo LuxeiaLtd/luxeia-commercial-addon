@@ -397,7 +397,9 @@ class Controller:
         for fid in self.flats:
             if self.store.flats[fid].get("guard_reset_due"):
                 await self.reset_guard(fid)
-            answer = await self._guard(fid, "status")
+            fe = self.entities.get(fid)
+            # No valve found in the flat's area: there's nothing for a leak guard to close
+            answer = await self._guard(fid, "status") if fe and fe.valve else None
             if answer is None:
                 self.guard_running[fid] = None  # not set up for this flat (yet)
             else:
@@ -639,7 +641,7 @@ class Controller:
         changes, actions, error = policy.check(command, body, role, rec, flat, self.settings, now)
         reason = str((body or {}).get("reason") or "")[:200]
         if error:
-            if role == "facilities" or error not in (policy.EMPTY, policy.MANAGED):
+            if role == "facilities" or error not in (policy.EMPTY, policy.EMPTY_HEATING, policy.MANAGED):
                 self.store.audit(fid, refused(command, error), by=by)
             return {"ok": False, "error": error}
         was_occupied = rec.get("occupied")

@@ -189,11 +189,14 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .tiles {
   flex: 1; min-height: 0;
   display: grid; gap: calc(var(--gap) * 0.7);
-  grid-template-columns: 1fr 1fr;
+  /* minmax(0, …): two equal columns, whatever the lights are called (a long name once pushed the
+     second column into the card's padding at 480×480) */
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   grid-auto-rows: minmax(0, 1fr);
 }
 .tile {
   min-height: 0;
+  min-width: 0;
   display: flex; flex-direction: column; justify-content: center; align-items: flex-start;
   gap: 0.25em;
   padding: calc(var(--pad) * 0.7);
@@ -204,7 +207,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
   transition: background 200ms var(--ease), border-color 200ms var(--ease);
 }
 .tile svg { width: clamp(24px, 6.5vmin, 48px); height: auto; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; color: var(--text-muted); }
-.tile__name { font-size: var(--fs-small); font-weight: 600; line-height: 1.2; }
+.tile__name { display: block; max-width: 100%; font-size: var(--fs-small); font-weight: 600; line-height: 1.2; }
 .tile__state { font-size: var(--fs-small); color: var(--text-secondary); }
 .tile.is-on { background: var(--accent-tint-strong); border-color: var(--accent-border); }
 .tile.is-on svg { color: var(--accent-text); filter: drop-shadow(var(--glow)); }

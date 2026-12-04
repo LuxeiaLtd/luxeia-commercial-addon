@@ -35,6 +35,12 @@ def _caller(request: web.Request) -> dict | None:
     return {"role": "facilities" if who["kind"] == "site" else "tenant", "flat": who.get("flat", ""), "kind": who["kind"]}
 
 
+def _acts_as(caller: dict) -> str:
+    """Who a command is judged as: a flat's screen works whether or not anyone lives there (staff
+    use it in an empty flat too); a tenant's own key only while they do."""
+    return "screen" if caller.get("kind") == "screen" else caller["role"]
+
+
 def _may_see(caller: dict, fid: str) -> bool:
     return caller["role"] == "facilities" or caller["flat"] == fid
 
@@ -103,7 +109,7 @@ async def command(request: web.Request) -> web.Response:
     # its say-so, never as a person's own entry (the pen test, 2 December 2026)
     given = re.sub(r"\s+", " ", str(body.get("by") or "")).strip()[:60]
     by = (f"{given} (with this floor's key)" if given else "this floor's facilities key") if c["role"] == "facilities" else f"flat {fid}"
-    result = await ctl.command(fid, body["command"], body, c["role"], by or "building management")
+    result = await ctl.command(fid, body["command"], body, _acts_as(c), by or "building management")
     return web.json_response(result, status=200 if result["ok"] else 422)
 
 
@@ -234,7 +240,7 @@ async def live(request: web.Request) -> web.StreamResponse:
             fid = data.get("flat") or c["flat"]
             if _may_see(c, fid) and fid in ctl.flats:
                 by = str(data.get("by") or "building management") if c["role"] == "facilities" else f"flat {fid}"
-                result = await ctl.command(fid, str(data.get("command")), data, c["role"], by)
+                result = await ctl.command(fid, str(data.get("command")), data, _acts_as(c), by)
             else:
                 result = NOT_FOUND
             await ws.send_str(json.dumps({"type": "result", "id": data.get("id"), **result}))

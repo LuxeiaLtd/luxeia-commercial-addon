@@ -309,7 +309,9 @@ def _occupancy(building, tenancies, first: date, last: date, rows) -> dict:
     occupied = sum(occupied_days(tenancies, f.id, first, last) for f in building.flats)
     starts = [t for t in tenancies if first <= date.fromisoformat(t["start"]) <= last]
     ends = [t for t in tenancies if first <= date.fromisoformat(t["end"]) <= last]
-    never = [f.id for f in building.flats if not occupied_days(tenancies, f.id, first, last)]
+    # In flat order, not the order the floors happened to report their flats in
+    never = sorted((f.id for f in building.flats if not occupied_days(tenancies, f.id, first, last)),
+                   key=lambda fid: [(0, int(p), "") if p.isdigit() else (1, 0, p) for p in fid.split(".")])
     return {
         "rate": round(occupied / flat_days * 100, 1) if flat_days else None, "flat_days": flat_days, "occupied_days": occupied,
         "starts": len(starts), "ends": len(ends), "empty_all_period": never,

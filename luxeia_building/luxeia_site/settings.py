@@ -37,6 +37,8 @@ SCHEMA: list[dict] = [
     {"path": "alerts.frost", "group": "Alerts", "label": "Frost risk, in an empty flat, below", "kind": "number", "min": 2, "max": 15, "step": 0.5, "unit": "°"},
     {"path": "alerts.void_lights_minutes", "group": "Alerts", "label": "Lights on in an empty flat for", "kind": "number", "min": 1, "max": 720, "step": 1, "unit": "min"},
     {"path": "alerts.welfare_days", "group": "Alerts", "label": "Welfare check: no movement or water in an occupied flat for (0: off)", "kind": "number", "min": 0, "max": 14, "step": 0.5, "unit": "days"},
+    {"path": "flats.floor_in_number", "group": "Flats", "label": "Warn when a flat's number doesn't say its floor (like 'Room 1' instead of 'Flat 1.01')", "kind": "choice",
+     "choices": [["on", "Warn"], ["off", "Don't warn"]]},
     {"path": "access.plain", "group": "Access", "label": "The facilities app's plain address (not encrypted; a fallback for when the internet is down)", "kind": "choice",
      "choices": [["on", "Allowed"], ["off", "Off: encrypted only"]]},
     {"path": "security.auto_watch", "group": "Security", "label": "When a tripwire is touched", "kind": "choice",
