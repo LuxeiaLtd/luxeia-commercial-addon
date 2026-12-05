@@ -4,7 +4,7 @@
 # Packaged by scripts/package-addon.sh building; published to
 # LuxeiaLtd/luxeia-commercial-addon from the owner's computer only.
 name: Luxeia building controller
-version: "0.26.2"
+version: "0.27.1"
 slug: luxeia_building
 description: Every NUC in a Luxeia building. Type its set-up code and start it.
 url: https://luxeia.co.uk
@@ -44,9 +44,13 @@ ports_description:
   3389/tcp: A tripwire on port 3389 (remote desktop). Nothing uses it, so a connection raises an alarm. Leave it on unless another add-on needs it
 # The Supervisor restarts it if it stops answering (both controllers answer here)
 watchdog: tcp://[HOST]:[PORT:8765]
-# Its own config folder: only for a site file an engineer gives by hand
+# Its own config folder: only for a site file an engineer gives by hand. Home Assistant's
+# folder: a floor puts one page in its www folder (luxeia-screen/index.html), the page the
+# flats' Wall Displays open, as they open only pages from a Home Assistant
+# (luxeia_floor/screen_page.py). Nothing else there is read or changed.
 map:
   - addon_config:rw
+  - homeassistant_config:rw
 options:
   luxeia_code: ""
   tenant_url: ""

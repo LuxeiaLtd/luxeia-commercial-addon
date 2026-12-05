@@ -783,7 +783,6 @@ function flatPage(fid) {
   const pend = (k) => (s.pending.has(`${fid}:${k}`) ? ' is-pending' : '');
   const waterOff = w && (w.valve === 'closed' || w.latched || w.closed_by_facilities);
   const devs = st.devices || [];
-  const hasScreen = st.screen || devs.some((d) => d.type === 'shelly_wall_display');
   const flatAlerts = (st.alerts || []).map((a) => `<div class="alert alert--${a.level}"><span class="alert__bar"></span><div><div class="alert__text">${esc(a.text)}</div><div class="alert__do">${esc(a.do)}</div></div></div>`).join('');
   $('page').innerHTML = `
     <div class="chips">
@@ -830,13 +829,13 @@ function flatPage(fid) {
           <span>${esc(l.name)}</span><span class="toggle__state">${l.on === null ? 'Not responding' : l.on ? 'On' : 'Off'}</span></button>`).join('')}</div>
         ${can('control') && st.lights.length > 1 ? `<button type="button" class="btn${pend('lights')}" data-act="lights-off">All off</button>` : ''}
       </section>`}
-      ${!hasScreen ? '' : `<section class="card" aria-labelledby="c-screen"><h2 id="c-screen">Screen</h2>
-        <p class="note">${st.screen ? 'Set up. It shows "This flat is empty" when nobody lives here, and comes back by itself with the next tenancy.' : 'Not set up yet. The screen shows a code to type in here.'}</p>
+      <section class="card" aria-labelledby="c-screen"><h2 id="c-screen">Screen</h2>
+        <p class="note">${st.screen ? 'Set up. It keeps working when nobody lives here, so staff can use it, and carries on with the next tenancy.' : 'Not set up yet. A screen that isn\'t set up shows a code: type it in here.'}</p>
         ${!can('screens') ? '' : `<div class="actions">
           <button type="button" class="btn${st.screen ? '' : ' btn--gold'}${pend('screen')}" data-act="screen-pair">${st.screen ? 'Set up a replacement' : 'Set up its screen'}</button>
           ${st.screen ? `<button type="button" class="btn btn--red${pend('screen')}" data-act="screen-stop">Stop this screen</button>` : ''}
         </div>`}
-      </section>`}
+      </section>
       ${tenantAppCard(tenancy)}
       ${(() => {
         // Only the readings and meters this flat has

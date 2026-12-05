@@ -73,6 +73,8 @@ class FloorBus:
         self.client.publish(f"{self.base}/floor/{self.floor}/status", json.dumps({
             "online": True, "version": self.version, "ha": "ok" if self.ctl.ha_ok else "not answering", "ready": self.ctl.ready,
             "flats": sorted(self.ctl.flats), "at": time.time(),
+            # The page the flats' Wall Displays open (screen_page.py): ok, restart (Home Assistant once), failing
+            **({"screen_page": self.ctl.screen_page.state} if getattr(self.ctl, "screen_page", None) else {}),
             # Its tripwires: the newest touch, for the facilities app (it tells Luxeia itself)
             **({"security": self.ctl.tripwires.status()} if getattr(self.ctl, "tripwires", None) else {})}), qos=1, retain=True)
 

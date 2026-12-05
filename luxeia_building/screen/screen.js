@@ -540,4 +540,7 @@ s.key = readKey();
 s.seen = readSeen();
 render();
 connect();
+// Opened inside the floor's Home Assistant page (a Wall Display opens only those: the floor
+// controller's screen_page.py): tell it the screen is here, so it stops trying again
+if (window.parent !== window) { try { window.parent.postMessage('luxeia-screen', '*'); } catch { /* fine */ } }
 setInterval(render, 15000);  // the clock, the boost's minutes left, night and day

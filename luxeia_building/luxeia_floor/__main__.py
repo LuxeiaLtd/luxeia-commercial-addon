@@ -88,6 +88,12 @@ async def main() -> int:
         log.info("Floor %s of %s: %d flats; gateway on port %s", floor, building.key, len(ctl.flats), os.environ.get("LUXEIA_PORT", "8765"))
 
     asyncio.create_task(ctl.run())
+    # The page a Wall Display opens, in this floor's Home Assistant (screen_page.py)
+    from .screen_page import from_env as screen_page_from_env
+
+    ctl.screen_page = screen_page_from_env(int(os.environ.get("LUXEIA_PORT", "8765")))
+    if ctl.screen_page:
+        asyncio.create_task(ctl.screen_page.run())
     # Minutes of what each flat was doing, for reports (usage.py)
     from .usage import Usage
 
@@ -147,6 +153,7 @@ async def main() -> int:
                     "notFound": sum(1 for fe in ctl.entities.values() if fe.missing),
                     **({"areaProblems": len(ctl.found.problems)} if ctl.found and ctl.found.problems else {}),
                     **({"layout": layout.problem} if layout.problem else {}),
+                    **({"screenPage": ctl.screen_page.state} if getattr(ctl, "screen_page", None) else {}),
                     "security": {"level": ctl.lockdown.level, "tripwires": ctl.tripwires.status()}}
 
         ctl.health = health_from_env(ctl.watched, own_state, ha.send)

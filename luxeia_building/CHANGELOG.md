@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.27.1
+
+- **Every flat's page in the facilities app has its Screen card, with "Set up its screen".** It used to show only once the flat's Wall Display was in that flat's area in Home Assistant, so a display that wasn't (or wasn't in Home Assistant at all) couldn't be set up from the flat's page. Scanning the screen's square with a phone still works too.
+
+## 0.27.0
+
+- **The flats' Wall Displays open the screen through the floor's Home Assistant.** A Shelly Wall Display only opens pages from a Home Assistant, so the gateway's own address said there was no Home Assistant there. Set each display's Home Assistant address to `http://<floor NUC>:8123/local/luxeia-screen/index.html`. The floor's controller puts that page in its Home Assistant, and it shows the flat's screen edge to edge. Set-up by code, and keeping the key through a power cut, are as before.
+- If that floor's Home Assistant needs restarting once before it serves the page (it serves its `www` folder only if it was there when it started), the facilities app says so: "Floor N's screens can't open yet".
+- The add-on now has Home Assistant's folder mapped in, for that one page. Nothing else there is read or changed.
+
 ## 0.26.2
 
 - **The facilities app warns when a floor's flat numbers don't say the floor**, like areas named "Room 1" instead of "Flat 1.01". Another floor's "Room 1" would clash with it. The warning is amber, with no phone alert, and names the areas to rename. A building that numbers its flats another way can switch it off (Settings › Flats).

@@ -1000,6 +1000,15 @@ class Site:
             for a in st.get("alerts", []):
                 alerts.append({**a, "flat": fid, "floor": self.building.flat(fid).floor})
         for fl, s in self.floors.items():
+            if s.get("online") and s.get("screen_page") in ("restart", "failing"):
+                # The page the flats' Wall Displays open, in the floor's Home Assistant (luxeia_floor/screen_page.py)
+                alerts.append({"id": "screen_page", "level": "amber", "flat": "", "floor": fl, "since": 0,
+                               "text": f"Floor {fl}'s screens can't open yet",
+                               "do": (f"Restart floor {fl}'s Home Assistant once (on its NUC: Settings › System › Restart). "
+                                      "Its flats keep running. Home Assistant then serves the page the screens open."
+                                      if s["screen_page"] == "restart" else
+                                      f"Floor {fl}'s controller couldn't put the screens' page in its Home Assistant. "
+                                      "Check the Luxeia building controller add-on's log on that NUC.")})
             if not s.get("online") and not self.floor_joined(fl):
                 # Being set up: never joined this site bus. Said calmly, with what to do, and no phone alert
                 alerts.append({"id": "floor_joining", "level": "amber", "flat": "", "floor": fl, "since": 0,

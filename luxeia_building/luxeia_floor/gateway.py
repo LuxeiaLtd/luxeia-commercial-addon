@@ -263,7 +263,16 @@ async def close_sockets(app: web.Application) -> None:
 # --- the in-flat screen app (screen-app/), served to the flats' Wall Displays ---
 
 SCREEN_CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
-              "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+              "font-src 'self'; connect-src 'self'; frame-ancestors {ancestors}; base-uri 'none'; form-action 'none'")
+HOSTNAME = re.compile(r"^[A-Za-z0-9.\-]{1,253}$")
+
+
+def screen_csp(request: web.Request) -> str:
+    """Only a page on this same NUC may show the screen in a frame: its Home Assistant's
+    (screen_page.py, at :8123/local/luxeia-screen/), as a Wall Display opens only those."""
+    host = (request.host or "").rsplit(":", 1)[0] if not (request.host or "").startswith("[") else ""
+    ancestors = f"'self' http://{host}:* https://{host}:*" if HOSTNAME.match(host) else "'self'"
+    return SCREEN_CSP.format(ancestors=ancestors)
 
 
 def _screen_folder() -> Path | None:
@@ -289,7 +298,7 @@ async def security_headers(request: web.Request, handler):
             return web.json_response(NOT_FOUND, status=401)
     response = await handler(request)
     if request.path.startswith("/screen"):
-        response.headers["Content-Security-Policy"] = SCREEN_CSP
+        response.headers["Content-Security-Policy"] = screen_csp(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         # The page itself is always checked; its files can be kept a while

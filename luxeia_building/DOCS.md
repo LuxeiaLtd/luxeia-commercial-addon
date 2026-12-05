@@ -90,7 +90,13 @@ so leaks break through silent mode.
 
 ## The flats' screens (a floor's NUC)
 
-Each flat's Shelly Wall Display opens `http://<that floor's NUC>:8765/screen/`.
+Set each flat's Shelly Wall Display's Home Assistant address (Settings ›
+Network › Home Assistant, or the Home Assistant app from Shelly's app store on
+newer firmware) to `http://<that floor's NUC>:8123/local/luxeia-screen/index.html`.
+A Wall Display opens only pages from a Home Assistant, so this add-on puts that
+page in the floor's Home Assistant (its `www` folder) and it shows the flat's
+screen. If it doesn't open the first time, restart that floor's Home Assistant
+once (the facilities app says so).
 A screen that isn't set up shows a code (and a QR code): type it in, or scan
 it, on the flat's page in the facilities app.
 
