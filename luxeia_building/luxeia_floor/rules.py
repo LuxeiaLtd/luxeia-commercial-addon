@@ -47,16 +47,33 @@ def policy_on(settings: dict, name: str) -> bool:
     return (settings.get("policies") or {}).get(name, "on") != "off"
 
 
-def heating_target(rec: dict, settings: dict) -> float:
-    """What the radiator should be set to now."""
+def heating_why(rec: dict, settings: dict, fx: dict | None = None) -> tuple[float, str]:
+    """What the radiator should be set to now, and why in plain words (for the log). `fx` is what
+    the building's own policies do to this flat (custom_policies.effects)."""
     h = settings["heating"]
-    if not rec.get("occupied"):
-        return float(h["void"] if policy_on(settings, "void_heating") else h["start"])
+    fx = fx or {}
     ov = rec.get("heating_override") or {}
     if ov.get("target") is not None:
-        return float(ov["target"])
-    lo, hi = heating_limits(rec, settings)
-    return min(max(float(rec.get("target", h["start"])), lo), hi)
+        return float(ov["target"]), f"building management set it to {float(ov['target']):g}°"
+    if fx.get("heating"):
+        value, why = float(fx["heating"][0]), f"the building's policy “{fx['heating'][1]}” sets it"
+    elif not rec.get("occupied"):
+        if policy_on(settings, "void_heating"):
+            value, why = float(h["void"]), "the flat is empty and the policy “Set back the heating in an empty flat” is on"
+        else:
+            value, why = float(h["start"]), "the flat is empty, so it's kept at the temperature for a new tenancy"
+    else:
+        lo, hi = heating_limits(rec, settings)
+        value = min(max(float(rec.get("target", h["start"])), lo), hi)
+        why = "it's the tenant's choice" + (f", limited by building management to {hi:g}°" if ov.get("max") is not None and float(rec.get("target", 0)) > hi else "")
+    if fx.get("max") and value > float(fx["max"][0]):
+        value, why = float(fx["max"][0]), f"the building's policy “{fx['max'][1]}” allows at most {float(fx['max'][0]):g}°"
+    return value, why
+
+
+def heating_target(rec: dict, settings: dict, fx: dict | None = None) -> float:
+    """What the radiator should be set to now."""
+    return heating_why(rec, settings, fx)[0]
 
 
 def tenant_may_set_heating(rec: dict) -> bool:
@@ -107,19 +124,33 @@ def room_heater_setpoint(room: float | None, target: float, calling: bool, secon
     return fit(max(target, base + margin))
 
 
-def ventilation_mode(rec: dict, ventilation: dict, now: float, settings: dict | None = None) -> str:
-    """override > boost > void (background, unless that policy is off) > the template's default.
-    A boost beats the empty-flat setting: staff boost an empty flat from its screen, and it goes
-    back to background when the boost ends."""
+def ventilation_why(rec: dict, ventilation: dict, now: float, settings: dict | None = None, fx: dict | None = None) -> tuple[str, str]:
+    """override > boost > the building's own policies > void (background, unless that policy is
+    off) > the template's default; and why, in plain words. A boost beats the empty-flat setting:
+    staff boost an empty flat from its screen, and it goes back to background when the boost ends."""
     modes = ventilation.get("modes") or {}
+    fx = fx or {}
     ov = rec.get("ventilation_override")
     if ov in modes:
-        return ov
+        return ov, "building management set it"
     if rec.get("boost_until", 0) > now and "boost" in modes:
-        return "boost"
+        src = rec.get("boost_from") or ""
+        return "boost", f"a boost{' from ' + src if src else ''} is running"
+    if fx.get("ventilation") and fx["ventilation"][0] in modes:
+        return fx["ventilation"][0], f"the building's policy “{fx['ventilation'][1]}” sets it"
     if not rec.get("occupied") and policy_on(settings or {}, "void_ventilation"):
-        return "background" if "background" in modes else ventilation["default"]
-    return ventilation["default"]
+        mode = "background" if "background" in modes else ventilation["default"]
+        return mode, "the flat is empty and the policy “Run the ventilation low in an empty flat” is on"
+    return ventilation["default"], "it's the flat's usual setting"
+
+
+def ventilation_mode(rec: dict, ventilation: dict, now: float, settings: dict | None = None, fx: dict | None = None) -> str:
+    return ventilation_why(rec, ventilation, now, settings, fx)[0]
+
+
+def in_maintenance(rec: dict) -> bool:
+    """A flat in maintenance mode: the floor leaves its devices alone (leak shut-off apart)."""
+    return bool(rec.get("maintenance"))
 
 
 def relays_for(mode: str, ventilation: dict, count: int = 3) -> list[bool]:

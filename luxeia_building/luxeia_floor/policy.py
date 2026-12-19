@@ -15,12 +15,13 @@ from . import rules
 
 TENANT = {"lights.set", "lights.all", "heating.set", "ventilation.boost", "ventilation.cancel_boost"}
 FACILITIES = TENANT | {"heating.override", "ventilation.override", "occupancy.set", "water.close", "water.reopen",
-                       "screen.pair", "screen.stop"}
+                       "screen.pair", "screen.stop", "maintenance.start", "maintenance.end"}
 ROLES = {"tenant": TENANT, "screen": TENANT, "facilities": FACILITIES}
 
 EMPTY = "This flat is empty."
 EMPTY_HEATING = "While the flat is empty, the building sets the heating."
 MANAGED = "Set by building management."
+MAINTENANCE = "Building management are working on this flat, so its heating and ventilation are paused for now."
 
 
 def _fmt(v: float) -> str:
@@ -38,6 +39,8 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
     tenant = role in ("tenant", "screen")
     if role == "tenant" and not rec.get("occupied"):
         return {}, [], EMPTY
+    if tenant and rules.in_maintenance(rec) and command in ("heating.set", "ventilation.boost", "ventilation.cancel_boost"):
+        return {}, [], MAINTENANCE
 
     if command == "lights.set":
         c = body.get("circuit")
@@ -125,5 +128,31 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
 
     if command == "screen.stop":
         return {}, [("screen_stop",)], ""
+
+    if command == "maintenance.start":
+        # Maintenance mode (docs/maintenance-mode.md): the floor leaves the flat's devices alone
+        # until it's ended, and says so once it runs past the hours chosen
+        mm = settings.get("maintenance_mode") or {}
+        try:
+            hours = float(body.get("hours", mm.get("hours", 4)))
+        except (TypeError, ValueError):
+            return {}, [], "Choose how many hours the work should take."
+        if not 0.25 <= hours <= float(mm.get("max_hours", 72)):
+            return {}, [], f"Choose between a quarter of an hour and {float(mm.get('max_hours', 72)):g} hours."
+        scope = "floor" if body.get("scope") == "floor" else "flat"
+        was = rec.get("maintenance") or {}
+        since = was.get("since") or now
+        # Started or extended for the flat itself, it's the flat's own from then: ending the floor's leaves it
+        if was and was.get("scope") == "flat":
+            scope = "flat"
+        return {"maintenance": {"since": since, "until": now + hours * 3600, "scope": scope,
+                                "reason": str(body.get("reason") or "")[:200]}}, [], ""
+
+    if command == "maintenance.end":
+        if not rec.get("maintenance"):
+            return {}, [], ""
+        if body.get("scope") == "floor" and (rec["maintenance"].get("scope") != "floor"):
+            return {}, [], ""  # a flat put in maintenance on its own stays when its floor's ends
+        return {"maintenance": None}, [], ""
 
     return {}, [], "That isn't something this can do."

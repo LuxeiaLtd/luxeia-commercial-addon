@@ -24,6 +24,10 @@ SCHEMA: list[dict] = [
     {"path": "policies.void_ventilation", "group": "Policies", "label": "Run the ventilation low in an empty flat", "kind": "choice", "choices": [["on", "On"], ["off", "Off"]]},
     {"path": "policies.void_towel_rails_off", "group": "Policies", "label": "Keep towel rails off in an empty flat", "kind": "choice", "choices": [["on", "On"], ["off", "Off"]]},
     {"path": "policies.void_lights_off", "group": "Policies", "label": "Switch the lights off when a flat goes empty", "kind": "choice", "choices": [["on", "On"], ["off", "Off"]]},
+    {"path": "policies.put_back", "group": "Policies", "label": "Put back changes made by hand to heaters and ventilation", "kind": "choice", "choices": [["on", "At once"], ["off", "Off: leave them until the building's own setting changes"]]},
+    {"path": "policies.custom", "group": "Policies", "label": "The building's own policies", "kind": "policies"},
+    {"path": "maintenance_mode.hours", "group": "Maintenance mode", "label": "Maintenance mode is planned to last, unless people say", "kind": "number", "min": 0.25, "max": 72, "step": 0.25, "unit": "hours"},
+    {"path": "maintenance_mode.max_hours", "group": "Maintenance mode", "label": "The longest maintenance mode can be planned for", "kind": "number", "min": 1, "max": 336, "step": 1, "unit": "hours"},
     {"path": "ventilation.boost_minutes", "group": "Ventilation", "label": "A tenant's boost lasts", "kind": "number", "min": 5, "max": 120, "step": 5, "unit": "min"},
     {"path": "ventilation.boost_max_minutes", "group": "Ventilation", "label": "Longest boost allowed", "kind": "number", "min": 5, "max": 240, "step": 5, "unit": "min"},
     {"path": "alerts.too_cold", "group": "Alerts", "label": "Too cold, in an occupied flat, below", "kind": "number", "min": 5, "max": 20, "step": 0.5, "unit": "°"},
@@ -40,6 +44,7 @@ SCHEMA: list[dict] = [
     {"path": "alerts.running_minutes", "group": "Alerts", "label": "Water running with nobody home for", "kind": "number", "min": 1, "max": 240, "step": 1, "unit": "min"},
     {"path": "alerts.frost", "group": "Alerts", "label": "Frost risk, in an empty flat, below", "kind": "number", "min": 2, "max": 15, "step": 0.5, "unit": "°"},
     {"path": "alerts.void_lights_minutes", "group": "Alerts", "label": "Lights on in an empty flat for", "kind": "number", "min": 1, "max": 720, "step": 1, "unit": "min"},
+    {"path": "alerts.maintenance_overdue_hours", "group": "Alerts", "label": "Maintenance mode left on past its planned end by", "kind": "number", "min": 0, "max": 48, "step": 0.25, "unit": "hours"},
     {"path": "alerts.welfare_days", "group": "Alerts", "label": "Welfare check: no movement or water in an occupied flat for (0: off)", "kind": "number", "min": 0, "max": 14, "step": 0.5, "unit": "days"},
     {"path": "flats.floor_in_number", "group": "Flats", "label": "Warn when a flat's number doesn't say its floor (like 'Room 1' instead of 'Flat 1.01')", "kind": "choice",
      "choices": [["on", "Warn"], ["off", "Don't warn"]]},
@@ -91,6 +96,9 @@ def check(settings: dict) -> list[str]:
         problems.append("A tenant's boost can't be longer than the longest boost allowed.")
     if settings["alerts"]["too_cold"] >= settings["alerts"]["too_hot"]:
         problems.append("Too cold must be below too hot.")
+    mm = settings.get("maintenance_mode") or {}
+    if mm and mm.get("hours", 0) > mm.get("max_hours", 72):
+        problems.append("Maintenance mode's usual length can't be longer than the longest it can be planned for.")
     if settings.get("void_water") not in ("open", "closed"):
         problems.append("An empty flat's water must be left on or turned off.")
     return problems
@@ -119,6 +127,12 @@ def apply(defaults: dict, changes: dict) -> tuple[dict, list[str]]:
             if value not in [c[0] for c in spec["choices"]]:
                 problems.append(f"{spec['label']}: choose one of the options.")
                 continue
+        elif spec["kind"] == "policies":
+            from . import custom_policies
+            value, why = custom_policies.check(value)
+            if why:
+                problems.extend(why)
+                continue
         put(out, path, value)
     if not problems:
         problems = check(out)
@@ -137,6 +151,9 @@ def describe(before: dict, after: dict) -> list[str]:
         a, b = get(before, s["path"]), get(after, s["path"])
         if a == b:
             continue
+        if s["kind"] == "policies":
+            out.extend(_describe_policies(a or [], b or []))
+            continue
         if s["kind"] == "choice":
             names = dict(s["choices"])
             a, b = names.get(a, a), names.get(b, b)
@@ -144,4 +161,25 @@ def describe(before: dict, after: dict) -> list[str]:
         else:
             unit = s["unit"] if s["unit"] in ("°", "%") else f" {s['unit']}"
             out.append(f"{s['label']}: {a:g}{unit} → {b:g}{unit}")
+    return out
+
+
+def _describe_policies(before: list, after: list) -> list[str]:
+    """The building's own policies' changes, one line each, for the log."""
+    from . import custom_policies
+    a, b = {p["id"]: p for p in before}, {p["id"]: p for p in after}
+    out = []
+    for pid, p in b.items():
+        if pid not in a:
+            out.append(f"New building policy “{p['name']}” ({'on' if p['on'] else 'off'}): {custom_policies.summary(p)}")
+        elif a[pid] != p:
+            if {**a[pid], "on": p["on"]} == p:
+                out.append(f"The building's policy “{p['name']}” switched {'on' if p['on'] else 'off'}")
+            else:
+                out.append(f"The building's policy “{p['name']}” changed: {custom_policies.summary(p)}")
+    for pid, p in a.items():
+        if pid not in b:
+            out.append(f"The building's policy “{p['name']}” deleted")
+    if [p["id"] for p in before if p["id"] in b] != [p["id"] for p in after if p["id"] in a]:
+        out.append("The building's own policies put in a new order")
     return out

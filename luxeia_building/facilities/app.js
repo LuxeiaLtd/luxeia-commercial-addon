@@ -471,7 +471,7 @@ function flatClass(fid) {
   const leak = st.water && (st.water.leak || st.water.latched);
   return {
     cls: [st.occupied ? '' : 'flat--void', red ? 'flat--red' : amber ? 'flat--amber' : ''].join(' '),
-    flag: leak ? 'Leak' : red ? 'Alert' : amber ? 'Check' : '',
+    flag: leak ? 'Leak' : red ? 'Alert' : amber ? 'Check' : st.maintenance ? 'Maintenance' : '',
     label: st.occupied ? 'Occupied' : 'Empty',
   };
 }
@@ -533,7 +533,8 @@ function flatsPage() {
       const list = f.flats.filter((fid) => !q || fid.toLowerCase().includes(q) || fid.replace('.', '').includes(q));
       if (!list.length) return '';
       return `<section class="floor" aria-labelledby="floor-${esc(f.id)}">
-        <div class="floor__head"><h2 id="floor-${esc(f.id)}">Floor ${esc(f.id)}</h2><span>${f.online ? `${f.flats.length} flats` : "Its controller isn't answering"}</span></div>
+        <div class="floor__head"><h2 id="floor-${esc(f.id)}">Floor ${esc(f.id)}</h2><span>${f.online ? `${f.flats.length} flats` : "Its controller isn't answering"}${floorMaintenanceWords(f)}</span>
+          ${can('control') && f.online ? `<button type="button" class="btn btn--small" data-act="floor-mm" data-floor="${esc(f.id)}">${floorInMaintenance(f) ? 'End maintenance mode' : 'Maintenance mode'}<span class="sr"> for floor ${esc(f.id)}</span></button>` : ''}</div>
         <div class="flats">${list.map((fid) => {
           const st = s.b.flats[fid];
           const c = flatClass(fid);
@@ -561,6 +562,35 @@ function flatsPage() {
     const hit = all.find((fid) => fid === v || fid.replace('.', '') === v.replace('.', '')) || (all.filter((fid) => fid.includes(v)).length === 1 && all.find((fid) => fid.includes(v)));
     if (hit) location.hash = `#/flat/${encodeURIComponent(hit)}`;
   };
+}
+
+// --- maintenance mode (docs/maintenance-mode.md) -------------------------------------------
+function policyName(pid) { return (s.b.policy_names || {})[pid] || pid; }
+function floorInMaintenance(f) { return f.flats.some((fid) => ((s.b.flats[fid] || {}).maintenance || {}).scope === 'floor'); }
+function floorMaintenanceWords(f) {
+  const n = f.flats.filter((fid) => (s.b.flats[fid] || {}).maintenance).length;
+  return n ? ` · ${n === f.flats.length ? 'every flat' : `${n} flat${n === 1 ? '' : 's'}`} in maintenance mode` : '';
+}
+function maintenanceCard(fid, st) {
+  const m = st.maintenance;
+  if (!m) {
+    return can('control') ? `<div class="mm-bar"><p class="note">Working on this flat? Maintenance mode stops the building putting its heating, ventilation and towel rails back while you work.</p><button type="button" class="btn" data-act="mm-start">Maintenance mode</button></div>` : '';
+  }
+  const late = m.until * 1000 < now().getTime();
+  return `<section class="card mm-card${late ? ' mm-card--late' : ''}" aria-labelledby="c-mm"><h2 id="c-mm">Maintenance mode</h2>
+    <p>${m.scope === 'floor' ? `With the rest of floor ${esc(floorOf(fid))}, since` : 'Since'} ${esc(when(m.since))}${m.by ? ` (${esc(m.by)})` : ''}${m.reason ? `: “${esc(m.reason)}”` : ''}.
+      ${late ? `<strong>It was planned to end at ${esc(when(m.until))}.</strong>` : `Planned to end at ${esc(when(m.until))}.`}</p>
+    <p class="note">The building leaves the flat's heating, ventilation and towel rails as people set them, and doesn't act on its alerts by itself. The leak shut-off still works, and tenants' heating and boost wait until it ends.</p>
+    ${can('control') ? `<div class="actions"><button type="button" class="btn btn--gold" data-act="mm-end">End maintenance mode</button><button type="button" class="btn" data-act="mm-extend">Extend it</button></div>` : ''}
+  </section>`;
+}
+async function maintenanceDialog(title, extend) {
+  const hours = (s.b.maintenance_mode || {}).hours || 4;
+  return ask({ title, ok: extend ? 'Extend it' : 'Start maintenance mode', fields: [
+    { html: extend ? '<p class="note">From now, how much longer the work should take.</p>' : '<p class="note">The building leaves heating, ventilation and towel rails as you set them until you end it. The leak shut-off still works. If it\'s left on past the time you give, facilities are told.</p>' },
+    { name: 'hours', label: 'How long the work should take (hours)', type: 'number', step: '0.25', min: '0.25', value: hours },
+    { ...reasonField, value: '' }],
+    check: (x) => needReason(x) || (Number(x.hours) > 0 ? '' : 'Give the hours.') });
 }
 
 // --- commissioning (docs/commissioning.md › In the facilities app) ------------------------
@@ -675,28 +705,90 @@ function policiesPage() {
     return;
   }
   const p = s.pol;
+  if (p.can_make && !p.policies.some((x) => x.group === "The building's own policies")) p.policies.push({ id: '', group: "The building's own policies", placeholder: true });
   const groups = [...new Set(p.policies.map((x) => x.group))];
-  $('page').innerHTML = `<p class="lede">Everything the building does by itself, in one place. ${p.empty_flats} empty flat${p.empty_flats === 1 ? '' : 's'} now · £${p.void_today.pounds.toFixed(2)} of electricity used in empty flats today.</p>
+  const customs = p.policies.filter((x) => x.custom);
+  $('page').innerHTML = `<p class="lede">Everything the building does by itself, in one place, each with its own switch. ${p.empty_flats} empty flat${p.empty_flats === 1 ? '' : 's'} now · £${p.void_today.pounds.toFixed(2)} of electricity used in empty flats today.</p>
+    ${p.maintenance.length ? `<p class="note">In maintenance mode, so the building leaves them alone: ${p.maintenance.map((fid) => `<a href="#/flat/${encodeURIComponent(fid)}">flat ${esc(fid)}</a>`).join(', ')}.</p>` : ''}
     ${groups.map((g) => `<section class="card" aria-labelledby="pg-${esc(g.replace(/\W/g, ''))}"><h2 id="pg-${esc(g.replace(/\W/g, ''))}">${esc(g)}</h2>
-      <ul class="policies">${p.policies.filter((x) => x.group === g).map((x) => `<li class="policy${x.on ? '' : ' is-off'}">
+      ${g === "The building's own policies" ? `<p class="note">Made by Luxeia for this building. Where two apply to a flat, the one higher in this list wins. Building management's own settings on a flat always win, and a tenant's boost still runs.</p>
+        ${p.can_make ? '<div class="actions"><button type="button" class="btn btn--gold" data-act="pol-new">New policy</button></div>' : ''}` : ''}
+      <ul class="policies">${p.policies.filter((x) => x.group === g && !x.placeholder).map((x) => `<li class="policy${x.on ? '' : ' is-off'}">
         <div class="policy__head"><strong>${esc(x.name)}</strong>
-          ${x.setting && p.can_change ? `<label class="switch"><input type="checkbox" data-act="pol-toggle" data-setting="${esc(x.setting)}" data-choice="${x.choice ? '1' : ''}"${x.on ? ' checked' : ''} aria-label="${esc(x.name)}"><span>${x.on ? 'On' : 'Off'}</span></label>`
+          ${x.switch && p.can_change ? `<label class="switch"><input type="checkbox" data-act="pol-toggle" data-id="${esc(x.id)}"${x.on ? ' checked' : ''} aria-label="${esc(x.name)}"><span>${x.on ? 'On' : 'Off'}</span></label>`
             : `<span class="chip${x.on ? ' chip--gold' : ''}">${x.fixed ? 'Always on' : x.on ? 'On' : 'Off'}</span>`}</div>
         <p class="policy__what">${esc(x.what)}</p>
         ${x.now ? `<p class="policy__now">${esc(x.now)}</p>` : ''}
         ${x.saves ? `<p class="note">${esc(x.saves)}</p>` : ''}
         ${x.acted != null ? `<p class="note">${esc(x.acted_words.includes(':') ? `${x.acted_words.split(':')[0].replace(/^./, (c) => c.toUpperCase())}:` : 'In the last 30 days:')} <strong>${x.acted}</strong>${x.acted_words.includes(':') ? ` ${esc(x.acted_words.split(':')[1].trim())}` : ` time${x.acted === 1 ? '' : 's'}`}</p>` : ''}
-        ${x.link ? `<a class="policy__link" href="${esc(x.link)}">Change it in ${esc(x.linkword)}</a>` : ''}
-      </li>`).join('')}</ul></section>`).join('')}`;
+        ${x.link && !x.switch ? `<a class="policy__link" href="${esc(x.link)}">Change it in ${esc(x.linkword)}</a>` : ''}
+        ${x.custom && p.can_make ? `<div class="policy__tools"><button type="button" class="btn btn--small" data-act="pol-edit" data-id="${esc(x.custom.id)}">Change<span class="sr"> ${esc(x.name)}</span></button>
+          ${customs.indexOf(x) > 0 ? `<button type="button" class="btn btn--small" data-act="pol-up" data-id="${esc(x.custom.id)}">Move up<span class="sr"> ${esc(x.name)}</span></button>` : ''}
+          <button type="button" class="btn btn--small btn--red" data-act="pol-delete" data-id="${esc(x.custom.id)}">Delete<span class="sr"> ${esc(x.name)}</span></button></div>` : ''}
+      </li>`).join('') || (g === "The building's own policies" ? '<li class="note">None yet.</li>' : '')}</ul></section>`).join('')}`;
 }
 
 async function policyToggle(el) {
-  const v = el.dataset.choice ? (el.checked ? 'closed' : 'open') : (el.checked ? 'on' : 'off');
-  const r = await api('PUT', '/api/settings', { values: { [el.dataset.setting]: v } });
-  if (!r.ok) { toast(r.error || (r.problems || []).join(' ') || "That couldn't be changed."); el.checked = !el.checked; return; }
+  const r = await api('PUT', `/api/policies/${encodeURIComponent(el.dataset.id)}`, { on: el.checked });
+  if (!r.ok) { toast(r.error || "That couldn't be changed."); el.checked = !el.checked; return; }
   toast('Changed. Every floor follows it within moments.');
-  s.pol = null;
+  s.pol = r;
   render();
+}
+
+const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const POL_MODES = { background: 'Low', normal: 'Normal', boost: 'Boost' };
+async function customPolicyDialog(p) {
+  const w = (p && p.when) || { occupancy: 'any', days: [], from: '', to: '', reading: '', value: null };
+  const d = (p && p.do) || { heating: '', heating_value: null, ventilation: '', towel_rails: '' };
+  const opt = (name, label, value, options) => ({ name, label, value, options: options.map(([v, l]) => ({ value: v, label: l })) });
+  const v = await ask({ title: p ? `Change “${p.name}”` : 'New policy', ok: p ? 'Save' : 'Make it', fields: [
+    { name: 'name', label: 'Name', value: p ? p.name : '' },
+    { name: 'about', label: 'Why (shown to facilities)', value: p ? p.about : '' },
+    { html: '<h3 class="mini">When</h3>' },
+    opt('occupancy', 'Which flats', w.occupancy, [['any', 'Every flat'], ['empty', 'Empty flats'], ['occupied', 'Occupied flats']]),
+    { html: `<fieldset class="field"><legend>Floors (none ticked: every floor)</legend><div class="floor-checks">${s.pol.floors.map((f) => `<label class="check"><input type="checkbox" name="floors" value="${esc(f)}" data-multi${p && p.floors.includes(f) ? ' checked' : ''}> Floor ${esc(f)}</label>`).join('')}</div></fieldset>` },
+    { html: `<fieldset class="field"><legend>Days (none ticked: every day)</legend><div class="day-checks">${DAY_NAMES.map((n, i) => `<label class="check"><input type="checkbox" name="days" value="${i}" data-multi${w.days.includes(i) ? ' checked' : ''}> ${n}</label>`).join('')}</div></fieldset>` },
+    { html: `<div class="pol-grid"><label class="field"><span>From (leave both empty for all day)</span><input name="from" type="time" value="${esc(w.from)}"></label><label class="field"><span>To</span><input name="to" type="time" value="${esc(w.to)}"></label></div>` },
+    { html: `<div class="pol-grid"><label class="field"><span>Only while</span><select name="reading">${[['', 'Always'], ['humidity_above', 'Humidity above'], ['temperature_above', 'Temperature above'], ['temperature_below', 'Temperature below'], ['co2_above', 'CO₂ above']].map(([k, l]) => `<option value="${k}"${w.reading === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="field"><span>Level (%, ° or ppm)</span><input name="value" type="number" step="0.5" value="${w.value == null ? '' : esc(w.value)}"></label></div>` },
+    { html: '<h3 class="mini">What it does</h3>' },
+    { html: `<div class="pol-grid"><label class="field"><span>Heating</span><select name="heating">${[['', 'Leave it'], ['set', 'Set to'], ['max', 'At most']].map(([k, l]) => `<option value="${k}"${d.heating === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="field"><span>Temperature (°)</span><input name="heating_value" type="number" step="0.5" min="5" max="30" value="${d.heating_value == null ? '' : esc(d.heating_value)}"></label></div>` },
+    opt('ventilation', 'Ventilation', d.ventilation, [['', 'Leave it'], ...s.pol.modes.map((m) => [m, POL_MODES[m] || m])]),
+    opt('towel_rails', 'Towel rails', d.towel_rails, [['', 'Leave them'], ['off', 'Keep them off']]),
+  ], check: (x) => (x.name.trim() ? '' : 'Give the policy a name.') });
+  if (!v) return;
+  const num = (x) => (x === '' || x == null ? null : Number(x));
+  const body = { name: v.name, about: v.about, on: p ? p.on : true, floors: v.floors || [],
+    when: { occupancy: v.occupancy, days: (v.days || []).map(Number), from: v.from, to: v.to, reading: v.reading, value: num(v.value) },
+    do: { heating: v.heating, heating_value: num(v.heating_value), ventilation: v.ventilation, towel_rails: v.towel_rails } };
+  const r = await api(p ? 'PUT' : 'POST', p ? `/api/custom-policies/${encodeURIComponent(p.id)}` : '/api/custom-policies', body);
+  if (!r.ok) { toast(r.error || "That couldn't be saved."); return; }
+  toast(p ? 'Saved. Every floor follows it within moments.' : 'Made, and on. Every floor follows it within moments.');
+  s.pol = r;
+  render();
+}
+
+async function policiesClick(act, el) {
+  const p = s.pol && (s.pol.policies.find((x) => x.custom && x.custom.id === el.dataset.id) || {}).custom;
+  if (act === 'pol-new') { await customPolicyDialog(null); return true; }
+  if (act === 'pol-edit' && p) { await customPolicyDialog(p); return true; }
+  if (act === 'pol-delete' && p) {
+    if (!await ask({ title: `Delete “${p.name}”?`, ok: 'Delete it', danger: true, fields: [{ html: '<p class="note">Every floor stops following it at once. Switching it off keeps it for later instead.</p>' }] })) return true;
+    const r = await api('DELETE', `/api/custom-policies/${encodeURIComponent(p.id)}`);
+    if (!r.ok) { toast(r.error || "That couldn't be deleted."); return true; }
+    toast('Deleted.'); s.pol = r; render(); return true;
+  }
+  if (act === 'pol-up' && p) {
+    const ids = s.pol.policies.filter((x) => x.custom).map((x) => x.custom.id);
+    const i = ids.indexOf(p.id);
+    [ids[i - 1], ids[i]] = [ids[i], ids[i - 1]];
+    const r = await api('PUT', '/api/custom-policies', { order: ids });
+    if (!r.ok) { toast(r.error || "That couldn't be moved."); return true; }
+    s.pol = r; render(); return true;
+  }
+  return false;
 }
 
 // --- devices (docs/devices.md) -----------------------------------------------------------
@@ -790,8 +882,11 @@ function flatPage(fid) {
       <span class="chip">Floor ${esc(floorOf(fid))}</span>
       ${!can('tenancies') ? '' : tenancy ? `<span class="chip">Tenancy ${esc(tenancy.ref)} until ${esc(dateText(tenancy.end))}</span>` : '<span class="chip">No tenancy today</span>'}
       ${st.offline ? `<span class="chip chip--red">${st.offline} device${st.offline === 1 ? '' : 's'} not responding</span>` : ''}
+      ${st.maintenance ? '<span class="chip chip--amber">Maintenance mode</span>' : ''}
+      ${(st.policies || []).map((pid) => `<span class="chip">Policy: ${esc(policyName(pid))}</span>`).join('')}
     </div>
     ${flatAlerts}
+    ${maintenanceCard(fid, st)}
     <div class="cards">
       ${!devs.length ? '<section class="card"><h2>Devices</h2><p class="note">No devices yet. Put the flat\'s devices in its area in its floor\'s Home Assistant: they show here by themselves.</p></section>' : ''}
       ${!w ? '' : `<section class="card" aria-labelledby="c-water"><h2 id="c-water">Water</h2>
@@ -1788,13 +1883,39 @@ document.addEventListener('click', async (e) => {
   if (act.startsWith('t-') && await tenanciesClick(act)) return;
   if (act.startsWith('msg-') && await messagesClick(act, el)) return;
   if (act.startsWith('cm-') && await commissionClick(act, el)) return;
+  if (act.startsWith('pol-') && act !== 'pol-toggle' && await policiesClick(act, el)) return;
   if (act === 'dev-filter') { s.devf = el.dataset.f; render(); return; }
   if (act === 'sup-send') { await supportSend(); return; }
   if (act === 'sup-retry') { await supportSend(el.dataset.id); return; }
   if (act === 'log-clear') { s.logf = {}; s.logLoaded = false; render(); return; }
   if (await alertsClick(act, el)) return;
+  if (act === 'floor-mm') {
+    const f = s.b.floors.find((x) => x.id === el.dataset.floor);
+    const end = floorInMaintenance(f);
+    let body = { action: end ? 'end' : 'start' };
+    if (!end) {
+      const v = await maintenanceDialog(`Floor ${f.id}: maintenance mode`);
+      if (!v) return;
+      body = { ...body, hours: Number(v.hours), reason: v.reason };
+    } else if (!await ask({ title: `End floor ${f.id}'s maintenance mode?`, ok: 'End it', fields: [{ html: '<p class="note">The building puts its own settings back in every flat on the floor. A flat put in maintenance mode on its own stays in it.</p>' }] })) return;
+    const r = await api('POST', `/api/floors/${encodeURIComponent(f.id)}/maintenance`, body);
+    toast(!r.ok ? (r.error || "That didn't work.") : r.failed && r.failed.length ? `Done, except flats ${r.failed.join(', ')}: try those again.` : end ? `Floor ${f.id} is out of maintenance mode.` : `Floor ${f.id} is in maintenance mode.`);
+    return;
+  }
   const fid = route().id;
   const st = s.b.flats[fid];
+  if (act === 'mm-start' || act === 'mm-extend') {
+    const v = await maintenanceDialog(act === 'mm-start' ? `Flat ${fid}: maintenance mode` : `Extend flat ${fid}'s maintenance mode`, act === 'mm-extend');
+    if (!v) return;
+    const r = await command(fid, 'maintenance.start', { hours: Number(v.hours), reason: v.reason });
+    if (r.ok) toast(act === 'mm-start' ? `Flat ${fid} is in maintenance mode.` : 'Extended.');
+    return;
+  }
+  if (act === 'mm-end') {
+    const r = await command(fid, 'maintenance.end', {});
+    if (r.ok) toast(`Flat ${fid} is out of maintenance mode. The building puts its own settings back.`);
+    return;
+  }
   if (act === 'screen-pair' || act === 'pair-go') {
     let flat = fid, code = el.dataset.code;
     if (act === 'screen-pair') {

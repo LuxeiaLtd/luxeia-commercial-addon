@@ -736,6 +736,9 @@ class Site:
             error = await self.tell_luxeia(a, step["since"], step["minutes"])
             self.note(f"Nobody said they were on it after {step['minutes']} min, so Luxeia was told: {title}" if not error
                       else f"Luxeia couldn't be told about “{title}”: {error}", "the site controller", a.get("flat", ""))
+        elif step["kind"] == "auto" and (self.flats.get(a.get("flat", "")) or {}).get("maintenance"):
+            self.note(f"Nobody responded in {step['minutes']} min, but the flat is in maintenance mode, so the site controller left it as it is: {title}",
+                      "the site controller", a["flat"])
         elif step["kind"] == "auto":
             body, done = AUTO_ACTIONS[a["id"]]
             body = {k: v for k, v in body.items() if k != "command"}

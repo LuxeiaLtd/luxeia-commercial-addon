@@ -37,6 +37,8 @@ TEXT = {
     "lights_void": ("amber", "Lights left on in an empty flat", "Switch them off from the flat's page.", ""),
     "welfare": ("amber", "No sign of anyone in an occupied flat for days", "Check the tenant is all right, or that they're away.", ""),
     "devices_offline": ("amber", "Devices aren't responding", "Check their power.", ""),
+    "maintenance_overdue": ("amber", "Still in maintenance mode, past its planned end",
+                            "If the work is done, end maintenance mode on the flat's page so the building takes over again. If not, extend it.", ""),
     "not_found": ("amber", "Devices aren't set up in Home Assistant", "Run the commissioning tool for this flat.", ""),
 }
 
@@ -107,6 +109,12 @@ def evaluate(state: dict, rec: dict, settings: dict, conditions: dict, now: floa
     add("devices_offline", lasting(conditions, "devices_offline", state["offline"] > 0, now, a["offline_minutes"] * 60))
     if state.get("missing"):
         add("not_found", now)
+    # Maintenance mode left on past its planned end: someone may have forgotten it
+    mm = rec.get("maintenance") or {}
+    if mm.get("until"):
+        late = mm["until"] + float(a.get("maintenance_overdue_hours", 0) or 0) * 3600
+        if now >= late:
+            add("maintenance_overdue", late)
 
     out = []
     for key, since in found.items():

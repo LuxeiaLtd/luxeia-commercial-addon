@@ -56,6 +56,7 @@ DEFAULT_SETTINGS: dict = {
         "frost": 8,                # an empty flat below this is a frost risk
         "void_lights_minutes": 60,  # lights on in an empty flat
         "welfare_days": 3,         # no movement or water in an occupied flat (0: off)
+        "maintenance_overdue_hours": 0,  # maintenance mode this long past its planned end (0: at once)
     },
     "void_water": "open",
     # What the floors do by themselves to an empty flat (docs/policies.md): each can be switched off
@@ -64,6 +65,13 @@ DEFAULT_SETTINGS: dict = {
         "void_ventilation": "on",  # ventilation runs low (off: its usual mode)
         "void_lights_off": "on",   # lights switched off when the flat goes empty
         "void_towel_rails_off": "on",  # towel rails kept off in an empty flat
+        "put_back": "on",          # a heater or the ventilation changed by hand is put back at once
+        "custom": [],              # the building's own policies, made by Luxeia (custom_policies.py)
+    },
+    # Maintenance mode (docs/maintenance-mode.md): the floor leaves a flat's devices alone
+    "maintenance_mode": {
+        "hours": 4,                # how long the work is planned to take, unless people say
+        "max_hours": 72,           # the most they can choose
     },
     # Reports (docs/reports.md): prices and carbon to turn kWh and litres into
     # pounds and kilograms, and what counts as a problem. Defaults to change to

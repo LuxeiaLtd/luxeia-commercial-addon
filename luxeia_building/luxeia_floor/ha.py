@@ -192,6 +192,8 @@ class HA:
         """A notify service with no target (the phone app's are one per phone)."""
         await self.send({"type": "call_service", "domain": "notify", "service": service, "service_data": data})
 
-    async def call(self, domain: str, service: str, entity_id: str, **data) -> None:
-        await self.send({"type": "call_service", "domain": domain, "service": service,
-                         "target": {"entity_id": entity_id}, "service_data": data})
+    async def call(self, domain: str, service: str, entity_id: str, **data):
+        """Home Assistant's answer: {"context": {"id", "user_id", …}}, which the controller keeps to
+        tell its own changes from anyone else's."""
+        return await self.send({"type": "call_service", "domain": domain, "service": service,
+                                "target": {"entity_id": entity_id}, "service_data": data})

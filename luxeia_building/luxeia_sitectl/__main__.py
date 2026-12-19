@@ -136,7 +136,8 @@ async def serve() -> int:
                     # The tenants' app through the building's tunnel (the admin page's Setting up)
                     "tenantApp": {"state": site.tenant_check, **({"host": urlparse(site.tenant_url).hostname} if site.tenant_url else {})},
                     # The facilities app from outside the building (remote.py)
-                    "remoteAccess": site.remote.status(),
+                    "remoteAccess": {**site.remote.status(),
+                                     **({"off": True} if str((site.settings().get("access") or {}).get("remote") or "on") == "off" else {})},
                     # The facilities app's certificate (Luxeia's admin page, Setting up)
                     "localCert": site.local_cert.status() if getattr(site, "local_cert", None) else {"state": "waiting"},
                     # Lockdown and tripwires (Luxeia's admin page)

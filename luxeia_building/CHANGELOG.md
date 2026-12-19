@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.28.0
+
+- Every change the building makes to a device is in the log with the reason
+  ("Ventilation set to Normal (relay 2 on), because it's the flat's usual
+  setting"), once, not at every resend. When it puts back a change, it says
+  who made it: on the device itself, someone in Home Assistant, or an
+  automation.
+- Every policy on the Policies page has its own switch. New policy: put back
+  changes made by hand (on; off leaves them until the building's own setting
+  changes).
+- Luxeia can make, change, reorder and delete the building's own policies
+  (when: empty or occupied, days, times, a reading, floors; what: heating set
+  or capped, the ventilation, towel rails off). Facilities switch each one.
+- Maintenance mode for a flat or a whole floor: the building leaves its
+  heating, ventilation and towel rails alone (the leak shut-off still works),
+  with a reason and a planned end; left on past it, it's an amber alert.
+- The health report says whether remote access is switched off, for the admin
+  page's building card.
+
 ## 0.27.9
 
 - Facilities staff can open their app from outside the building, through the

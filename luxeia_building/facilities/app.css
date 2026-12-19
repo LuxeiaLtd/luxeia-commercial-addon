@@ -667,3 +667,20 @@ td.register__acts { white-space: nowrap; text-align: right; }
 
 /* A setting's choices never make the page wider than the screen */
 select { max-width: 100%; }
+
+/* Maintenance mode (docs/maintenance-mode.md) */
+.btn--small { min-height: 32px; padding: 0 12px; font-size: 13px; }
+.floor__head .btn--small { margin-left: auto; align-self: center; }
+.mm-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: space-between; margin: 0 0 16px; }
+.mm-bar .note { margin: 0; }
+.mm-card { border-color: var(--amber-border); background: linear-gradient(0deg, var(--amber-tint), var(--amber-tint)), var(--surface-1); margin: 0 0 16px; }
+.mm-card--late strong { color: var(--amber); }
+
+/* The building's own policies (docs/policies.md) */
+.policy__tools { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.day-checks, .floor-checks { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.pol-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 0 12px; }
+
+/* A long option never makes a page wider than a phone */
+select { max-width: 100%; }
+.setting { min-width: 0; }

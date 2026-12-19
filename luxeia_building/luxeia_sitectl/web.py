@@ -42,8 +42,9 @@ REMOTE_EMAIL = web.RequestKey("luxeia_remote", str) if hasattr(web, "RequestKey"
 # Each command facilities can send, and the right it needs (staff.py)
 FACILITIES = {"lights.set": "control", "lights.all": "control", "heating.set": "control", "ventilation.boost": "control",
               "ventilation.cancel_boost": "control", "heating.override": "control", "ventilation.override": "control",
-              "water.close": "water", "water.reopen": "water", "screen.pair": "screens", "screen.stop": "screens"}
-NEEDS_REASON = {"heating.override", "ventilation.override", "water.close", "water.reopen"}
+              "water.close": "water", "water.reopen": "water", "screen.pair": "screens", "screen.stop": "screens",
+              "maintenance.start": "control", "maintenance.end": "control"}
+NEEDS_REASON = {"heating.override", "ventilation.override", "water.close", "water.reopen", "maintenance.start"}
 CANT = "Your account can't do that. Whoever looks after staff accounts can change what you can do."
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
@@ -425,6 +426,9 @@ def building_for(site: Site, who: dict) -> dict:
     snap["turnover"] = site.turnover if "tenancies" in who["rights"] else {}
     snap["mutes"] = [m for m in site.quiet["mutes"] if m["flat"] in flats]
     snap["alert_names"] = ALERT_NAMES
+    st = site.settings()
+    snap["policy_names"] = {p["id"]: p["name"] for p in (st.get("policies") or {}).get("custom") or []}
+    snap["maintenance_mode"] = st.get("maintenance_mode") or {"hours": 4, "max_hours": 72}
     if "settings" not in who["rights"]:
         snap["phones"] = {"connected": snap["phones"]["connected"], "list": {}}
     return snap
@@ -818,8 +822,144 @@ async def get_policies(request: web.Request) -> web.Response:
         {"id": "moveout_jobs", "group": "Jobs raised by themselves", "on": bool(site.turnover["clean_job"]), "link": "#/tenancies", "linkword": "Tenancies",
          "name": "Raise a job when a flat moves out", "what": f"“{site.turnover['clean_title']}”, due {site.turnover['clean_days']} days after."},
     ]
-    return web.json_response({"ok": True, "policies": items, "empty_flats": len(empty),
-                              "void_today": {"kwh": pwr["void_kwh"], "pounds": pwr["void_pounds"]}, "can_change": "settings" in who["rights"]})
+    # Every policy can be switched on or off here (the leak shut-off apart); the tenants' choices
+    # are ranges, changed in Building settings
+    for x in items:
+        x["switch"] = x["id"] in TOGGLES
+    pb = pol.get("put_back", "on") == "on"
+    items.insert(5, {"id": "put_back", "group": "Acting by itself", "on": pb, "switch": True,
+                     "name": "Put back changes made by hand",
+                     "what": "A heater, towel rail or the ventilation changed on the device, in its own app or in Home Assistant is put back to the building's setting at once, and the log says who changed it. "
+                             "Off, a change by hand is left until the building's own setting next changes (a boost ending, the flat going empty). For work on a flat, use maintenance mode.",
+                     "acted": count(": put back after a change"), "acted_words": "in the last 30 days"})
+    custom = pol.get("custom") or []
+    active = {}
+    for fid, v in flats.items():
+        for pid in v.get("policies") or []:
+            active[pid] = active.get(pid, 0) + 1
+    from luxeia_site import custom_policies
+    for p in custom:
+        n = active.get(p["id"], 0)
+        items.append({"id": f"custom:{p['id']}", "group": "The building's own policies", "on": p["on"], "switch": True, "custom": p,
+                      "name": p["name"], "what": custom_policies.summary(p) + (f" Why: {p['about'].strip().rstrip('.')}." if p.get("about", "").strip() else ""),
+                      "now": (f"Applies to {n} flat{'s' if n != 1 else ''} now" if n else "Applies to no flat right now") if p["on"] else "Off",
+                      "acted": count(f"policy “{p['name']}” now applies"), "acted_words": "in the last 30 days: times it started applying to a flat"})
+    in_mm = sorted(fid for fid, v in flats.items() if v.get("maintenance"))
+    modes = sorted({m for f in site.building.flats for m in (f.ventilation.get("modes") or {})}) or ["background", "normal", "boost"]
+    return web.json_response({"ok": True, "policies": items, "empty_flats": len(empty), "maintenance": in_mm,
+                              "void_today": {"kwh": pwr["void_kwh"], "pounds": pwr["void_pounds"]}, "can_change": "settings" in who["rights"],
+                              "can_make": who["role"] == "owner", "modes": modes, "floors": sorted(visible_floors(site, who), key=_floor_order)})
+
+
+def _floor_order(f: str):
+    return (0, int(f)) if f.isdigit() else (1, f)
+
+
+# What each switch on the Policies page changes underneath (the same settings as elsewhere, logged)
+TOGGLES = {"void_heating", "void_ventilation", "void_lights_off", "void_towel_rails_off", "void_water", "put_back",
+           "heater_by_room", "lights_void_auto", "water_running_auto", "flush_jobs", "check_jobs", "moveout_jobs"}
+
+
+async def put_policy(request: web.Request) -> web.Response:
+    """Switches one policy on or off (right "settings")."""
+    who = _need(request, "settings")
+    site = request.app[SITE]
+    pid = request.match_info["id"]
+    on = bool((await _body(request)).get("on"))
+    name = who["name"]
+    error = ""
+    if pid in ("void_heating", "void_ventilation", "void_lights_off", "void_towel_rails_off", "put_back"):
+        error = " ".join(site.save_settings({f"policies.{pid}": "on" if on else "off"}, name))
+    elif pid == "void_water":
+        error = " ".join(site.save_settings({"void_water": "closed" if on else "open"}, name))
+    elif pid == "heater_by_room":
+        error = " ".join(site.save_settings({"heating.thermostat": "auto" if on else "heater"}, name))
+    elif pid in ("lights_void_auto", "water_running_auto"):
+        from .notify import DEFAULT_ESCALATION
+        key = pid.rsplit("_", 1)[0]
+        minutes = (DEFAULT_ESCALATION.get(key) or {}).get("auto") or 30
+        error = site.save_notify({key: {"auto": minutes if on else 0}}, None, name)
+    elif pid in ("flush_jobs", "check_jobs"):
+        error = site.maintenance.save_settings({"flush_jobs" if pid == "flush_jobs" else "auto_jobs": on})
+        if not error:
+            site.note(f"Policy switched {'on' if on else 'off'}: {'flushing outlets in flats with no water drawn' if pid == 'flush_jobs' else 'raising jobs for checks coming due'}", name)
+    elif pid == "moveout_jobs":
+        error = site.save_turnover({"clean_job": on}, name)
+    elif pid.startswith("custom:"):
+        pols = [dict(p) for p in (site.settings().get("policies") or {}).get("custom") or []]
+        p = next((p for p in pols if p["id"] == pid[7:]), None)
+        if not p:
+            return web.json_response({"ok": False, "error": "That policy isn't there any more."}, status=404)
+        p["on"] = on
+        error = " ".join(site.save_settings({"policies.custom": pols}, name))
+    else:
+        return web.json_response({"ok": False, "error": "That policy can't be switched off."}, status=422)
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    return await get_policies(request)
+
+
+async def save_custom_policy(request: web.Request) -> web.Response:
+    """Luxeia makes, changes and deletes the building's own policies (POST new, PUT {id}, DELETE {id});
+    PUT /api/custom-policies with {order: [ids]} puts them in order (the first that applies wins)."""
+    who = _need(request, "settings")
+    if who["role"] != "owner":
+        _refuse(403, "Only Luxeia can make or change the building's own policies. Facilities can switch each on or off.")
+    site = request.app[SITE]
+    pols = [dict(p) for p in (site.settings().get("policies") or {}).get("custom") or []]
+    pid = request.match_info.get("id")
+    body = await _body(request) if request.method != "DELETE" else {}
+    if request.method == "DELETE":
+        if not any(p["id"] == pid for p in pols):
+            return web.json_response({"ok": False, "error": "That policy isn't there any more."}, status=404)
+        pols = [p for p in pols if p["id"] != pid]
+    elif request.method == "PUT" and not pid:
+        order = [str(x) for x in body.get("order") or []]
+        if sorted(order) != sorted(p["id"] for p in pols):
+            return web.json_response({"ok": False, "error": "Give every policy, in the order wanted."}, status=422)
+        pols.sort(key=lambda p: order.index(p["id"]))
+    elif request.method == "PUT":
+        i = next((i for i, p in enumerate(pols) if p["id"] == pid), None)
+        if i is None:
+            return web.json_response({"ok": False, "error": "That policy isn't there any more."}, status=404)
+        pols[i] = {**body, "id": pid}
+    else:
+        body.pop("id", None)
+        pols.append(body)
+    from luxeia_site import custom_policies
+    clean, problems = custom_policies.check(pols)
+    if problems:
+        return web.json_response({"ok": False, "error": " ".join(problems)}, status=422)
+    error = " ".join(site.save_settings({"policies.custom": clean}, who["name"]))
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    return await get_policies(request)
+
+
+async def floor_maintenance(request: web.Request) -> web.Response:
+    """Maintenance mode for a whole floor: every flat on it that the person can reach
+    (docs/maintenance-mode.md). A flat put in maintenance on its own keeps it when the floor's ends."""
+    who = _need(request, "control")
+    site = request.app[SITE]
+    floor = request.match_info["floor"]
+    if floor not in visible_floors(site, who) or "view" not in who["rights"]:
+        _refuse(404, "That floor isn't one of yours.")
+    body = await _body(request)
+    start = body.get("action") == "start"
+    if start and not str(body.get("reason") or "").strip():
+        return web.json_response({"ok": False, "error": "Say why, for the log."}, status=422)
+    flats = [f.id for f in site.building.flats_on(floor) if f.id in visible_flats(site, who)]
+    if not flats:
+        return web.json_response({"ok": False, "error": "That floor has no flats yet."}, status=422)
+    cmd = "maintenance.start" if start else "maintenance.end"
+    payload = {"scope": "floor", "reason": body.get("reason") or "", **({"hours": body["hours"]} if "hours" in body else {})}
+    results = await asyncio.gather(*(site.command(fid, cmd, payload, who["name"]) for fid in flats))
+    failed = [fid for fid, r in zip(flats, results) if not r.get("ok")]
+    site.note(f"Floor {floor} {'put in maintenance mode' if start else 'taken out of maintenance mode'}"
+              + (f"; not reached: flats {', '.join(failed)}" if failed else ""), who["name"], reason=str(body.get("reason") or "")[:200])
+    if failed and len(failed) == len(flats):
+        return web.json_response({"ok": False, "error": results[0].get("error") or "The floor didn't answer."}, status=422)
+    return web.json_response({"ok": True, "failed": failed})
 
 
 # --- live power and avoidable spend (power.py, docs/live-view.md) ------------------------
@@ -1178,13 +1318,18 @@ async def post_updates_retry(request: web.Request) -> web.Response:
 async def get_settings(request: web.Request) -> web.Response:
     _need(request, "settings")
     site = request.app[SITE]
-    return web.json_response({"schema": site_settings.SCHEMA, "values": {x["path"]: site_settings.get(site.settings(), x["path"]) for x in site_settings.SCHEMA},
-                              "defaults": {x["path"]: site_settings.get(site.default_settings, x["path"]) for x in site_settings.SCHEMA}})
+    # The building's own policies have their own page (Policies)
+    schema = [x for x in site_settings.SCHEMA if x["kind"] != "policies"]
+    return web.json_response({"schema": schema, "values": {x["path"]: site_settings.get(site.settings(), x["path"]) for x in schema},
+                              "defaults": {x["path"]: site_settings.get(site.default_settings, x["path"]) for x in schema}})
 
 
 async def put_settings(request: web.Request) -> web.Response:
     who = _need(request, "settings")
     body = await _body(request)
+    if "policies.custom" in (body.get("values") or {}):
+        # The building's own policies are changed only through their own page (Luxeia makes them)
+        return web.json_response({"ok": False, "error": "The building's own policies are changed on the Policies page."}, status=422)
     problems = request.app[SITE].save_settings(body.get("values") or {}, who["name"])
     if problems:
         return web.json_response({"ok": False, "error": " ".join(problems)}, status=422)
@@ -1758,6 +1903,12 @@ def make_app(site: Site, staff: Staff, app_dir: Path | None = None, first_code: 
     r.add_post("/api/commissioning/sign", commission_sign)
     r.add_put("/api/commissioning/tests", put_commission_tests)
     r.add_get("/api/policies", get_policies)
+    r.add_put("/api/policies/{id}", put_policy)
+    r.add_post("/api/custom-policies", save_custom_policy)
+    r.add_put("/api/custom-policies", save_custom_policy)
+    r.add_put("/api/custom-policies/{id}", save_custom_policy)
+    r.add_delete("/api/custom-policies/{id}", save_custom_policy)
+    r.add_post("/api/floors/{floor}/maintenance", floor_maintenance)
     r.add_get("/api/power", get_power)
     r.add_get("/api/devices", get_devices)
     r.add_get("/api/support", get_support)

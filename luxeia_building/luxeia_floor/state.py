@@ -117,7 +117,7 @@ def heating_kind(flat: Flat, fe: FlatEntities, states: dict | None = None, setti
     return "relay" if fe.heating_switch else ""
 
 
-def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: dict, now: float) -> dict:
+def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: dict, now: float, fx: dict | None = None) -> dict:
     """The flat as every app sees it: only what its own devices can do. A part it has no device
     for is left out (lights it hasn't, environment readings it has no sensor for) or None
     (heating, ventilation, water), so no app shows a control that does nothing."""
@@ -153,6 +153,9 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
     return {
         "flat": flat.id,
         "occupied": bool(rec.get("occupied")),
+        # Maintenance mode (docs/maintenance-mode.md) and the building's own policies that apply now
+        "maintenance": rec.get("maintenance") or None,
+        "policies": list((fx or {}).get("active") or []),
         "lights": [
             {"circuit": i, "name": flat.lights[i] if i < len(flat.lights) else f"Light {i + 1}", "on": _on(states, eid),
              "power": _num(states, fe.light_power[i]) if i < len(fe.light_power) else None}
@@ -160,7 +163,7 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
         ],
         "heating": None if not kind else {
             "current": current,
-            "target": rules.heating_target(rec, settings),
+            "target": rules.heating_target(rec, settings, fx),
             "heating": heating_on,
             "min": lo,
             "max": hi,

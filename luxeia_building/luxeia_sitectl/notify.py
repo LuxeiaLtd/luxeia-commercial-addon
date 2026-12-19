@@ -38,6 +38,7 @@ ALERT_NAMES = {
     "welfare": "Welfare check (no sign of anyone for days)",
     "devices_offline": "Other devices not responding",
     "not_found": "Devices not set up",
+    "maintenance_overdue": "Maintenance mode left on past its planned end",
 }
 
 DEFAULT_RULES: dict[str, dict] = {
@@ -52,6 +53,8 @@ DEFAULT_RULES: dict[str, dict] = {
     "water_running": {"send": True, "phones": ["all"], "critical": True, "delay": 0, "repeat": 15},
     "frost": {"send": True, "phones": ["all"], "critical": False, "delay": 0, "repeat": 0},
     "welfare": {"send": True, "phones": ["all"], "critical": False, "delay": 0, "repeat": 0},
+    # Someone may have forgotten it: a reminder every two hours until it's ended or extended
+    "maintenance_overdue": {"send": True, "phones": ["all"], "critical": False, "delay": 0, "repeat": 120},
 }
 OFF = {"send": False, "phones": ["all"], "critical": False, "delay": 0, "repeat": 0}
 
