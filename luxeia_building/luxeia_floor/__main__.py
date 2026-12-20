@@ -154,6 +154,7 @@ async def main() -> int:
                     **({"areaProblems": len(ctl.found.problems)} if ctl.found and ctl.found.problems else {}),
                     **({"layout": layout.problem} if layout.problem else {}),
                     **({"screenPage": ctl.screen_page.state} if getattr(ctl, "screen_page", None) else {}),
+                    **({"signIn": _sign_in_counts(ctl)} if ctl.signin else {}),
                     "security": {"level": ctl.lockdown.level, "tripwires": ctl.tripwires.status()}}
 
         ctl.health = health_from_env(ctl.watched, own_state, ha.send)
@@ -170,11 +171,42 @@ async def main() -> int:
         asyncio.create_task(join_and_run(ctl, Path(data)))
     else:
         log.warning("Not on the site bus: put this floor's Luxeia set-up code in the add-on's configuration. Its flats keep running on their own")
+    # Home Assistant's own sign-in blocking, kept safe for the flats' screens (signin.py)
+    from .signin import SignIn
+
+    async def blocked(ip: str, count: int) -> None:
+        fid = ctl.screen_flat(ip)
+        where = f"flat {fid}'s screen" if fid else f"{ip}, an address on the building network"
+        if fid:
+            ctl.store.audit(fid, f"Home Assistant blocked this flat's screen after {count} wrong sign-ins typed on it", by="system")
+        ctl.tripwires.trip("sign_in", f"Floor {floor}'s Home Assistant blocked {where} after {count} wrong sign-ins", ip)
+        for f in list(ctl.flats):
+            ctl._refresh(f, ctl.clock())
+
+    # Its blocked addresses are in Home Assistant's folder (ip_bans.yaml), mapped into the add-on
+    ha_config = Path(os.environ.get("LUXEIA_HA_CONFIG", "/homeassistant"))
+    if ha_config.is_dir():
+        ctl.signin = SignIn(ha_config, Path(data), ha, ctl.clock, blocked, ctl.building.timezone)
+
+        def refresh_screens() -> None:
+            for f in list(ctl.flats):
+                if ctl.store.has_key(f, "screen"):
+                    ctl._refresh(f, ctl.clock())
+
+        asyncio.create_task(ctl.signin.run(refresh_screens))
+        asyncio.create_task(ctl.signin.keep_applying(ctl.sign_in_attempts))
+    else:
+        log.warning("Home Assistant's folder isn't in the add-on's view (%s), so its sign-in blocking can't be watched", ha_config)
     wait = 5
     while True:
         try:
             await ha.connect()
+            ctl.looked_again = False  # no report figures until the flats have been looked at again
             await ctl.load()
+            asyncio.create_task(ctl.look_again())
+            if ctl.signin:
+                # Each time Home Assistant is back: a change it's trying is confirmed, or one is due
+                asyncio.create_task(ctl.signin.apply(ctl.sign_in_attempts()))
             wait = 5
             while ha.connected.is_set():
                 await asyncio.sleep(1)
@@ -190,6 +222,15 @@ async def main() -> int:
         await ha.close()
         await asyncio.sleep(wait)
         wait = min(wait * 2, 60)
+
+
+def _sign_in_counts(ctl) -> dict:
+    """For Luxeia's health report: counts only, never an address."""
+    st = ctl.signin.status(ctl.screen_flat)
+    return {"state": st["state"], "attempts": st["attempts"], "blocked": len(st["blocked"]),
+            "screensBlocked": sum(1 for b in st["blocked"] if b["flat"]), "tried": len(st["tried"]),
+            # Why it couldn't be set by itself (plain words, never an address), for the admin page's card
+            **({"why": st["why"][:300]} if st["state"] in ("hand", "failing") and st["why"] else {})}
 
 
 REJOIN_AFTER = float(os.environ.get("LUXEIA_REJOIN_AFTER", 180))  # off the site bus this long (seconds): join again, keeping what it has

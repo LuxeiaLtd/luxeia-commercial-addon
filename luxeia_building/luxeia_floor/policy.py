@@ -13,9 +13,15 @@ from luxeia_site import Flat
 
 from . import rules
 
-TENANT = {"lights.set", "lights.all", "heating.set", "ventilation.boost", "ventilation.cancel_boost"}
+TENANT = {"lights.set", "lights.all", "heating.set", "ventilation.boost", "ventilation.cancel_boost",
+          "towel_rail.on", "towel_rail.more", "towel_rail.off",
+          "away.start", "away.end", "away.controls", "away.resume", "report"}
+# What a problem reported from the flat's screen can be about (the job's title says it)
+REPORTS = {"heating": "Heating", "water": "Water or a leak", "lights": "Lights", "air": "Fresh air",
+           "towel_rail": "Towel rail", "other": "Something else"}
 FACILITIES = TENANT | {"heating.override", "ventilation.override", "occupancy.set", "water.close", "water.reopen",
-                       "screen.pair", "screen.stop", "maintenance.start", "maintenance.end"}
+                       "screen.pair", "screen.stop", "maintenance.start", "maintenance.end",
+                       "ventilation.purge", "ventilation.cancel_purge", "ventilation.bypass"}
 ROLES = {"tenant": TENANT, "screen": TENANT, "facilities": FACILITIES}
 
 EMPTY = "This flat is empty."
@@ -39,7 +45,8 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
     tenant = role in ("tenant", "screen")
     if role == "tenant" and not rec.get("occupied"):
         return {}, [], EMPTY
-    if tenant and rules.in_maintenance(rec) and command in ("heating.set", "ventilation.boost", "ventilation.cancel_boost"):
+    if tenant and rules.in_maintenance(rec) and command in ("heating.set", "ventilation.boost", "ventilation.cancel_boost",
+                                                            "towel_rail.on", "towel_rail.more", "towel_rail.off"):
         return {}, [], MAINTENANCE
 
     if command == "lights.set":
@@ -81,6 +88,55 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
     if command == "ventilation.cancel_boost":
         return {"boost_until": 0}, [], ""
 
+    if command in ("towel_rail.on", "towel_rail.more"):
+        if not rec.get("occupied"):
+            return {}, [], "While the flat is empty, the towel rail is kept off."
+        if rules.away_holding(rec, now):
+            return {}, [], "You're away, so the towel rail is kept off. Tap Use the controls first."
+        t = settings.get("towel_rails") or {}
+        most = now + float(t.get("max_minutes", 180)) * 60
+        if command == "towel_rail.on":
+            until = now + float(t.get("minutes", 60)) * 60
+        else:
+            until = max(now, float(rec.get("towel_until") or 0)) + float(t.get("extend_minutes", 30)) * 60
+        return {"towel_until": min(until, most)}, [("towel", True)], ""
+
+    if command == "towel_rail.off":
+        return {"towel_until": 0}, [("towel", False)], ""
+
+    if command == "away.start":
+        if not rec.get("occupied"):
+            return {}, [], EMPTY
+        back = str(body.get("back") or "")
+        if len(back) != 10:
+            return {}, [], "Choose the day you're back."
+        return {}, [("away_start", back)], ""
+
+    if command == "away.end":
+        if not rec.get("away"):
+            return {}, [], ""
+        return {"away": None}, [], ""
+
+    if command == "away.controls":
+        if not rules.away_on(rec, now):
+            return {}, [], ""
+        minutes = float((settings.get("away") or {}).get("controls_minutes", 60))
+        return {"away": {**rec["away"], "controls_until": now + minutes * 60}}, [], ""
+
+    if command == "away.resume":
+        if not rules.away_on(rec, now):
+            return {}, [], ""
+        return {"away": {**rec["away"], "controls_until": 0}}, [("lights_all", False)], ""
+
+    if command == "report":
+        what = str(body.get("what") or "")
+        if what not in REPORTS:
+            return {}, [], "Choose what the problem is."
+        recent = [t for t in (rec.get("reports") or []) if now - t < 3600]
+        if len(recent) >= 3:
+            return {}, [], "Building management already have this flat's problems from the last hour. They'll be in touch."
+        return {}, [("report", what)], ""
+
     # Facilities only from here
     if command == "heating.override":
         if body.get("target") is None and body.get("max") is None:
@@ -102,6 +158,32 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
         if mode not in (flat.ventilation.get("modes") or {}):
             return {}, [], "That isn't one of this flat's ventilation modes."
         return {"ventilation_override": mode}, [], ""
+
+    if command == "ventilation.purge":
+        # A rapid air change (heat, odours, fumes) for a while, where the MVHR has a purge relay
+        if "purge" not in (flat.ventilation.get("modes") or {}):
+            return {}, [], "This flat's ventilation has no purge."
+        v = settings["ventilation"]
+        try:
+            minutes = int(body.get("minutes", v.get("purge_minutes", 20)))
+        except (TypeError, ValueError):
+            return {}, [], "Choose how long to purge for."
+        most = int(v.get("purge_max_minutes", 120))
+        if not 1 <= minutes <= most:
+            return {}, [], f"A purge can last up to {most} minutes."
+        return {"purge_until": now + minutes * 60}, [], ""
+
+    if command == "ventilation.cancel_purge":
+        return {"purge_until": 0}, [], ""
+
+    if command == "ventilation.bypass":
+        # The summer bypass: open, closed, or back to the building's setting (null)
+        if not isinstance(flat.ventilation.get("bypass"), int):
+            return {}, [], "This flat's ventilation has no summer bypass."
+        want = body.get("open")
+        if want not in (True, False, None):
+            return {}, [], "Say whether the bypass is open, closed, or left to the building."
+        return {"bypass_override": want}, [], ""
 
     if command == "occupancy.set":
         if not isinstance(body.get("occupied"), bool):

@@ -39,6 +39,9 @@ ALERT_NAMES = {
     "devices_offline": "Other devices not responding",
     "not_found": "Devices not set up",
     "maintenance_overdue": "Maintenance mode left on past its planned end",
+    "screen_sign_in": "Someone trying to sign in to Home Assistant on a flat's screen",
+    "screen_blocked": "A flat's screen blocked after wrong sign-ins on it",
+    "screen_away": "A flat's screen not connected",
 }
 
 DEFAULT_RULES: dict[str, dict] = {
@@ -55,6 +58,9 @@ DEFAULT_RULES: dict[str, dict] = {
     "welfare": {"send": True, "phones": ["all"], "critical": False, "delay": 0, "repeat": 0},
     # Someone may have forgotten it: a reminder every two hours until it's ended or extended
     "maintenance_overdue": {"send": True, "phones": ["all"], "critical": False, "delay": 0, "repeat": 120},
+    # Someone at a flat's screen trying Home Assistant passwords: worth a look before it's blocked
+    "screen_sign_in": {"send": True, "phones": ["all"], "critical": False, "delay": 0, "repeat": 0},
+    "screen_blocked": {"send": True, "phones": ["all"], "critical": False, "delay": 0, "repeat": 0},
 }
 OFF = {"send": False, "phones": ["all"], "critical": False, "delay": 0, "repeat": 0}
 

@@ -39,6 +39,18 @@ TEXT = {
     "devices_offline": ("amber", "Devices aren't responding", "Check their power.", ""),
     "maintenance_overdue": ("amber", "Still in maintenance mode, past its planned end",
                             "If the work is done, end maintenance mode on the flat's page so the building takes over again. If not, extend it.", ""),
+    # The flat's screen (signin.py, gateway.py): someone typing Home Assistant passwords on it,
+    # Home Assistant blocking it for that, or it not connected at all
+    "screen_sign_in": ("amber", "Someone tried to sign in to Home Assistant on the flat's screen",
+                       "The screen still works. Someone opened its settings and typed a Home Assistant address and a password. "
+                       "Check it shows the flat's page and speak to the tenant: after a few more wrong tries Home Assistant blocks it.", ""),
+    "screen_blocked": ("red", "The flat's screen was blocked after too many wrong sign-ins on it",
+                       "Someone typed wrong Home Assistant passwords on the screen, so Home Assistant blocked it. It carries on until it "
+                       "restarts, then can't open. Speak to the tenant, then press Let the screen back in: the floor's Home Assistant "
+                       "restarts (about a minute; the flats keep their leak protection).", ""),
+    "screen_away": ("amber", "The flat's screen isn't connected",
+                    "Check it has power and shows the flat's page. If its settings were changed, set its Home Assistant address back "
+                    "to the floor's screen page (the installer handbook says how), or set it up again from this page.", ""),
     "not_found": ("amber", "Devices aren't set up in Home Assistant", "Run the commissioning tool for this flat.", ""),
 }
 
@@ -54,7 +66,10 @@ def lasting(conditions: dict, key: str, active: bool, now: float, seconds: float
     return began if now - began >= seconds else None
 
 
-def evaluate(state: dict, rec: dict, settings: dict, conditions: dict, now: float, guard_running: bool | None = None) -> list[dict]:
+def evaluate(state: dict, rec: dict, settings: dict, conditions: dict, now: float, guard_running: bool | None = None,
+             screen: dict | None = None) -> list[dict]:
+    """`screen`: the flat's screen as the floor sees it (Controller.screen_facts): its address,
+    wrong sign-ins on it, a block, or since when it hasn't been connected."""
     a = settings["alerts"]
     found: dict[str, float] = {}
 
@@ -109,6 +124,14 @@ def evaluate(state: dict, rec: dict, settings: dict, conditions: dict, now: floa
     add("devices_offline", lasting(conditions, "devices_offline", state["offline"] > 0, now, a["offline_minutes"] * 60))
     if state.get("missing"):
         add("not_found", now)
+    sc = screen or {}
+    if sc.get("blocked"):
+        add("screen_blocked", sc["blocked"])
+    elif sc.get("tried"):
+        add("screen_sign_in", sc["tried"])
+    away = float(a.get("screen_away_minutes", 15) or 0) * 60
+    if away and sc.get("away_since") and now - sc["away_since"] >= away:
+        add("screen_away", sc["away_since"] + away)
     # Maintenance mode left on past its planned end: someone may have forgotten it
     mm = rec.get("maintenance") or {}
     if mm.get("until"):
@@ -131,5 +154,10 @@ def evaluate(state: dict, rec: dict, settings: dict, conditions: dict, now: floa
             text = f"{names[0]} reports a fault" if len(names) == 1 else f"{len(names)} heaters report a fault: {', '.join(names)}"
         if key == "not_found":
             text = f"{len(state['missing'])} device(s) not found in Home Assistant: {', '.join(state['missing'])}"
-        out.append({"id": key, "level": level, "since": since, "text": text, "do": do, "tenant": tenant})
+        item = {"id": key, "level": level, "since": since, "text": text, "do": do, "tenant": tenant}
+        if key in ("screen_blocked", "screen_sign_in") and sc.get("address"):
+            item["address"] = sc["address"]  # what Let the screen back in sends
+            if key == "screen_sign_in" and sc.get("count"):
+                item["text"] = f"Someone tried to sign in to Home Assistant on the flat's screen ({sc['count']} wrong {'try' if sc['count'] == 1 else 'tries'})"
+        out.append(item)
     return sorted(out, key=lambda x: (ORDER[x["level"]], x["since"]))

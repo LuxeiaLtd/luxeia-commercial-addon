@@ -10,7 +10,7 @@ const SEEN_STORE = 'luxeia_tenant_seen';  // messages read on this phone (the bu
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const deg = (v) => (v == null ? '–' : `${Number(v).toFixed(Number.isInteger(Number(v)) ? 0 : 1)}°`);
-const MODE_NAMES = { background: 'Low', normal: 'Normal', boost: 'Boost' };
+const MODE_NAMES = { background: 'Low', normal: 'Normal', boost: 'Boost', purge: 'Purge' };
 const ICONS = {
   light: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.45 1 1.15 1 1.9v.2h5v-.2c0-.75.4-1.45 1-1.9A6 6 0 0 0 12 3Z"/></svg>',
   alert: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 21 19.5H3Z"/><path d="M12 10v4.5"/><circle cx="12" cy="17" r="0.6"/></svg>',
@@ -188,6 +188,7 @@ async function tapBoost() {
   if (!v) return;
   if (!v.online) { toast("The ventilation isn't responding right now."); return; }
   if (v.override) { toast('Building management have set your ventilation for now.'); return; }
+  if (v.purge_until && v.mode === 'purge') { toast('Building management are clearing the air for a few minutes. Boost works again after.'); return; }
   s.boost = true;
   render();
   await send(v.boost_until ? 'ventilation.cancel_boost' : 'ventilation.boost');
@@ -271,10 +272,11 @@ function homePage() {
   const v = f.ventilation;
   if (v) {
     const left = v.boost_until ? Math.max(1, Math.ceil((v.boost_until * 1000 - now().getTime()) / 60000)) : 0;
-    const mode = !v.online ? 'Not responding' : v.override ? `${MODE_NAMES[v.mode] || 'Set'} · set by building management` : left ? `Boosting · ${left} min left` : (MODE_NAMES[v.mode] || '–');
+    const purging = Boolean(v.purge_until) && v.mode === 'purge';
+    const mode = !v.online ? 'Not responding' : v.override ? `${MODE_NAMES[v.mode] || 'Set'} · set by building management` : purging ? 'Clearing the air · building management' : left ? `Boosting · ${left} min left` : (MODE_NAMES[v.mode] || '–');
     cards.push(`<section class="card" aria-labelledby="h-air"><h2 id="h-air">Ventilation</h2>
       <div class="row"><span class="row__value">${esc(mode)}</span></div>
-      <button type="button" class="button button--gold button--wide${left ? ' is-active' : ''}${s.boost ? ' is-pending' : ''}" data-act="boost" aria-disabled="${!v.online || !!v.override}">${left ? 'Stop boost' : `Boost for ${esc(String(v.boost_minutes || 30))} min`}</button></section>`);
+      <button type="button" class="button button--gold button--wide${left ? ' is-active' : ''}${s.boost ? ' is-pending' : ''}" data-act="boost" aria-disabled="${!v.online || !!v.override || purging}">${left ? 'Stop boost' : `Boost for ${esc(String(v.boost_minutes || 30))} min`}</button></section>`);
   }
   const w = f.water;
   if (w && w.valve != null) {

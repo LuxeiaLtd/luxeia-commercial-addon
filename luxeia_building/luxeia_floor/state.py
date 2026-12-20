@@ -133,13 +133,32 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
         # The heater's reading, unless it's out from the room's (then the room's, as the floor does)
         current = temp if (own is None or rules.heater_by_room(own, temp, settings)) else own
         actions = [a["hvac_action"] for a in attrs if "hvac_action" in a]
+        # Each heater as it really is (what it's set to can differ from the flat's temperature: worked
+        # from the room's reading, it's held at standby while the room is warm enough), for facilities
+        heater_list = [{"name": (a.get("friendly_name") or "Heater"), "set": a.get("temperature"), "reads": a.get("current_temperature"),
+                        "mode": _st(states, c).get("state"), "online": available(states, c),
+                        "by_room": rules.heater_by_room(a.get("current_temperature"), temp, settings)}
+                       for c, a in zip(heaters, attrs)]
         heating_on = ("heating" in actions) if actions else None
         heating_online = any(available(states, c) for c in heaters)
     else:
         current = temp
         heating_on = _on(states, fe.heating_switch)
         heating_online = available(states, fe.heating_switch)
+        heater_list = []
 
+    rails = towel_rails(fe, states, settings)
+    rail_attrs = [(_st(states, c).get("attributes") or {}) for c in rails]
+    tr = settings.get("towel_rails") or {}
+    towel = None if not rails else {
+        # One control for the flat's towel rails (usually one): on if any is, its own reading
+        "on": any(_st(states, c).get("state") not in ("off",) + GONE for c in rails) if any(available(states, c) for c in rails) else None,
+        "reads": next((round(float(a["current_temperature"]), 1) for a in rail_attrs if a.get("current_temperature") is not None), None),
+        "until": rec.get("towel_until") if float(rec.get("towel_until") or 0) > now else None,
+        "minutes": int(tr.get("minutes", 60)), "more": int(tr.get("extend_minutes", 30)),
+        "online": any(available(states, c) for c in rails),
+    }
+    away = rec.get("away") if rules.away_on(rec, now) else None
     relays = [bool(_on(states, e)) for e in fe.ventilation]
     vent_online = bool(fe.ventilation) and all(available(states, e) for e in fe.ventilation)
     lk = {**leak.new_state(), **(rec.get("leak") or {})}
@@ -163,22 +182,36 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
         ],
         "heating": None if not kind else {
             "current": current,
-            "target": rules.heating_target(rec, settings, fx),
+            "target": rules.heating_target(rec, settings, fx, now),
             "heating": heating_on,
             "min": lo,
             "max": hi,
             "step": settings["heating"]["step"],
             "override": ov_h,
             "online": heating_online,
+            **({"heaters": heater_list} if heater_list else {}),
         },
+        "towel_rail": towel,
+        # Going away (docs/flat-rules.md): until when, and whether the controls are in use just now
+        "away": None if not away else {"back": away.get("back"), "warm_from": away.get("warm_from"),
+                                       "controls_until": away.get("controls_until") if float(away.get("controls_until") or 0) > now else None,
+                                       "since": away.get("since"), "by": away.get("by", "")},
         "ventilation": None if not fe.ventilation else {
             "mode": rules.mode_from_relays(relays, flat.ventilation) if vent_online else None,
             "modes": list((flat.ventilation.get("modes") or {}).keys()),
             "boost_until": rec.get("boost_until") if rec.get("boost_until", 0) > now else None,
             # How long a boost lasts in this building (a setting), so the button says so
             "boost_minutes": int((settings.get("ventilation") or {}).get("boost_minutes") or 30),
+            "purge_until": rec.get("purge_until") if rec.get("purge_until", 0) > now else None,
+            "purge_minutes": int((settings.get("ventilation") or {}).get("purge_minutes") or 20),
             "override": ov_v,
             "online": vent_online,
+            # The summer bypass relay, where the MVHR has one: open or not, and who decides
+            # ("open"/"closed" by building management, "auto" by the room's temperature, or "unit")
+            **({"bypass": {"open": bool(relays[flat.ventilation["bypass"]]) if vent_online else None,
+                           "set": ("open" if rec.get("bypass_override") is True else "closed" if rec.get("bypass_override") is False
+                                   else "auto" if float((settings.get("ventilation") or {}).get("bypass_above") or 0) > 0 else "unit")}}
+               if isinstance(flat.ventilation.get("bypass"), int) and flat.ventilation["bypass"] < len(relays) else {}),
         },
         "water": None if not has_water else {
             # None: no valve (a flat can have a leak sensor or a meter without one)
@@ -209,7 +242,8 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
     }
 
 
-TENANT_FIELDS = ("flat", "occupied", "lights", "heating", "ventilation", "water", "environment", "power", "alerts", "messages")
+TENANT_FIELDS = ("flat", "occupied", "lights", "heating", "towel_rail", "away", "ventilation", "water", "environment", "power",
+                 "alerts", "messages", "app")
 
 
 def tenant_view(state: dict) -> dict:
@@ -219,4 +253,6 @@ def tenant_view(state: dict) -> dict:
     out["water"] = {k: w[k] for k in ("valve", "leak", "latched")} if w and (w.get("valve") is not None or w.get("sensor")) else None
     out["alerts"] = [{"id": a["id"], "level": a["level"], "text": a["tenant"]} for a in state.get("alerts", []) if a.get("tenant")]
     out["environment"] = {k: v for k, v in (state.get("environment") or {}).items() if k != "presence"}
+    if out.get("heating"):
+        out["heating"] = {k: v for k, v in out["heating"].items() if k != "heaters"}
     return out

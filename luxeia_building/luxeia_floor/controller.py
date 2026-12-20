@@ -5,6 +5,7 @@ Assistant, applies the rules and leak protection, and runs commands
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import copy
 import json
 import logging
@@ -20,7 +21,7 @@ from luxeia_site import settings as site_settings
 from . import alerts, leak, policy, rules
 from .ha import HA, HAError
 from .mapping import FlatEntities, map_floor
-from .state import available, flat_state, heating_kind, parse_time, room_heaters, room_reading, tenant_view, towel_rails
+from .state import GONE, available, flat_state, heating_kind, parse_time, room_heaters, room_reading, tenant_view, towel_rails
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -51,7 +52,7 @@ def leak_automation(flat: str, moisture: str, valve: str) -> dict:
     }
 
 
-MODE_NAMES = {"background": "Low", "normal": "Normal", "boost": "Boost"}
+MODE_NAMES = {"background": "Low", "normal": "Normal", "boost": "Boost", "purge": "Purge"}
 
 
 def _deg(v) -> str:
@@ -92,6 +93,20 @@ def describe(command: str, changes: dict, body: dict, flat) -> str:
         return "Ventilation boosted"
     if command == "ventilation.cancel_boost":
         return "Ventilation boost stopped"
+    if command == "ventilation.purge" and changes.get("purge_until"):
+        return f"Ventilation purge started for {body['minutes']} minutes" if body.get("minutes") else "Ventilation purge started"
+    if command == "ventilation.cancel_purge":
+        return "Ventilation purge stopped"
+    if command == "ventilation.bypass":
+        ov = changes.get("bypass_override")
+        return ("Summer bypass set to open by building management" if ov is True else "Summer bypass set to closed by building management"
+                if ov is False else "Summer bypass handed back to the building's setting")
+    if command == "away.end" and "away" in changes:
+        return "Going away ended: the flat is back to its usual settings"
+    if command == "away.controls" and changes.get("away"):
+        return "The controls opened while away: the away settings are held off for a while"
+    if command == "away.resume" and changes.get("away"):
+        return "Back to the away settings"
     if command == "screen.pair":
         return "Screen set up"
     if command == "screen.stop":
@@ -107,6 +122,30 @@ def describe(command: str, changes: dict, body: dict, flat) -> str:
     return ""
 
 
+def _who_word(role: str) -> str:
+    return {"screen": "the flat's screen", "tenant": "the tenant's phone"}.get(role, "building management")
+
+
+def _day_words(iso: str | None) -> str:
+    from datetime import date
+
+    try:
+        d = date.fromisoformat(str(iso))
+    except ValueError:
+        return str(iso or "")
+    return f"{d.strftime('%A')} {d.day} {d.strftime('%B')}"
+
+
+def _when(iso: str, default: float) -> float:
+    """An ISO time (Home Assistant's) as seconds; `default` if it can't be read."""
+    from datetime import datetime
+
+    try:
+        return datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return default
+
+
 def _hours(body: dict, total: float) -> str:
     try:
         h = float(body.get("hours"))
@@ -118,7 +157,7 @@ def _hours(body: dict, total: float) -> str:
 def _controlled(fe) -> set[str]:
     """The devices the floor keeps at the building's setting: heaters, towel rails, a heating relay
     and the ventilation relays."""
-    return {e for e in [*fe.climates, fe.climate, fe.heating_switch, *fe.ventilation] if e}
+    return {e for e in [*fe.climates, fe.climate, fe.heating_switch, *fe.ventilation, *getattr(fe, "child_locks", {})] if e}
 
 
 def _setting(st: dict | None) -> tuple:
@@ -135,10 +174,15 @@ def _num_or(v, default):
         return default
 
 
-def _who_changed(st: dict | None) -> str:
+def _who_changed(st: dict | None, own_users: set | frozenset = frozenset()) -> str:
     """Who changed a device, from Home Assistant's context for the change (the floor's own changes
-    are told apart before this, by what it sent)."""
+    are told apart before this, by what it sent). Home Assistant stamps a device's next change with
+    the context of the last command it was sent for a few seconds, so a change on the device itself
+    just after the floor set it carries the floor's own account (`own_users`): that isn't someone in
+    Home Assistant (the owner's panel heater, 20 December 2026)."""
     ctx = (st or {}).get("context") or {}
+    if ctx.get("user_id") and ctx["user_id"] in own_users:
+        return "on the device itself or its own app"
     if ctx.get("parent_id"):
         return "by a Home Assistant automation or script"
     if ctx.get("user_id"):
@@ -193,6 +237,14 @@ class Controller:
         # back changes made by hand" is off), and which of the building's own policies apply
         self._said: dict[str, object] = {}
         self._hand: dict[str, str] = {}
+        # The accounts the floor's own commands arrive in Home Assistant as (from each command's
+        # answer), and devices to set again even if they look right: back after a power cut or
+        # dropping off the network ("back"), or the regular check (heating.reassert_minutes)
+        self._own_users: set[str] = set()
+        self._force: dict[str, str] = {}
+        self._reasserted = 0.0
+        self._soon_tasks: dict[str, asyncio.Task] = {}
+        self.looked_again = True  # False from each connection until the first second look (look_again)
         self._held: dict[str, object] = {}
         self._pol_active: dict[str, set[str]] = {}
         self.ha_ok = False
@@ -203,6 +255,12 @@ class Controller:
         # Messages to tenants from facilities (docs/messages.md), kept so a restart
         # or the site NUC being away doesn't lose them
         self.messages: list[dict] = self.store.read_json("messages.json", [])
+        # Each flat's screen as the gateway sees it: {flat: {"address", "last"}} kept, and how many
+        # connections it has open now; with Home Assistant's sign-ins (signin.py, set by __main__)
+        self.screens: dict[str, dict] = self.store.read_json("screens.json", {})
+        self.screens_open: dict[str, int] = {}
+        self.started = self.clock()
+        self.signin = None
         for fid in self.flats:
             rec = self.store.flats.setdefault(fid, rules.new_flat_record(self.settings))
             rec.setdefault("leak", leak.new_state())
@@ -286,12 +344,18 @@ class Controller:
                 flats_changed = False
             entities = map_floor(self.building, self.floor, devices, ents, snapshot)
             signature = json.dumps([self.found.summary() if self.found else None,
-                                    {fid: sorted(fe.all_entities()) for fid, fe in entities.items()}], sort_keys=True)
+                                    # what each entity was taken to be, not only which there are: a second look
+                                    # after Home Assistant restarts can find a leak sensor or meter the first missed
+                                    {fid: dataclasses.asdict(fe) for fid, fe in entities.items()}], sort_keys=True, default=str)
             if only_if_changed and signature == self._signature:
                 return
             self._signature = signature
             self.states = snapshot
             self.entities = entities
+            for fid, fe in entities.items():
+                # The MVHR's relays as Home Assistant names them (Boost, Purge, Bypass), in place of the template's
+                if fe.vent and fid in self.flats and self.flats[fid].ventilation != fe.vent:
+                    self.flats[fid] = dataclasses.replace(self.flats[fid], ventilation=fe.vent)
             self.owner = {e: fid for fid, fe in self.entities.items() for e in fe.all_entities()}
         finally:
             self._loading = False
@@ -379,13 +443,25 @@ class Controller:
             await self._leak(fid, {"type": "moisture", "wet": new["state"] == "on"}, now)
         elif entity_id == fe.valve and new:
             await self._leak(fid, {"type": "valve", "state": new.get("state", "")}, now)
+        elif (new and entity_id in _controlled(fe) and (old or {}).get("state") in GONE and new.get("state") not in GONE
+              and (entity_id in fe.climates or entity_id in fe.child_locks)):
+            # A heater (or its buttons' lock) back after a power cut or dropping off the network: what it
+            # says it's set to can't be trusted (the owner's panel heater was changed while it started up,
+            # and kept it), so the building's setting is sent again whatever it reports
+            # Done shortly after, once per flat, outside the event queue: after Home Assistant restarts
+            # every heater comes back at once, and a leak sensor's event must never wait behind them
+            self._force[entity_id] = "back"
+            for k in (entity_id, entity_id + "#mode"):
+                self._sent.pop(k, None)
+                self._said.pop(k, None)
+            self._soon(fid)
         elif new and entity_id in _controlled(fe) and _setting(old) != _setting(new) and not self._ours(entity_id, old, new, now):
             # Someone changed a device the building sets (on the device, its own app, Home
             # Assistant or an automation of its own). With the policy "Put back changes made by
             # hand" on (the default) the building's setting goes back at once, not at the next
             # resend; off, the change is left until the building's own setting next changes. Our
             # own change arriving is told apart by what we sent, so this can't go round in circles
-            self._hand[entity_id] = _who_changed(new)
+            self._hand[entity_id] = _who_changed(new, self._own_users)
             self._sent.pop(entity_id, None)
             self._sent.pop(entity_id + "#mode", None)
             if not rules.policy_on(self.settings, "put_back"):
@@ -498,12 +574,106 @@ class Controller:
     # --- the regular check ------------------------------------------------------
     async def tick(self) -> None:
         now = self.clock()
+        every = float((self.settings.get("heating") or {}).get("reassert_minutes") or 15) * 60
+        if now - self._reasserted >= every:
+            # Every heater set again even if it looks right: a heater can hold something its state in
+            # Home Assistant doesn't show (changed while it started up, or a report that got lost)
+            self._reasserted = now
+            for fe in self.entities.values():
+                for c in fe.climates:
+                    self._force.setdefault(c, "again")
+                for c in fe.child_locks:
+                    self._force.setdefault(c, "again")
         for fid in self.flats:
             if fid not in self.entities:
                 continue
+            await self._timers(fid, now)
             await self._leak(fid, {"type": "tick"}, now)
             await self._reconcile(fid, now)
             self._refresh(fid, now)
+
+    async def _timers(self, fid: str, now: float) -> None:
+        """Ends what was set to end: a towel rail's timer, "Use the controls" while away (the away
+        settings come back, lights off again), and going away itself once the heating is to come back
+        for the tenant's return."""
+        rec = self.store.flats[fid]
+        changed = False
+        if rec.get("towel_until") and float(rec["towel_until"]) <= now:
+            rec["towel_until"] = 0
+            changed = True
+        a = rec.get("away")
+        if a and now >= float(a.get("warm_from") or 0):
+            rec["away"] = None
+            changed = True
+            self.store.audit(fid, f"Going away ended: the heating comes back now, ready for the tenant's return on {_day_words(a.get('back'))}", by="system")
+        elif a and a.get("controls_until") and float(a["controls_until"]) <= now:
+            rec["away"] = {**a, "controls_until": 0}
+            changed = True
+            self.store.audit(fid, "Back to the away settings: the controls were opened from the away screen, and their time is up", by="system")
+            await self._lights_off(fid, "the tenant is away and the controls' time is up")
+        if changed:
+            self.store.save()
+
+    async def _lights_off(self, fid: str, why: str) -> None:
+        fe = self.entities.get(fid)
+        if not fe:
+            return
+        any_on = False
+        for c, eid in enumerate(fe.lights):
+            if (self.states.get(eid) or {}).get("state") == "on":
+                any_on = True
+                await self._light(fid, c, False)
+        if any_on:
+            self.store.audit(fid, f"Lights switched off: {why}", by="system")
+
+    async def look_again(self, delays: tuple = (20, 60, 120, 240)) -> None:
+        """After Home Assistant (re)connects, maps the flats again a little later. What a sensor is (a
+        leak sensor, an energy meter) is only in its live state, not the registry list, and just after
+        Home Assistant starts some states aren't back yet: mapped then, a flat could miss its leak
+        sensor or meters until the registry next changed (found on the replica, 20 December 2026).
+        Applied only if what's found changed."""
+        self.looked_again = False
+        missing_before = None
+        for i, d in enumerate(delays):
+            await asyncio.sleep(d)
+            if not self.ha.connected.is_set():
+                return
+            before = self._signature
+            try:
+                await self.load(only_if_changed=True)
+            except Exception:  # noqa: BLE001  (tried again at the next look, or the next connection)
+                log.exception("looking at the flats again after connecting went wrong")
+                continue
+            # Every part of every device back, not just one: a meter whose power reading is back
+            # before its energy one gave a day's figures a third short (the replica, 20 December 2026).
+            # But a building always has a device or two offline: the same parts missing at two looks
+            # in a row are really offline, so it's settled then rather than only at the last look
+            missing = {e for fe in self.entities.values() for dv in fe.devices.values() for e in dv["entities"]
+                       if not available(self.states, e)}
+            settled = self._signature == before and (not missing or missing == missing_before)
+            missing_before = missing
+            if settled or i == len(delays) - 1:
+                # Nothing new found, and every device has reported back or is really offline (or the
+                # last look): reports can be given (bus._history_not_ready)
+                self.looked_again = True
+                return
+
+    def _soon(self, fid: str, delay: float = 2.0) -> None:
+        """Reconciles a flat a moment from now, once however often it's asked meanwhile, in its own
+        task (never inside Home Assistant's event handling, where a leak sensor's event would wait)."""
+        if fid in self._soon_tasks and not self._soon_tasks[fid].done():
+            return
+
+        async def later():
+            await asyncio.sleep(delay)
+            try:
+                if self.ha.connected.is_set():
+                    await self._reconcile(fid, self.clock())
+                    self._refresh(fid, self.clock())
+            except Exception:  # noqa: BLE001  (the next tick tries again)
+                log.exception("flat %s: setting its devices again went wrong", fid)
+
+        self._soon_tasks[fid] = asyncio.create_task(later())
 
     def _ours(self, entity_id: str, old: dict | None, new: dict, now: float) -> bool:
         """Whether a device's change is the floor's own, arriving: each part that changed (on/off
@@ -544,9 +714,13 @@ class Controller:
         if fid and said:
             self._say(fid, entity, value, said, why, self._hand.get(entity.split("#")[0], ""))
         try:
-            await coro_factory()
+            answer = await coro_factory()
         except HAError as e:
             log.warning("%s %s failed: %s", entity, value, e)
+            return
+        user = ((answer or {}).get("context") or {}).get("user_id") if isinstance(answer, dict) else None
+        if user:
+            self._own_users.add(user)
 
     def _say(self, fid: str, key: str, value: object, said: str, why: str, hand: str = "") -> None:
         """Logs a setting the floor sends by itself, with why: once per change (a resend of the same
@@ -613,7 +787,7 @@ class Controller:
             return
         fx = self.effects(fid, now)
         # Heating
-        target, why = rules.heating_why(rec, self.settings, fx)
+        target, why = rules.heating_why(rec, self.settings, fx, now)
         kind = heating_kind(flat, fe, self.states, self.settings)
         if kind == "climate":
             # Every room heater to the flat's temperature: from the room's own reading (the room
@@ -628,44 +802,69 @@ class Controller:
                 name = _name(self.states, c, "The heater")
                 if self._hold(c, ("heat", target), fid, name):
                     continue
+                forced = self._force.pop(c, None)
+                back = "it came back after a power cut or dropping off the network, and what it's set to can't be trusted, so it's set again. " if forced == "back" else ""
                 modes = a.get("hvac_modes") or ["heat"]
-                if st.get("state") != "heat" and "heat" in modes:
+                if (st.get("state") != "heat" or forced) and "heat" in modes:
                     # Off, or on its own programme ("auto"): the building sets it
                     await self._send((c + "#mode", "heat"), lambda c=c: self.ha.call("climate", "set_hvac_mode", c, hvac_mode="heat"),
                                      fid, f"{name} switched to heating",
-                                     f"it was {'off' if st.get('state') == 'off' else 'on its own programme'}, and the flat is to be {target:g}°: {why}")
+                                     back + (f"it was {'off' if st.get('state') == 'off' else 'on its own programme'}, and " if st.get("state") != "heat" else "")
+                                     + f"the flat is to be {target:g}°: {why}")
                 want, how = target, f"the flat is to be {target:g}°: {why}"
                 if rules.heater_by_room(_num_or(a.get("current_temperature"), None), room, self.settings):
                     lo, hi = _num_or(a.get("min_temp"), 5.0), _num_or(a.get("max_temp"), 35.0)
                     calling = _num_or(a.get("temperature"), lo) > lo
+                    standby = _num_or((self.settings.get("heating") or {}).get("standby"), 7.0)
+                    calling = _num_or(a.get("temperature"), lo) > max(lo, standby)
                     want = rules.room_heater_setpoint(room, target, calling, age, _num_or(a.get("current_temperature"), None),
-                                                      lo, hi, _num_or(a.get("target_temp_step"), 1.0) or 1.0)
+                                                      lo, hi, _num_or(a.get("target_temp_step"), 1.0) or 1.0, standby=standby)
                     own = _num_or(a.get("current_temperature"), None)
                     if room is None or age > rules.RELAY_MAX_BLIND_SECONDS:
                         how = f"the flat is to be {target:g}° ({why}), and with no fresh room reading the heater's own thermostat keeps it"
-                    elif want <= lo:
-                        how = (f"the room is {room:g}°, warm enough for the flat's {target:g}°, so it's set to its lowest ({why}). It's worked from the room's reading"
+                    elif want <= max(lo, standby):
+                        how = (f"the room is {room:g}°, warm enough for the flat's {target:g}°, so it waits at {want:g}° until the room needs heat ({why}). It's worked from the room's reading"
                                + (f" as its own thermometer reads {own:g}°" if own is not None else ""))
                     else:
                         how = (f"the room is {room:g}°, below the flat's {target:g}°, so it's asked for a few degrees more than it reads to make it heat ({why}). It's worked from the room's reading"
                                + (f" as its own thermometer reads {own:g}°" if own is not None else ""))
-                if a.get("temperature") != want:
+                if a.get("temperature") != want or forced:
                     await self._send((c, want), lambda c=c, w=want: self.ha.call("climate", "set_temperature", c, temperature=w),
-                                     fid, f"{name} set to {want:g}°", how)
-        # Towel rails are left to their own controls, and switched off in an empty flat
-        rails_off = ""
-        if fx.get("towel_rails"):
-            rails_off = f"the building's policy “{fx['towel_rails']}”"
-        elif not rec.get("occupied") and rules.policy_on(self.settings, "void_towel_rails_off"):
-            rails_off = "the flat is empty (the policy “Keep towel rails off in an empty flat”)"
-        if rails_off:
+                                     fid, f"{name} set to {want:g}°", back + how)
+        # Heaters' own buttons locked (their child lock), so nobody changes them at the heater: a
+        # policy, on unless switched off
+        if rules.policy_on(self.settings, "heater_child_lock"):
+            for lk_e, hname in fe.child_locks.items():
+                if not available(self.states, lk_e):
+                    continue
+                forced = self._force.pop(lk_e, None)
+                dom = lk_e.split(".")[0]
+                locked = self.states[lk_e].get("state") in ("locked", "on")
+                if (not locked or forced) and not self._hold(lk_e, "locked", fid, f"{hname}'s child lock"):
+                    value = "locked" if dom == "lock" else "on"
+                    await self._send((lk_e, value), lambda e=lk_e, d=dom: self.ha.call(d, "lock" if d == "lock" else "turn_on", e),
+                                     fid, f"{hname}'s own buttons locked (its child lock)",
+                                     ("it came back after a power cut or dropping off the network, so it's locked again. " if forced == "back" else "")
+                                     + "the policy “Lock heaters' own buttons” is on, so nobody changes the heater at the heater")
+        # Towel rails: on while their timer from the flat's screen runs, else off (the policy "Towel
+        # rails run on a timer"), always off in an empty flat or while the tenant is away
+        rail, rail_why = rules.towel_why(rec, self.settings, now, fx)
+        if rail == "on" and rec.get("towel_until"):
+            rail_why += f" until {_clock_words(rec['towel_until'], self.building.timezone)}"
+        if rail:
             for c in towel_rails(fe, self.states, self.settings):
-                if available(self.states, c) and self.states[c].get("state") not in ("off",):
-                    name = _name(self.states, c, "The towel rail")
-                    if self._hold(c, ("off", rails_off), fid, name):
-                        continue
+                if not available(self.states, c):
+                    continue
+                st = self.states[c]
+                name = _name(self.states, c, "The towel rail")
+                forced = self._force.pop(c, None) is not None
+                if rail == "off" and (st.get("state") != "off" or forced) and not self._hold(c, ("off", rail_why), fid, name):
                     await self._send((c + "#mode", "off"), lambda c=c: self.ha.call("climate", "set_hvac_mode", c, hvac_mode="off"),
-                                     fid, f"{name} switched off", rails_off)
+                                     fid, f"{name} switched off", rail_why)
+                elif rail == "on" and (st.get("state") == "off" or forced) and not self._hold(c, ("on", rail_why), fid, name):
+                    mode = "heat" if "heat" in ((st.get("attributes") or {}).get("hvac_modes") or ["heat"]) else ((st.get("attributes") or {}).get("hvac_modes") or ["heat"])[0]
+                    await self._send((c + "#mode", mode), lambda c=c, m=mode: self.ha.call("climate", "set_hvac_mode", c, hvac_mode=m),
+                                     fid, f"{name} switched on", rail_why)
         if kind == "relay" and available(self.states, fe.heating_switch):
             t = self.states.get(fe.temperature) or {}
             try:
@@ -685,13 +884,19 @@ class Controller:
                     how = f"the room is {current:g}°, warm enough for the flat's {target:g}° ({why})"
                 await self._send((fe.heating_switch, svc), lambda: self.ha.call("switch", svc, fe.heating_switch),
                                  fid, "Heating switched on" if want else "Heating switched off", how)
-        # Ventilation: off before on, so two relays are never on together
+        # Ventilation: off before on, so two of its mode relays are never on together. The summer
+        # bypass relay, where it has one, is its own setting beside the mode (rules.bypass_why)
         if len(fe.ventilation) == 3 and all(available(self.states, e) for e in fe.ventilation):
-            mode, vwhy = rules.ventilation_why(rec, flat.ventilation, now, self.settings, fx)
-            if rec.get("boost_until", 0) > now and mode == "boost" and vwhy.endswith("is running"):
-                vwhy += f" until {_clock_words(rec['boost_until'], self.building.timezone)}"
-            want = rules.relays_for(mode, flat.ventilation)
+            vent = flat.ventilation
+            mode, vwhy = rules.ventilation_why(rec, vent, now, self.settings, fx)
+            for key in ("boost", "purge"):
+                if rec.get(f"{key}_until", 0) > now and mode == key and vwhy.endswith("is running"):
+                    vwhy += f" until {_clock_words(rec[f'{key}_until'], self.building.timezone)}"
             have = [self.states[e].get("state") == "on" for e in fe.ventilation]
+            bidx = vent.get("bypass") if isinstance(vent.get("bypass"), int) and 0 <= vent["bypass"] < 3 else None
+            room, _ = room_reading(fe, self.states)
+            bypass, bwhy = rules.bypass_why(rec, vent, room, bool(have[bidx]) if bidx is not None else False, self.settings, fx)
+            want = rules.relays_for(mode, vent, bypass=bypass, have=have)
             held = next((e for e in fe.ventilation if e in self._held), None)
             if held:
                 # One change by hand holds the whole ventilation (its three relays are one setting)
@@ -699,10 +904,14 @@ class Controller:
                     if e != held:
                         self._held.pop(e, None)
             if want != have and not (held and self._hold(held, mode, fid, "The ventilation")):
-                idx = (flat.ventilation.get("modes") or {}).get(mode)
-                said = f"Ventilation set to {MODE_NAMES.get(mode, mode)}" + (f" (relay {idx + 1} on)" if idx is not None else " (no relay on)")
                 hand = next((self._hand[e] for e in fe.ventilation if e in self._hand), "")
-                self._say(fid, fid + "#ventilation", mode, said, vwhy, hand)
+                if [w for i, w in enumerate(want) if i != bidx] != [h for i, h in enumerate(have) if i != bidx]:
+                    idx = (vent.get("modes") or {}).get(mode)
+                    said = f"Ventilation set to {MODE_NAMES.get(mode, mode)}" + (f" (relay {idx + 1} on)" if idx is not None else " (boost and purge relays off)" if vent.get("named") else " (no relay on)")
+                    self._say(fid, fid + "#ventilation", mode, said, vwhy, hand)
+                if bidx is not None and want[bidx] != have[bidx]:
+                    self._say(fid, fid + "#bypass", want[bidx], f"Summer bypass {'opened' if want[bidx] else 'closed'} (relay {bidx + 1} {'on' if want[bidx] else 'off'})",
+                              bwhy or "it's the building's setting", hand)
                 for e, w, h in zip(fe.ventilation, want, have):
                     if h and not w:
                         await self._send((e, "off"), lambda e=e: self.ha.call("switch", "turn_off", e))
@@ -719,7 +928,10 @@ class Controller:
         st = flat_state(self.flats[fid], self.entities[fid], self.states, rec, self.settings, now, fx)
         self._note_life(rec, st, now)
         st["messages"] = self.messages_for(fid, now)
-        st["alerts"] = alerts.evaluate(st, rec, self.settings, self.conditions[fid], now, self.guard_running.get(fid))
+        # The students' phone app's address (the site controller's, from its settings), for the screen's QR
+        st["app"] = getattr(self, "app_link", "") or ""
+        st["alerts"] = alerts.evaluate(st, rec, self.settings, self.conditions[fid], now, self.guard_running.get(fid),
+                                       self.screen_facts(fid, now))
         if not self.ha_ok:
             st["stale"] = True
         if json.dumps(st, sort_keys=True) != json.dumps(self.views.get(fid), sort_keys=True):
@@ -778,8 +990,65 @@ class Controller:
             self._held.clear()
         self.store.write_json("settings.json", changes or {})
         log.info("settings changed by %s: %s", by, json.dumps(changes, sort_keys=True))
+        if self.signin and self.signin.attempts != self.sign_in_attempts():
+            asyncio.create_task(self.signin.apply(self.sign_in_attempts()))
         await self.tick()
         return []
+
+    # --- the flats' screens: connected, and Home Assistant's sign-ins from them ---------------
+    def screen_open(self, fid: str, address: str) -> None:
+        """A flat's screen connected to the gateway, from this address."""
+        self.screens_open[fid] = self.screens_open.get(fid, 0) + 1
+        was = self.screens.get(fid) or {}
+        self.screens[fid] = {"address": address or was.get("address", ""), "last": self.clock()}
+        if was.get("address") != self.screens[fid]["address"]:
+            self.store.write_json("screens.json", self.screens)
+        self._refresh(fid, self.clock())
+
+    def screen_closed(self, fid: str) -> None:
+        self.screens_open[fid] = max(0, self.screens_open.get(fid, 0) - 1)
+        if fid in self.screens:
+            self.screens[fid]["last"] = self.clock()
+            self.store.write_json("screens.json", self.screens)
+        self._refresh(fid, self.clock())
+
+    def sign_in_attempts(self) -> int:
+        try:
+            return int((self.settings.get("security") or {}).get("sign_in_attempts", 10) or 0)
+        except (TypeError, ValueError):
+            return 10
+
+    def screen_flat(self, address: str) -> str:
+        """The flat whose screen was last seen at this address ('' if none)."""
+        best, at = "", -1.0
+        for fid, s in self.screens.items():
+            if address and s.get("address") == address and fid in self.flats and s.get("last", 0) > at:
+                best, at = fid, s.get("last", 0)
+        return best
+
+    def screen_facts(self, fid: str, now: float) -> dict:
+        """What the flat's alerts need to know about its screen (alerts.evaluate)."""
+        if not self.store.has_key(fid, "screen"):
+            return {}
+        s = self.screens.get(fid) or {}
+        out: dict = {"address": s.get("address", "")}
+        if not self.screens_open.get(fid):
+            # Not connected: counted from when it was last seen, or this controller started (screens
+            # reconnect within seconds of a restart), or the key was made (a screen just set up)
+            made = 0.0
+            for k in self.store.keys.values():
+                if k.get("kind") == "screen" and k.get("flat") == fid:
+                    made = float(k.get("made") or 0)
+            out["away_since"] = max(float(s.get("last") or 0), self.started, made)
+        si = self.signin
+        ip = s.get("address", "")
+        if si and ip and self.screen_flat(ip) == fid:
+            if ip in si.blocked:
+                out["blocked"] = _when(si.blocked[ip], self.started)
+            t = si.tried.get(ip)
+            if t:
+                out["tried"], out["count"] = float(t.get("first") or now), int(t.get("count") or 0)
+        return out
 
     # --- messages to tenants (docs/messages.md) ---------------------------------------
     def messages_for(self, fid: str, now: float) -> list[dict]:
@@ -849,9 +1118,35 @@ class Controller:
         token = next((t for t, p in self.pairings.items() if p["code"] == code and p["expires"] > now and not p.get("key")), None)
         if not token:
             return f"No screen on floor {self.floor} is showing that code. Check the code, and that the screen is on this floor."
+        wrong = self.screen_mismatch(fid, self.pairings[token].get("source", ""))
+        if wrong:
+            return wrong
         key = self.store.add_key("screen", fid)
         self.pairings[token].update(key=key, flat=fid)
         self.poke(fid)  # an old screen for this flat stops at once
+        return ""
+
+    def screen_mismatch(self, fid: str, source: str) -> str:
+        """Whether a code came from another flat's screen (the owner, 20 December 2026: starting set-up
+        in flat 7 with flat 8's screen's code must not work). Each flat's Wall Display is a device in
+        its area in Home Assistant, with its own address; the code was asked for from an address. ''
+        when it's this flat's screen, or nothing says otherwise; else why not, in plain words.
+        An address several flats' displays share (address translation) can't say which flat's it is,
+        so only this flat's own known address refuses then. Switched off by screens.match_display (a
+        network that hides each screen's own address)."""
+        if str((self.settings.get("screens") or {}).get("match_display", "on")) == "off":
+            return ""
+        src = source[7:] if source.startswith("::ffff:") else source
+        mine = (self.entities.get(fid) or FlatEntities(fid)).screen_address
+        if mine and src == mine:
+            return ""
+        others = sorted(f for f, fe in self.entities.items() if f != fid and fe.screen_address and fe.screen_address == src)
+        if len(others) == 1:
+            return (f"That code is from the screen in flat {others[0]}, not flat {fid}. Type the code shown on flat {fid}'s own "
+                    f"screen, or set up flat {others[0]}'s screen from its own page.")
+        if mine:
+            return (f"That code didn't come from flat {fid}'s screen (Home Assistant has flat {fid}'s screen at {mine}). "
+                    f"Type the code shown on flat {fid}'s own screen.")
         return ""
 
     def poke(self, fid: str) -> None:
@@ -924,6 +1219,23 @@ class Controller:
                 if err:
                     self.store.audit(fid, refused(command, err), by=by)
                     return {"ok": False, "error": err}
+            elif a[0] == "towel":
+                if not a[1]:
+                    # Off at once, whatever the policy (with the timer policy off, nothing else would)
+                    for c in towel_rails(self.entities[fid], self.states, self.settings) if fid in self.entities else []:
+                        if available(self.states, c) and self.states[c].get("state") != "off":
+                            name = _name(self.states, c, "The towel rail")
+                            await self._send((c + "#mode", "off"), lambda c=c: self.ha.call("climate", "set_hvac_mode", c, hvac_mode="off"),
+                                             fid, f"{name} switched off", f"{_who_word(role)} turned it off")
+            elif a[0] == "away_start":
+                err = self._away_start(fid, a[1], role, now)
+                if err:
+                    return {"ok": False, "error": err}
+                await self._lights_off(fid, "the tenant is going away")
+            elif a[0] == "report":
+                job_err = self.report_problem(fid, a[1], role, now)
+                if job_err:
+                    return {"ok": False, "error": job_err}
             elif a[0] == "screen_stop":
                 self.store.remove_flat_key(fid, "screen")
                 self.poke(fid)
@@ -939,8 +1251,8 @@ class Controller:
             # From the tenancies (the site bus), not a person
             said = "A tenancy started: flat marked occupied" if changes.get("occupied") else "The tenancy ended: flat marked empty"
             by, reason = "tenancies", ""
-        if role == "facilities" and said:
-            self.store.audit(fid, said, by=by, reason=reason)
+        if said and (role == "facilities" or command.startswith("away.")):
+            self.store.audit(fid, said, by=by if role == "facilities" else _who_word(role), reason=reason)
         await self._reconcile(fid, now)
         self._refresh(fid, now)
         return {"ok": not problem, **({"error": problem} if problem else {})}
@@ -953,12 +1265,53 @@ class Controller:
             return "This flat has no lights the system can switch."
         if part == "heating" and not (fe and heating_kind(self.flats[fid], fe, self.states, self.settings)):
             return "This flat has no heating the system can set."
+        if part == "towel_rail" and not (fe and towel_rails(fe, self.states, self.settings)):
+            return "This flat has no towel rail the system can switch."
         if part == "ventilation" and not (fe and fe.ventilation):
             return "This flat has no ventilation the system can run."
         if part == "water" and not (fe and fe.valve):
             # Without a valve, a leak's alert can still be cleared once the sensor is dry
             if not (command == "water.reopen" and fe and fe.flood_moisture):
                 return "This flat has no water valve the system can turn."
+        return ""
+
+    def _away_start(self, fid: str, back: str, role: str, now: float) -> str:
+        """Going away until `back` (YYYY-MM-DD): the heating comes back warm_hours before that day
+        starts in the building's time zone."""
+        from datetime import date, datetime, time, timedelta
+        from zoneinfo import ZoneInfo
+
+        zone = ZoneInfo(self.building.timezone)
+        try:
+            day = date.fromisoformat(back)
+        except ValueError:
+            return "Choose the day you're back."
+        today = datetime.fromtimestamp(now, zone).date()
+        a = self.settings.get("away") or {}
+        if day <= today:
+            return "Choose a day after today."
+        if day > today + timedelta(days=int(a.get("max_days", 120))):
+            return f"Choose a day within {int(a.get('max_days', 120))} days."
+        warm = datetime.combine(day, time(0, 0), zone).timestamp() - float(a.get("warm_hours", 24)) * 3600
+        rec = self.store.flats[fid]
+        rec["away"] = {"back": day.isoformat(), "since": now, "warm_from": max(warm, now + 60), "controls_until": 0, "by": _who_word(role)}
+        rec["towel_until"] = 0
+        self.store.save()
+        self.store.audit(fid, f"Going away: back on {_day_words(day.isoformat())}. The heating is kept low and the towel rails and lights off "
+                              f"until the heating comes back the day before", by=_who_word(role))
+        return ""
+
+    def report_problem(self, fid: str, what: str, role: str, now: float) -> str:
+        """A problem reported from the flat's screen: sent to the site controller, which raises a job."""
+        send = getattr(self, "on_report", None)
+        if not send:
+            return "This can't reach building management just now. Try again in a moment."
+        if not send({"flat": fid, "what": what, "title": policy.REPORTS[what], "from": _who_word(role), "at": now}):
+            return "This can't reach building management just now. Try again in a moment."
+        rec = self.store.flats[fid]
+        rec["reports"] = [t for t in (rec.get("reports") or []) if now - t < 3600] + [now]  # at most 3 an hour (policy.py)
+        self.store.save()
+        self.store.audit(fid, f"A problem reported from {_who_word(role)}: {policy.REPORTS[what]}", by=_who_word(role))
         return ""
 
     async def _light(self, fid: str, circuit: int, on: bool) -> str:

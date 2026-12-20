@@ -196,6 +196,11 @@ async def live(request: web.Request) -> web.StreamResponse:
         return ws
     queue: asyncio.Queue = asyncio.Queue(maxsize=200)
     request.app[SOCKETS].add(ws)
+    # A flat's screen: noted as connected, and from where (its alerts: not connected, or wrong
+    # Home Assistant sign-ins typed on it: controller.screen_facts)
+    screen = c["flat"] if c.get("kind") == "screen" else ""
+    if screen:
+        ctl.screen_open(screen, request.remote or "")
 
     def message(fid: str) -> str | None:
         v = ctl.view(fid, c["role"])
@@ -232,6 +237,13 @@ async def live(request: web.Request) -> web.StreamResponse:
                 data = json.loads(msg.data)
             except ValueError:
                 continue
+            if isinstance(data, dict) and data.get("type") == "energy":
+                # The screen's Energy page: this flat's figures, against the floor's average flat
+                from . import energy
+
+                figs = await energy.for_flat(ctl, c["flat"]) if c.get("flat") else {"ok": False, "error": "Only a flat's screen has figures."}
+                await ws.send_str(json.dumps({"type": "energy", "id": data.get("id"), **figs}))
+                continue
             if not isinstance(data, dict) or data.get("type") != "command":
                 continue
             if not ctl.store.who(key):
@@ -245,6 +257,8 @@ async def live(request: web.Request) -> web.StreamResponse:
                 result = NOT_FOUND
             await ws.send_str(json.dumps({"type": "result", "id": data.get("id"), **result}))
     finally:
+        if screen:
+            ctl.screen_closed(screen)
         request.app[SOCKETS].discard(ws)
         ctl.listeners.discard(listener)
         task.cancel()

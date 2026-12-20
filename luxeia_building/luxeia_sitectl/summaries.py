@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from datetime import date, timedelta
 
 import aiohttp
@@ -26,6 +27,9 @@ EVERY = float(os.environ.get("LUXEIA_SUMMARY_EVERY", "1800"))
 BACKFILL_DAYS = 35
 RESEND_DAYS = 3  # a day with figures missing is tried again for this long
 PER_ROUND = 10   # days worked out each round, to go gently on the floors
+# Just after the site controller starts, floors may not have joined the site bus yet: a day with a
+# floor missing then waits rather than being sent (and kept) without it
+STARTING = float(os.environ.get("LUXEIA_SUMMARY_STARTING", "900"))
 
 
 def summary(r: dict) -> dict:
@@ -65,6 +69,7 @@ class Summaries:
         self.watched = watched
         saved = site._read("summaries.json", {})
         self.sent: dict[str, bool] = saved.get("sent", {})  # day → complete?
+        self.started = time.monotonic()
 
     def _save(self) -> None:
         keep = sorted(self.sent)[-(BACKFILL_DAYS + 30):]
@@ -83,6 +88,15 @@ class Summaries:
 
     async def send(self, http, day: date) -> bool:
         r = await self.site.report(day, day, compare=False, cache=False)
+        if r.get("later"):
+            # A floor is up but just starting (its Home Assistant restarting, or the building just
+            # switched on): wait for it rather than send the day without it, so a month's backfill
+            # isn't sent with floors missing for good. One that doesn't answer at all is sent as missing
+            log.info("The day's summary for %s waits: floor %s is still starting", day, ", ".join(r["later"]))
+            return False
+        if r["missing"] and time.monotonic() - self.started < STARTING:
+            log.info("The day's summary for %s waits: the building's controllers have only just started", day)
+            return False
         key = await self.watched.key(http)
         if not key:
             return False
@@ -97,6 +111,8 @@ class Summaries:
             return False
         self.sent[day.isoformat()] = not r["missing"]
         self._save()
+        log.info("Sent the day's summary for %s: %s kWh, %s litres (%s)", day, r["totals"].get("kwh"), r["totals"].get("litres"),
+                 ", ".join(f"floor {f['floor']} {f['kwh']}" for f in r["floors"]))
         return True
 
     async def step(self, http) -> int:

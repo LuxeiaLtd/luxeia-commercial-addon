@@ -43,8 +43,10 @@ REMOTE_EMAIL = web.RequestKey("luxeia_remote", str) if hasattr(web, "RequestKey"
 FACILITIES = {"lights.set": "control", "lights.all": "control", "heating.set": "control", "ventilation.boost": "control",
               "ventilation.cancel_boost": "control", "heating.override": "control", "ventilation.override": "control",
               "water.close": "water", "water.reopen": "water", "screen.pair": "screens", "screen.stop": "screens",
-              "maintenance.start": "control", "maintenance.end": "control"}
-NEEDS_REASON = {"heating.override", "ventilation.override", "water.close", "water.reopen", "maintenance.start"}
+              "maintenance.start": "control", "maintenance.end": "control",
+              "ventilation.purge": "control", "ventilation.cancel_purge": "control", "ventilation.bypass": "control",
+              "towel_rail.on": "control", "towel_rail.more": "control", "towel_rail.off": "control", "away.start": "control", "away.end": "control"}
+NEEDS_REASON = {"heating.override", "ventilation.override", "water.close", "water.reopen", "maintenance.start", "ventilation.bypass"}
 CANT = "Your account can't do that. Whoever looks after staff accounts can change what you can do."
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
@@ -786,11 +788,22 @@ async def get_policies(request: web.Request) -> web.Response:
          "name": "Run the ventilation low in an empty flat", "what": "An empty flat's ventilation runs at its lowest setting, enough to keep the air fresh.",
          "now": f"{len(empty)} empty flat{'s' if len(empty) != 1 else ''} on low" if pol.get("void_ventilation", "on") == "on" else "Off: empty flats ventilate as usual",
          "saves": "Less fan power, and less heat carried out of the flat."},
+        {"id": "heater_child_lock", "setting": "policies.heater_child_lock", "on": pol.get("heater_child_lock", "on") == "on", "group": "Acting by itself",
+         "name": "Lock heaters' own buttons",
+         "what": "Each heater's own buttons are locked (its child lock), so nobody changes its temperature at the heater, and it's locked again if anyone unlocks it. "
+                 "A heater without a child lock in Home Assistant can't be locked this way. Maintenance mode leaves them alone.",
+         "now": "" if pol.get("heater_child_lock", "on") == "on" else "Off: heaters' own buttons work"},
+        {"id": "towel_rail_timer", "setting": "policies.towel_rail_timer", "on": pol.get("towel_rail_timer", "on") == "on", "group": "Acting by itself",
+         "name": "Towel rails run on a timer from the flat's screen",
+         "what": f"In an occupied flat, a towel rail is on only while its timer from the flat's screen runs "
+                 f"({int((st.get('towel_rails') or {}).get('minutes', 60))} minutes a tap, Settings › Towel rails), so none is left on all day.",
+         "now": "" if pol.get("towel_rail_timer", "on") == "on" else "Off: a towel rail stays as the tenant sets it",
+         "saves": "Towel rails left on all day are one of a student flat's biggest wastes."},
         {"id": "void_lights_off", "setting": "policies.void_lights_off", "on": pol.get("void_lights_off", "on") == "on", "group": "Empty flats",
          "name": "Switch the lights off when a flat goes empty", "what": "When a tenancy ends, every light in the flat is switched off.",
          "now": "", "acted": count("The tenancy ended: flat marked empty"), "acted_words": "in the last 30 days: flats that went empty"},
         {"id": "void_towel_rails_off", "setting": "policies.void_towel_rails_off", "on": pol.get("void_towel_rails_off", "on") == "on", "group": "Empty flats",
-         "name": "Keep towel rails off in an empty flat", "what": "An empty flat's towel rails are kept off. In an occupied flat they're left to their own controls.",
+         "name": "Keep towel rails off in an empty flat", "what": "An empty flat's towel rails are kept off, and so are an away tenant's.",
          "now": "" if pol.get("void_towel_rails_off", "on") == "on" else "Off: towel rails are left to their own controls"},
         {"id": "void_water", "setting": "void_water", "on": st.get("void_water") == "closed", "group": "Empty flats", "choice": True,
          "name": "Turn the water off in an empty flat", "what": "When a flat goes empty its water is turned off at the valve, so a leak can't run unseen.",
@@ -822,6 +835,18 @@ async def get_policies(request: web.Request) -> web.Response:
         {"id": "moveout_jobs", "group": "Jobs raised by themselves", "on": bool(site.turnover["clean_job"]), "link": "#/tenancies", "linkword": "Tenancies",
          "name": "Raise a job when a flat moves out", "what": f"“{site.turnover['clean_title']}”, due {site.turnover['clean_days']} days after."},
     ]
+    # "Run the ventilation low" only means something for an MVHR with a low setting (the pilot's
+    # relays are Boost, Purge and Bypass: it has none)
+    has_low = (any("background" in ((v.get("ventilation") or {}).get("modes") or []) for v in flats.values())
+               or any("background" in (f.ventilation.get("modes") or {}) for f in site.building.flats))
+    if not has_low:
+        items = [x for x in items if x["id"] != "void_ventilation"]
+    above = float(st["ventilation"].get("bypass_above") or 0)
+    if any((v.get("ventilation") or {}).get("bypass") for v in flats.values()):
+        items.append({"id": "bypass_auto", "group": "Acting by itself", "on": above > 0, "link": "#/settings", "linkword": "Building settings",
+                      "name": "Open the summer bypass when it's warm",
+                      "what": (f"A flat's MVHR summer bypass opens when its room is {above:g}° or warmer, and closes a degree below, unless you've set it for that flat."
+                               if above > 0 else "The summer bypass is left to the MVHR unit and to you (each flat's page). Set a temperature in Building settings › Ventilation to have it open by itself.")})
     # Every policy can be switched on or off here (the leak shut-off apart); the tenants' choices
     # are ranges, changed in Building settings
     for x in items:
@@ -845,7 +870,9 @@ async def get_policies(request: web.Request) -> web.Response:
                       "now": (f"Applies to {n} flat{'s' if n != 1 else ''} now" if n else "Applies to no flat right now") if p["on"] else "Off",
                       "acted": count(f"policy “{p['name']}” now applies"), "acted_words": "in the last 30 days: times it started applying to a flat"})
     in_mm = sorted(fid for fid, v in flats.items() if v.get("maintenance"))
-    modes = sorted({m for f in site.building.flats for m in (f.ventilation.get("modes") or {})}) or ["background", "normal", "boost"]
+    # Each flat's modes as its floor found them (an MVHR's relays named Boost, Purge, Bypass in Home Assistant)
+    modes = sorted({m for st in site.flats.values() for m in ((st.get("ventilation") or {}).get("modes") or [])}
+                   | {m for f in site.building.flats for m in (f.ventilation.get("modes") or {})}) or ["normal", "boost", "purge"]
     return web.json_response({"ok": True, "policies": items, "empty_flats": len(empty), "maintenance": in_mm,
                               "void_today": {"kwh": pwr["void_kwh"], "pounds": pwr["void_pounds"]}, "can_change": "settings" in who["rights"],
                               "can_make": who["role"] == "owner", "modes": modes, "floors": sorted(visible_floors(site, who), key=_floor_order)})
@@ -856,7 +883,7 @@ def _floor_order(f: str):
 
 
 # What each switch on the Policies page changes underneath (the same settings as elsewhere, logged)
-TOGGLES = {"void_heating", "void_ventilation", "void_lights_off", "void_towel_rails_off", "void_water", "put_back",
+TOGGLES = {"void_heating", "void_ventilation", "void_lights_off", "void_towel_rails_off", "void_water", "put_back", "heater_child_lock", "towel_rail_timer",
            "heater_by_room", "lights_void_auto", "water_running_auto", "flush_jobs", "check_jobs", "moveout_jobs"}
 
 
@@ -868,7 +895,7 @@ async def put_policy(request: web.Request) -> web.Response:
     on = bool((await _body(request)).get("on"))
     name = who["name"]
     error = ""
-    if pid in ("void_heating", "void_ventilation", "void_lights_off", "void_towel_rails_off", "put_back"):
+    if pid in ("void_heating", "void_ventilation", "void_lights_off", "void_towel_rails_off", "put_back", "heater_child_lock", "towel_rail_timer"):
         error = " ".join(site.save_settings({f"policies.{pid}": "on" if on else "off"}, name))
     elif pid == "void_water":
         error = " ".join(site.save_settings({"void_water": "closed" if on else "open"}, name))
@@ -960,6 +987,35 @@ async def floor_maintenance(request: web.Request) -> web.Response:
     if failed and len(failed) == len(flats):
         return web.json_response({"ok": False, "error": results[0].get("error") or "The floor didn't answer."}, status=422)
     return web.json_response({"ok": True, "failed": failed})
+
+
+async def floor_unblock(request: web.Request) -> web.Response:
+    """Let an address back into a floor's Home Assistant after it blocked it for wrong sign-ins
+    (luxeia_floor/signin.py, docs/sign-in-bans.md): a flat's screen needs the right to set up
+    screens, any other address the building's settings. The floor's Home Assistant restarts."""
+    site = request.app[SITE]
+    floor = request.match_info["floor"]
+    body = await _body(request)
+    address = str(body.get("address") or "").strip()
+    st = (site.floors.get(floor) or {}).get("sign_in") or {}
+    entry = next((b for b in st.get("blocked") or [] if b.get("address") == address), None)
+    who = _need(request, "screens" if entry and entry.get("flat") else "settings")
+    if floor not in visible_floors(site, who) or "view" not in who["rights"]:
+        _refuse(404, "That floor isn't one of yours.")
+    if entry and entry.get("flat") and entry["flat"] not in visible_flats(site, who):
+        _refuse(404, "That flat isn't one of yours.")
+    if site.guard and site.guard.level >= 2 and who["role"] != "owner":
+        _refuse(403, f"Not while the building is in {_lockdown_name(request)}: Luxeia can let it back in.")
+    if not entry:
+        return web.json_response({"ok": False, "error": "That address isn't blocked."}, status=422)
+    if not str(body.get("reason") or "").strip():
+        return web.json_response({"ok": False, "error": "Say why, for the log."}, status=422)
+    answer = await site.ask_floor(floor, {"kind": "unblock", "address": address, "by": who["name"], "reason": body.get("reason") or ""}, timeout=30)
+    if not answer.get("ok"):
+        return web.json_response({"ok": False, "error": answer.get("error") or "The floor didn't answer."}, status=422)
+    what = f"flat {entry['flat']}'s screen" if entry.get("flat") else address
+    site.note(f"Let {what} back into floor {floor}'s Home Assistant (it restarts)", who["name"], reason=str(body.get("reason") or "")[:200])
+    return web.json_response({"ok": True})
 
 
 # --- live power and avoidable spend (power.py, docs/live-view.md) ------------------------
@@ -1909,6 +1965,7 @@ def make_app(site: Site, staff: Staff, app_dir: Path | None = None, first_code: 
     r.add_put("/api/custom-policies/{id}", save_custom_policy)
     r.add_delete("/api/custom-policies/{id}", save_custom_policy)
     r.add_post("/api/floors/{floor}/maintenance", floor_maintenance)
+    r.add_post("/api/floors/{floor}/unblock", floor_unblock)
     r.add_get("/api/power", get_power)
     r.add_get("/api/devices", get_devices)
     r.add_get("/api/support", get_support)

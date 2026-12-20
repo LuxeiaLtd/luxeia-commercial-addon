@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.31.0
+
+- The flat's screen has four pages, swiped or chosen from a bar along the bottom: Home (the lights
+  along the top as square tiles, the heating, fresh air and the towel rail), Comfort (the towel
+  rail's timer, fresh air, the room's readings, Going away), Energy (today's electricity and water
+  against the floor's average occupied flat, this week against last) and Building (messages, a QR
+  code for the students' phone app, the water, Report a problem). Left on another page, it goes
+  back to Home after two minutes.
+- Towel rails run on a timer from the screen: On for 1 hour, more time, Turn off, showing the rail's
+  own temperature. In an occupied flat a rail is on only while its timer runs (a policy facilities
+  can switch off); off in an empty flat or while the tenant is away. Facilities can run it too.
+- Going away: a tenant chooses the day they're back; until the day before, the heating is kept at
+  14°, the towel rail and lights off (settings). The whole screen says so, with Use the controls
+  (an hour of the flat's own settings, for anyone working there) and I'm back. Facilities see it on
+  the flat's page and can end it.
+- Report a problem on the screen raises a job for facilities, with the flat's number, at most three
+  an hour per flat.
+- The screen shows the flat's number, and at most two banners on short screens, the most important
+  first.
+- After reconnecting to Home Assistant, a floor gives report figures once the same devices are
+  missing at two looks in a row (really offline), about a minute, rather than waiting 7 minutes
+  whenever a device is offline.
+## 0.30.0
+
+- Heaters: one back after a power cut or dropping off the network is always set again, whatever it
+  says it's set to, and every heater is set again every 15 minutes (a setting). Each heater's own
+  buttons are kept locked (its child lock), a policy facilities can switch off.
+- A change made at a heater just after the building set it is logged as on the device itself, not
+  "someone in Home Assistant". A heater worked from the room's reading waits at 7° (a setting), not
+  its lowest, and facilities see what each heater is really set to.
+- The MVHR's relays are Boost, Purge and the summer Bypass (found by their names in Home Assistant):
+  facilities can purge for 20 minutes and open or close the bypass; the bypass can open by itself
+  above a room temperature (a setting). The Pro 3's interlock leaves the bypass relay alone.
+- A screen can only be set up for the flat whose Wall Display it is (its address in Home Assistant):
+  a code from another flat's screen is refused, saying which.
+- After Home Assistant restarts, each floor looks at its flats again (at 20 seconds, 1, 2 and 4
+  minutes): mapped straight after a restart, a flat could miss its leak sensor or meters until its
+  devices changed. A floor gives report figures only once nothing new turns up and every part of
+  every device has reported back, so a nightly summary isn't made short.
+- The day's summary for the operator portal waits for a floor that's only starting, and for every
+  floor in the facilities controller's first 15 minutes: a new building's month was sent before its
+  floors had joined, and kept with every floor missing.
+
+## 0.29.0
+
+- Each floor sets its Home Assistant to block an address after 10 wrong sign-ins (a building
+  setting; 0 stops it), in Home Assistant's own web server settings, the first night between 2am and
+  5am: Home Assistant restarts to try it (about a minute) and the floor confirms it. If it isn't
+  confirmed, Home Assistant puts its old setting back by itself.
+- A flat's screen used to try Home Assistant passwords is flagged at the first wrong one (amber),
+  and if Home Assistant blocks it, it's red, a tripwire and in the log, with Let the screen back in
+  (the floor's Home Assistant restarts, about a minute). Any other blocked address is said on its floor.
+- A flat's screen that hasn't connected for 15 minutes (a setting) is an amber alert.
+
 ## 0.28.0
 
 - Every change the building makes to a device is in the log with the reason

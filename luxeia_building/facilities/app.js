@@ -7,7 +7,8 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const deg = (v) => (v == null ? '–' : `${Number(v).toFixed(Number.isInteger(Number(v)) ? 0 : 1)}°`);
 const watts = (v) => (v == null ? '–' : `${Math.round(v)} W`);
-const MODES = { background: 'Low', normal: 'Normal', boost: 'Boost' };
+const MODES = { background: 'Low', normal: 'Normal', boost: 'Boost', purge: 'Purge' };
+const BYPASS_SET = { open: 'set open by building management', closed: 'set closed by building management', auto: 'by the room\'s temperature (Settings › Ventilation)', unit: 'left to the unit' };
 const can = (right) => !!(s.me && s.me.rights.includes(right));
 const CLOSED = new Set(['done', 'cancelled']);
 // The page's icons (the sprite in index.html)
@@ -24,6 +25,7 @@ const PLACES = {
 };
 // A card's heading gets the icon square for what it's about (every card, so they all look alike)
 const HEAD_ICONS = [
+  [/towel/i, 'thermo'], [/going away/i, 'calendar'],
   [/stands out|finding/i, 'alert'], [/showing|starting|ended|sent/i, 'message'], [/acting|by itself|automatic/i, 'bolt'], [/snooz|mute/i, 'pause'],
   [/water|leak|flush/i, 'drop'], [/heat|temperature|frost/i, 'thermo'], [/ventilation|air/i, 'wind'], [/light/i, 'bulb'],
   [/screen/i, 'monitor'], [/tenant|phone app|invite/i, 'phone'], [/power|electric|energy/i, 'bolt'], [/inside/i, 'thermo'],
@@ -406,6 +408,7 @@ function alertsPage() {
         <div class="alert__acts">
           ${a.on_it || !can('alerts') ? '' : `<button type="button" class="btn btn--gold" data-act="on-it" data-key="${esc(a.key)}">I'm on it</button>`}
           ${a.flat ? `<a class="btn" href="#/flat/${encodeURIComponent(a.flat)}">Open flat ${esc(a.flat)}</a>` : ''}
+          ${unblockButton(a, a.floor)}
           ${jobForAlert(a)}
           ${can('alerts') ? `<button type="button" class="btn btn--quiet" data-act="alert-snooze" data-key="${esc(a.key)}">Snooze</button>` : ''}
           ${can('settings') && a.flat && !NO_MUTE.has(a.id) ? `<button type="button" class="btn btn--quiet" data-act="alert-mute" data-key="${esc(a.key)}">Mute</button>` : ''}
@@ -424,7 +427,31 @@ function alertsPage() {
   $('page').innerHTML = (can('view') ? stats : '') + top + quietHtml;
 }
 
+// Letting an address back into a floor's Home Assistant after it blocked it for wrong sign-ins
+// (luxeia_floor/signin.py, docs/sign-in-bans.md): a flat's screen, or something else on the floor
+function unblockButton(a, floor) {
+  if (!a.address) return '';
+  if (a.id === 'screen_blocked' && can('screens')) {
+    return `<button type="button" class="btn btn--gold" data-act="unblock" data-floor="${esc(floor)}" data-address="${esc(a.address)}" data-flat="${esc(a.flat || '')}">Let the screen back in</button>`;
+  }
+  if (a.id === 'sign_in_blocked' && can('settings')) {
+    return `<button type="button" class="btn" data-act="unblock" data-floor="${esc(floor)}" data-address="${esc(a.address)}" data-flat="">Let it back in</button>`;
+  }
+  return '';
+}
+
 async function alertsClick(act, el) {
+  if (act === 'unblock') {
+    const { floor, address, flat } = el.dataset;
+    const what = flat ? `flat ${flat}'s screen` : address;
+    const v = await ask({ title: `Let ${what} back in?`, ok: 'Let it back in',
+      fields: [{ html: `<p class="note">${flat ? 'Someone typed wrong Home Assistant passwords on the screen. Speak to the tenant first: if it happens again, it\'s blocked again.' : 'Only if you know whose it is (an engineer\'s laptop, say).'} Floor ${esc(floor)}'s Home Assistant restarts to let it in: about a minute, and the flats keep running and keep their leak protection.</p>` }, reasonField],
+      check: needReason });
+    if (!v) return true;
+    const r = await api('POST', `/api/floors/${encodeURIComponent(floor)}/unblock`, { address, reason: v.reason });
+    if (r.ok) { toast(`Let back in. Floor ${floor}'s Home Assistant is restarting: about a minute.`); await load(); } else toast(r.error || "That didn't work.");
+    return true;
+  }
   if (act === 'alert-snooze') {
     const a = s.b.alerts.find((x) => x.key === el.dataset.key);
     if (!a) return true;
@@ -571,6 +598,33 @@ function floorMaintenanceWords(f) {
   const n = f.flats.filter((fid) => (s.b.flats[fid] || {}).maintenance).length;
   return n ? ` · ${n === f.flats.length ? 'every flat' : `${n} flat${n === 1 ? '' : 's'}`} in maintenance mode` : '';
 }
+// Going away (the tenant set it on the flat's screen): until when, and End going away
+function awayCard(fid, st) {
+  const a = st.away;
+  if (!a) return '';
+  const pend = (k) => (s.pending.has(`${fid}:${k}`) ? ' is-pending' : '');
+  const warm = a.warm_from ? new Date(a.warm_from * 1000) : null;
+  return `<section class="card away-card" aria-labelledby="c-away"><h2 id="c-away">Going away</h2>
+    <p class="note">The tenant is away until ${esc(dateText(a.back))}${a.by ? `, set from ${esc(a.by)}` : ''}. The building keeps the heating low and the towel rail and lights off${
+      warm ? `, and the heating comes back at ${esc(time(warm))} on ${esc(dateText(new Intl.DateTimeFormat('en-CA', { timeZone: tz() }).format(warm)))}` : ''}.${
+      a.controls_until ? ` The controls are open on the flat's screen until ${esc(time(new Date(a.controls_until * 1000)))}.` : ''}</p>
+    ${can('control') ? `<div class="actions"><button type="button" class="btn${pend('away')}" data-act="away-end">End going away</button></div>` : ''}
+  </section>`;
+}
+
+// The towel rail: on for a while from the screen (or here), its own reading
+function towelCard(fid, st) {
+  const t = st.towel_rail;
+  const pend = (k) => (s.pending.has(`${fid}:${k}`) ? ' is-pending' : '');
+  return `<section class="card" aria-labelledby="c-towel"><h2 id="c-towel">Towel rail</h2>
+    <dl class="facts"><dt>Now</dt><dd>${!t.online ? 'Not responding' : t.on ? 'On' : 'Off'}${t.reads != null ? ` · reads ${esc(deg(t.reads))}` : ''}</dd>
+      <dt>Timer</dt><dd>${t.until ? `Off by itself at ${esc(time(new Date(t.until * 1000)))}` : 'Not running'}</dd></dl>
+    ${!can('control') || !t.online ? '' : `<div class="actions">${t.on
+      ? `<button type="button" class="btn${pend('towel')}" data-act="towel-more">${esc(t.more)} more minutes</button><button type="button" class="btn${pend('towel')}" data-act="towel-off">Turn off</button>`
+      : `<button type="button" class="btn${pend('towel')}" data-act="towel-on"${st.occupied ? '' : ' disabled title="An empty flat\'s towel rail is kept off"'}>On for ${esc(t.minutes)} minutes</button>`}</div>`}
+  </section>`;
+}
+
 function maintenanceCard(fid, st) {
   const m = st.maintenance;
   if (!m) {
@@ -875,7 +929,10 @@ function flatPage(fid) {
   const pend = (k) => (s.pending.has(`${fid}:${k}`) ? ' is-pending' : '');
   const waterOff = w && (w.valve === 'closed' || w.latched || w.closed_by_facilities);
   const devs = st.devices || [];
-  const flatAlerts = (st.alerts || []).map((a) => `<div class="alert alert--${a.level}"><span class="alert__bar"></span><div><div class="alert__text">${esc(a.text)}</div><div class="alert__do">${esc(a.do)}</div></div></div>`).join('');
+  const flatAlerts = (st.alerts || []).map((a) => {
+    const btn = unblockButton({ ...a, flat: fid }, floorOf(fid));
+    return `<div class="alert alert--${a.level}"><span class="alert__bar"></span><div><div class="alert__text">${esc(a.text)}</div><div class="alert__do">${esc(a.do)}</div>${btn ? `<div class="toolbar alert__below">${btn}</div>` : ''}</div></div>`;
+  }).join('');
   $('page').innerHTML = `
     <div class="chips">
       <span class="chip ${st.occupied ? 'chip--gold' : ''}">${st.occupied ? 'Occupied' : 'Empty'}</span>
@@ -883,10 +940,12 @@ function flatPage(fid) {
       ${!can('tenancies') ? '' : tenancy ? `<span class="chip">Tenancy ${esc(tenancy.ref)} until ${esc(dateText(tenancy.end))}</span>` : '<span class="chip">No tenancy today</span>'}
       ${st.offline ? `<span class="chip chip--red">${st.offline} device${st.offline === 1 ? '' : 's'} not responding</span>` : ''}
       ${st.maintenance ? '<span class="chip chip--amber">Maintenance mode</span>' : ''}
+      ${st.away ? `<span class="chip chip--gold">Away until ${esc(dateText(st.away.back))}</span>` : ''}
       ${(st.policies || []).map((pid) => `<span class="chip">Policy: ${esc(policyName(pid))}</span>`).join('')}
     </div>
     ${flatAlerts}
     ${maintenanceCard(fid, st)}
+    ${awayCard(fid, st)}
     <div class="cards">
       ${!devs.length ? '<section class="card"><h2>Devices</h2><p class="note">No devices yet. Put the flat\'s devices in its area in its floor\'s Home Assistant: they show here by themselves.</p></section>' : ''}
       ${!w ? '' : `<section class="card" aria-labelledby="c-water"><h2 id="c-water">Water</h2>
@@ -902,20 +961,27 @@ function flatPage(fid) {
           : `<button type="button" class="btn btn--red${pend('water')}" data-act="water-off">Turn the water off</button>`}</div>`}
       </section>`}
       ${!h ? '' : `<section class="card" aria-labelledby="c-heat"><h2 id="c-heat">Heating</h2>
-        <dl class="facts"><dt>Now</dt><dd>${esc(deg(h.current))}</dd><dt>Set to</dt><dd>${esc(deg(h.target))}${h.heating ? ' · heating' : ''}</dd>
+        <dl class="facts"><dt>Now</dt><dd>${esc(deg(h.current))}</dd><dt>Keeping it at</dt><dd>${esc(deg(h.target))}${h.heating ? ' · heating' : ''}</dd>
           <dt>Tenant can choose</dt><dd>${h.override && h.override.target != null ? 'No: set by you' : `${esc(deg(h.min))} to ${esc(deg(h.max))}`}</dd>
-          ${h.online ? '' : '<dt>Heating</dt><dd>Not responding</dd>'}</dl>
+          ${h.online ? '' : '<dt>Heating</dt><dd>Not responding</dd>'}
+          ${(h.heaters || []).map((x) => `<dt>${esc(x.name)}</dt><dd class="heater-row">${!x.online ? 'Not responding' : x.mode === 'off' ? 'Off' : `Set to ${esc(deg(x.set))}${x.reads != null ? ` · reads ${esc(deg(x.reads))}` : ''}`}${
+            x.online && x.by_room ? `<span class="muted small"> · worked from the room's reading${x.set != null && h.target != null && x.set < h.target ? ': waits there until the room needs heat' : ''}</span>` : ''}</dd>`).join('')}</dl>
         ${!can('control') ? '' : `<div class="actions">
           <button type="button" class="btn${pend('heat')}" data-act="heat-fixed">Set a temperature</button>
           <button type="button" class="btn${pend('heat')}" data-act="heat-max">Set a maximum</button>
           ${h.override ? `<button type="button" class="btn${pend('heat')}" data-act="heat-clear">Give control back</button>` : ''}
         </div>`}
       </section>`}
+      ${!st.towel_rail ? '' : towelCard(fid, st)}
       ${!v ? '' : `<section class="card" aria-labelledby="c-air"><h2 id="c-air">Ventilation</h2>
-        <dl class="facts"><dt>Running</dt><dd>${v.online ? esc(MODES[v.mode] || v.mode || '–') : 'Not responding'}${v.boost_until ? ` · boost until ${esc(time(new Date(v.boost_until * 1000)))}` : ''}</dd>
-          <dt>Set by</dt><dd>${v.override ? 'You' : st.occupied ? 'The tenant' : 'The empty-flat setting'}</dd></dl>
+        <dl class="facts"><dt>Running</dt><dd>${v.online ? esc(MODES[v.mode] || v.mode || '–') : 'Not responding'}${v.purge_until ? ` · purging until ${esc(time(new Date(v.purge_until * 1000)))}` : v.boost_until ? ` · boost until ${esc(time(new Date(v.boost_until * 1000)))}` : ''}</dd>
+          <dt>Set by</dt><dd>${v.override ? 'You' : v.purge_until ? 'A purge you started' : st.occupied ? 'The tenant' : 'The building'}</dd>
+          ${v.bypass ? `<dt>Summer bypass</dt><dd class="bypass-row">${v.bypass.open == null ? 'Not responding' : v.bypass.open ? 'Open' : 'Closed'}<span class="muted small"> · ${esc(BYPASS_SET[v.bypass.set] || '')}</span></dd>` : ''}</dl>
         ${!can('control') ? '' : `<div class="actions">
           <button type="button" class="btn${pend('air')}" data-act="air-set">Set the ventilation</button>
+          ${(v.modes || []).includes('purge') ? (v.purge_until ? `<button type="button" class="btn${pend('air')}" data-act="air-purge-stop">Stop the purge</button>`
+            : `<button type="button" class="btn${pend('air')}" data-act="air-purge">Purge for ${esc(v.purge_minutes || 20)} minutes</button>`) : ''}
+          ${v.bypass ? `<button type="button" class="btn${pend('air')}" data-act="air-bypass">Set the summer bypass</button>` : ''}
           ${v.override ? `<button type="button" class="btn${pend('air')}" data-act="air-clear">Give control back</button>` : ''}
         </div>`}
       </section>`}
@@ -2065,6 +2131,24 @@ document.addEventListener('click', async (e) => {
     if (v) await command(fid, 'ventilation.override', { mode: v.mode, reason: v.reason }, `${fid}:air`);
   } else if (act === 'air-clear') {
     await command(fid, 'ventilation.override', { mode: null }, `${fid}:air`);
+  } else if (act === 'air-purge') {
+    // A rapid air change (heat, odours, fumes) for a while: it stops by itself
+    const r = await command(fid, 'ventilation.purge', { minutes: st.ventilation.purge_minutes || 20 }, `${fid}:air`);
+    if (r.ok) toast(`Purging flat ${fid}'s air for ${st.ventilation.purge_minutes || 20} minutes. It stops by itself.`);
+  } else if (act === 'away-end') {
+    const r = await command(fid, 'away.end', { reason: 'Ended from the facilities app' }, `${fid}:away`);
+    if (r.ok) toast(`Going away ended for flat ${fid}: its usual settings are back.`);
+  } else if (act === 'towel-on' || act === 'towel-more' || act === 'towel-off') {
+    await command(fid, { 'towel-on': 'towel_rail.on', 'towel-more': 'towel_rail.more', 'towel-off': 'towel_rail.off' }[act], {}, `${fid}:towel`);
+  } else if (act === 'air-purge-stop') {
+    await command(fid, 'ventilation.cancel_purge', {}, `${fid}:air`);
+  } else if (act === 'air-bypass') {
+    const b = st.ventilation.bypass || {};
+    const v = await ask({ title: `Flat ${fid}'s summer bypass`, fields: [
+      { html: '<p class="note">Open, incoming air goes around the heat exchanger, so warm air indoors doesn\'t warm the cooler air coming in: for warm weather. Closed, the heat is kept.</p>' },
+      { name: 'set', label: 'The bypass', options: [{ value: 'open', label: 'Open' }, { value: 'closed', label: 'Closed' }, { value: 'building', label: 'Leave it to the building\'s setting' }],
+        value: b.set === 'open' || b.set === 'closed' ? b.set : 'building' }, reasonField], check: needReason });
+    if (v) await command(fid, 'ventilation.bypass', { open: v.set === 'open' ? true : v.set === 'closed' ? false : null, reason: v.reason }, `${fid}:air`);
   } else if (act === 'tenancy-add' || act === 'tenancy-edit') {
     const t = act === 'tenancy-edit' ? s.b.tenancies.find((x) => x.id === el.dataset.id) : null;
     const flats = s.b.floors.flatMap((f) => f.flats);

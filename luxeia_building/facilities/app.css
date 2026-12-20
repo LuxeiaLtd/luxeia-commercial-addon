@@ -684,3 +684,4 @@ select { max-width: 100%; }
 /* A long option never makes a page wider than a phone */
 select { max-width: 100%; }
 .setting { min-width: 0; }
+.alert__below { margin: 10px 0 0; justify-content: flex-start; }

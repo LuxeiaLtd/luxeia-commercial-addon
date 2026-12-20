@@ -20,6 +20,9 @@ class FlatEntities:
     lights: list[str] = field(default_factory=list)
     light_power: list[str] = field(default_factory=list)
     ventilation: list[str] = field(default_factory=list)  # relay 0, 1, 2
+    # The MVHR's relays recognised by their names in Home Assistant ("Boost", "Purge", "Bypass"):
+    # what each does, in place of the template's (rules.relays_for), or {} to use the template's
+    vent: dict = field(default_factory=dict)
     flood_moisture: str = ""
     flood_battery: str = ""
     flood_unplugged: str = ""
@@ -28,6 +31,9 @@ class FlatEntities:
     climate: str = ""        # the first heater; every one is in climates
     climates: list[str] = field(default_factory=list)
     heater_faults: dict[str, str] = field(default_factory=dict)  # a heater's "problem" sensor → the heater's name
+    # A heater's own buttons' lock (Tuya Local's "Child lock", a lock or a switch) → the heater's name
+    child_locks: dict[str, str] = field(default_factory=dict)
+    screen_address: str = ""  # the flat's Wall Display's own address, from Home Assistant (its configuration URL)
     heating_switch: str = ""
     temperature: str = ""
     humidity: str = ""
@@ -97,6 +103,44 @@ def device_macs(device: dict) -> set[str]:
     return out
 
 
+def _words(entity: dict, states: dict) -> str:
+    """Everything an entity is called, in lower case: its name, the part it belongs to, its id."""
+    st = (states.get(entity["entity_id"]) or {}).get("attributes") or {}
+    return " ".join(str(x or "") for x in (entity.get("name"), entity.get("original_name"), st.get("friendly_name"),
+                                          entity["entity_id"])).lower().replace("_", " ")
+
+
+VENT_FUNCTIONS = ("boost", "purge", "bypass")
+
+
+def vent_by_name(relays: list[str], ents: list[dict], states: dict) -> dict:
+    """The MVHR's relays by what they're called in Home Assistant (the owner's pilot, 20 December
+    2026: one relay is Boost, one Purge, one the summer Bypass). With none of those names, {}: the
+    building's template says which relay does what."""
+    by_id = {e["entity_id"]: e for e in ents}
+    found: dict[str, int] = {}
+    for i, eid in enumerate(relays):
+        words = _words(by_id.get(eid) or {"entity_id": eid}, states)
+        for fn in VENT_FUNCTIONS:
+            if re.search(rf"\b{fn}", words) and fn not in found:
+                found[fn] = i
+                break
+    if not found:
+        return {}
+    modes: dict = {"normal": None}
+    for fn in ("boost", "purge"):
+        if fn in found:
+            modes[fn] = found[fn]
+    return {"modes": modes, "default": "normal", **({"bypass": found["bypass"]} if "bypass" in found else {}), "named": True}
+
+
+def address_of(device: dict) -> str:
+    """A device's own address on the network, from its configuration URL in Home Assistant
+    (a Shelly's is http://<its address>/)."""
+    m = re.match(r"^[a-z]+://\[?([0-9A-Fa-f:.]+)\]?(?::\d+)?(/|$)", str(device.get("configuration_url") or ""))
+    return m.group(1) if m else ""
+
+
 def map_flat(flat: Flat, devices: list[dict], entities: list[dict], states: dict) -> FlatEntities:
     devices, entities = fold_parts(devices, entities)
     by_mac: dict[str, dict] = {}
@@ -135,6 +179,7 @@ def map_flat(flat: Flat, devices: list[dict], entities: list[dict], states: dict
         role = dev.role
         if role == "screen":
             screen_ents = ents
+            fe.screen_address = address_of(ha)
         if role == "lights" and dev.type == "light":
             # Any make of light: each light entity, after the Pro 4PM's channels (areas.py names them in this order)
             for ent in sorted(e["entity_id"] for e in ents if _domain(e["entity_id"]) == "light"
@@ -155,6 +200,7 @@ def map_flat(flat: Flat, devices: list[dict], entities: list[dict], states: dict
                 fe.energy[f"light:{base + i}"] = ent
         elif role == "ventilation":
             fe.ventilation = _pick(ents, states, "switch")[:3]
+            fe.vent = vent_by_name(fe.ventilation, ents, states)
         elif role == "leak":
             fe.flood_moisture = _first(ents, states, "binary_sensor", "moisture")
             fe.flood_battery = _first(ents, states, "sensor", "battery")
@@ -171,6 +217,10 @@ def map_flat(flat: Flat, devices: list[dict], entities: list[dict], states: dict
             # A heater that reports its own fault (Tuya Local's "problem", Studio 07's panel heater)
             for ent in _pick(ents, states, "binary_sensor", "problem"):
                 fe.heater_faults[ent] = ha.get("name_by_user") or ha.get("name") or dev.name
+            # Its own buttons' lock: kept locked by the building (controller.py, policies.heater_child_lock)
+            for e in ents:
+                if _domain(e["entity_id"]) in ("lock", "switch") and "child" in _words(e, states):
+                    fe.child_locks[e["entity_id"]] = ha.get("name_by_user") or ha.get("name") or dev.name
         elif role == "heating_relay":
             fe.heating_switch = _first(ents, states, "switch", None)
         elif role == "environment":

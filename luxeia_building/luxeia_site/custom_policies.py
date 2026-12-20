@@ -13,7 +13,7 @@ A policy:
             "reading": "" | "humidity_above" | "temperature_above" | "temperature_below" | "co2_above",
             "value": number},
    "do": {"heating": "" | "set" | "max", "heating_value": number,
-          "ventilation": "" | a ventilation mode ("background", "normal", "boost"),
+          "ventilation": "" | a ventilation mode ("normal", "boost", "purge"; "background" where an MVHR has a low setting),
           "towel_rails": "" | "off"}}
 
 Which wins, for a flat: building management's own setting, then the first policy in the list that
@@ -35,7 +35,7 @@ READINGS = {"humidity_above": ("humidity", ">", "%", 30, 100, 5),
             "co2_above": ("co2", ">", " ppm", 400, 5000, 100)}
 READING_WORDS = {"humidity_above": "humidity above", "temperature_above": "temperature above",
                  "temperature_below": "temperature below", "co2_above": "CO₂ above"}
-MODE_WORDS = {"background": "Low", "normal": "Normal", "boost": "Boost"}
+MODE_WORDS = {"background": "Low", "normal": "Normal", "boost": "Boost", "purge": "Purge"}
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 _TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 

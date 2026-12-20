@@ -38,8 +38,20 @@ DEVICE_TYPES: dict[str, dict] = {
 DEFAULT_SETTINGS: dict = {
     # thermostat "auto": a heater whose own reading is more than heater_error out from the room's
     # (room sensor, else the screen) is worked from the room's; "room": always; "heater": never
-    "heating": {"min": 16, "max": 23, "void": 12, "step": 0.5, "start": 20, "thermostat": "auto", "heater_error": 2},
-    "ventilation": {"boost_minutes": 30, "boost_max_minutes": 60},
+    "heating": {"min": 16, "max": 23, "void": 12, "step": 0.5, "start": 20, "thermostat": "auto", "heater_error": 2,
+                # standby: what a heater worked from the room's reading waits at while the room is warm
+                # enough (never its lowest, 1° on the pilot's panel heaters, so it still guards against
+                # frost if the floor stops); reassert_minutes: every heater set again even if it seems right
+                "standby": 7, "reassert_minutes": 15},
+    # purge: a rapid air change started by building management; bypass_above: the summer bypass opens
+    # at or above this room temperature (0: the building leaves the bypass to the unit and to people)
+    "ventilation": {"boost_minutes": 30, "boost_max_minutes": 60, "purge_minutes": 20, "purge_max_minutes": 120, "bypass_above": 0},
+    # Towel rails (docs/flat-rules.md › Towel rails): a tap on the flat's screen runs one for a while
+    "towel_rails": {"minutes": 60, "extend_minutes": 30, "max_minutes": 180},
+    # Going away (docs/flat-rules.md › Going away): a tenant tells the screen when they're back; the
+    # heating is kept low, the towel rails and lights off, until warm_hours before they're back.
+    # controls_minutes: how long "Use the controls" (facilities, maintenance) holds off the away settings
+    "away": {"heating": 14, "controls_minutes": 60, "warm_hours": 24, "max_days": 120},
     "alerts": {
         "too_cold": 12,
         "too_hot": 28,
@@ -57,6 +69,7 @@ DEFAULT_SETTINGS: dict = {
         "void_lights_minutes": 60,  # lights on in an empty flat
         "welfare_days": 3,         # no movement or water in an occupied flat (0: off)
         "maintenance_overdue_hours": 0,  # maintenance mode this long past its planned end (0: at once)
+        "screen_away_minutes": 15,  # a flat's screen not connected for this long (0: never said)
     },
     "void_water": "open",
     # What the floors do by themselves to an empty flat (docs/policies.md): each can be switched off
@@ -65,9 +78,13 @@ DEFAULT_SETTINGS: dict = {
         "void_ventilation": "on",  # ventilation runs low (off: its usual mode)
         "void_lights_off": "on",   # lights switched off when the flat goes empty
         "void_towel_rails_off": "on",  # towel rails kept off in an empty flat
+        "heater_child_lock": "on",  # heaters' own buttons locked, where they have a child lock
+        "towel_rail_timer": "on",  # an occupied flat's towel rails run only while their timer does
         "put_back": "on",          # a heater or the ventilation changed by hand is put back at once
         "custom": [],              # the building's own policies, made by Luxeia (custom_policies.py)
     },
+    # A screen's set-up code must come from that flat's own Wall Display (its address in Home Assistant)
+    "screens": {"match_display": "on"},
     # Maintenance mode (docs/maintenance-mode.md): the floor leaves a flat's devices alone
     "maintenance_mode": {
         "hours": 4,                # how long the work is planned to take, unless people say
@@ -104,7 +121,7 @@ DEFAULT_SETTINGS: dict = {
     "flats": {"floor_in_number": "on"},
     # A tripwire touched (luxeia_site/tripwire.py): the building goes into Watch by itself (on),
     # or only says so (off) (docs/security.md › Tripwires)
-    "security": {"auto_watch": "on"},
+    "security": {"auto_watch": "on", "sign_in_attempts": 10},  # sign_in_attempts: luxeia_floor/signin.py (0: never block)
     # The Pro 4PM's wall switch inputs: follow (latching switches) or flip
     # (push buttons). To confirm with the switches fitted.
     "light_switches": "follow",
@@ -115,7 +132,9 @@ DEFAULT_SETTINGS: dict = {
 DEFAULT_TEMPLATE: dict = {
     "id": "default",
     "lights": [],
-    "ventilation": {"modes": {"background": 0, "normal": 1, "boost": 2}, "default": "normal"},
+    # The pilot's MVHR (the owner, 20 December 2026): the Pro 3's relays are Boost, Purge and the summer
+    # Bypass, and with none on it runs normally. Relays named so in Home Assistant are found by name
+    "ventilation": {"modes": {"normal": None, "boost": 0, "purge": 1}, "default": "normal", "bypass": 2},
     "appliances": [],
     "power": ["sockets", "whole_flat"],
     "heating": "climate",
@@ -270,6 +289,10 @@ def building_from_dict(building: dict, template: dict | None, flats: list | None
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", _ident(b.get(k))):
             problems.append(f"building.yaml: '{k}' must be a short lowercase id (letters, numbers, dashes)")
     tpl = _merge(DEFAULT_TEMPLATE, template or {})
+    if isinstance((template or {}).get("ventilation"), dict):
+        # A building's own ventilation replaces the default whole: merged, an old three-speed layout
+        # and the Boost, Purge and Bypass default made nonsense (two modes on one relay)
+        tpl["ventilation"] = copy.deepcopy(template["ventilation"])
     settings = _merge(DEFAULT_SETTINGS, b.get("settings") or {})
     from .settings import check as check_settings
 
@@ -299,6 +322,9 @@ def building_from_dict(building: dict, template: dict | None, flats: list | None
     modes = tpl["ventilation"].get("modes") or {}
     if tpl["ventilation"].get("default") not in modes:
         problems.append("template.yaml: ventilation default isn't one of its modes")
+    bp = tpl["ventilation"].get("bypass")
+    if bp is not None and (not isinstance(bp, int) or isinstance(bp, bool) or not 0 <= bp <= 2 or bp in modes.values()):
+        problems.append("template.yaml: ventilation bypass must be a relay (0, 1 or 2) that no mode uses")
     if tpl["heating"] not in ("climate", "relay"):
         problems.append("template.yaml: heating must be climate or relay")
 

@@ -239,10 +239,29 @@ class Site:
                 self.floor_flats(parts[1], data)
             elif parts[2] == "audit" and isinstance(data, dict):
                 self._keep({**data, "source": f"floor {parts[1]}"})
+            elif parts[2] == "report" and isinstance(data, dict):
+                self.screen_report(parts[1], data)
             elif parts[2] == "answer" and isinstance(data, dict):
                 f = self.waiting.pop(str(data.get("id")), None)
                 if f and not f.done():
                     f.set_result(data)
+
+    def screen_report(self, floor: str, data: dict) -> None:
+        """A problem reported from a flat's screen (Report a problem): a job for facilities, logged."""
+        fid = str(data.get("flat") or "")
+        flat = next((f for f in self.building.flats if f.id == fid), None)
+        if not flat or str(flat.floor) != str(floor):
+            return  # a floor reports only its own flats
+        title = str(data.get("title") or "Something else")[:60]
+        job, err = self.jobs.create({"title": f"{title}: reported from flat {fid}'s screen",
+                                     "detail": f"The tenant reported a problem with {title.lower()} from the flat's screen.",
+                                     "where": f"flat:{fid}", "priority": "P3", "source": "resident"},
+                                    "the flat's screen", self.flat_ids, set(self.floors), {})
+        if job:
+            self.note(f"Raised {job['id']}: {job['title']}", "the flat's screen", fid, job=job["id"])
+            self.tell_job(job)
+        else:
+            log.warning("a problem reported from flat %s's screen couldn't be raised as a job: %s", fid, err)
 
     # --- flats found in the floors' Home Assistant (luxeia_site/areas.py) ----------------
     FLAT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,23}$")
@@ -456,11 +475,15 @@ class Site:
         floors = [f.id for f in self.building.floors] if floors is None else floors
         got = await asyncio.gather(*(self.ask_floor(fl, {"kind": "report", "start": start, "end": end, "period": period, "limits": limits}) for fl in floors))
         answers, errors = {}, {}
+        later = set()
         for fl, a in zip(floors, got):
             if a.get("ok"):
                 answers[fl] = a["report"]
             else:
                 errors[fl] = a.get("error") or "no answer"
+                if a.get("later"):
+                    later.add(fl)
+        self._floors_later = later  # up but just starting, as last asked (summaries.py waits for them)
         return answers, errors
 
     def scoped(self, floors: set[str] | None):
@@ -503,6 +526,7 @@ class Site:
             previous = {"kwh": prev["totals"]["kwh"], "litres": prev["totals"]["litres"], "cost": prev["totals"]["cost_total"]}
         out = reports.compile_report(building, start, end, period, answers, errors, self.tenancies,
                                      alerts, log, self.settings(), previous)
+        out["later"] = sorted(set(errors) & getattr(self, "_floors_later", set()))
         if not errors and cache:
             self._reports_cache = {key: (self.clock(), out)}
         return out
@@ -660,7 +684,8 @@ class Site:
         return merged
 
     def publish_settings(self) -> None:
-        self.client.publish(f"{self.base}/site/settings", json.dumps({"changes": self.settings_changes}, sort_keys=True), qos=1, retain=True)
+        self.client.publish(f"{self.base}/site/settings", json.dumps({"changes": self.settings_changes, "app": self.tenant_url}, sort_keys=True),
+                            qos=1, retain=True)
 
     def save_settings(self, values: dict, by: str) -> list[str]:
         """values: {path: value} for any settings; checked together, then sent to every floor."""
@@ -1034,6 +1059,21 @@ class Site:
                                       if s["screen_page"] == "restart" else
                                       f"Floor {fl}'s controller couldn't put the screens' page in its Home Assistant. "
                                       "Check the Luxeia building controller add-on's log on that NUC.")})
+            si = s.get("sign_in") or {}
+            if s.get("online") and si.get("state") in ("hand", "failing"):
+                # Home Assistant's sign-in blocking (luxeia_floor/signin.py) couldn't be set by itself:
+                # Luxeia's job, said calmly. Waiting for the night, or restarting to try it, isn't said
+                alerts.append({"id": "sign_in_setup", "level": "amber", "flat": "", "floor": fl, "since": 0,
+                               "text": f"Floor {fl}'s Home Assistant isn't blocking repeated wrong sign-ins",
+                               "do": f"Luxeia: {si.get('why') or 'its web server settings need looking at'}. Nothing else is affected."})
+            for b in si.get("blocked") or [] if s.get("online") else []:
+                if not b.get("flat"):
+                    # A flat's screen is said on the flat; anything else on the floor
+                    alerts.append({"id": "sign_in_blocked", "level": "amber", "flat": "", "floor": fl, "since": 0, "address": b.get("address", ""),
+                                   "text": f"{b.get('address')} was blocked from floor {fl}'s Home Assistant",
+                                   "do": "After too many wrong sign-ins from it. If it's someone's laptop on the building network (an engineer's), "
+                                         f"press Let it back in: floor {fl}'s Home Assistant restarts (about a minute; the flats keep running). "
+                                         "If nobody knows whose it is, leave it blocked and tell Luxeia."})
             if not s.get("online") and not self.floor_joined(fl):
                 # Being set up: never joined this site bus. Said calmly, with what to do, and no phone alert
                 alerts.append({"id": "floor_joining", "level": "amber", "flat": "", "floor": fl, "since": 0,

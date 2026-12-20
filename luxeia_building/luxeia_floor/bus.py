@@ -58,6 +58,8 @@ class FloorBus:
         self.connected = False
         self.down_since: float | None = time.monotonic()   # off the bus since (None: on it)
         self.refused = 0
+        # A problem reported from a flat's screen goes to the site controller, which raises a job
+        ctl.on_report = self._report
         self.on_refused = None   # called when the site bus keeps refusing this floor's sign-in
         self.client.connect_async(u.hostname or "localhost", u.port or 1883, keepalive=30)
         self.client.loop_start()
@@ -75,6 +77,8 @@ class FloorBus:
             "flats": sorted(self.ctl.flats), "at": time.time(),
             # The page the flats' Wall Displays open (screen_page.py): ok, restart (Home Assistant once), failing
             **({"screen_page": self.ctl.screen_page.state} if getattr(self.ctl, "screen_page", None) else {}),
+            # Home Assistant's sign-in blocking (signin.py): whether it's on, and who was blocked
+            **({"sign_in": self.ctl.signin.status(self.ctl.screen_flat)} if getattr(self.ctl, "signin", None) else {}),
             # Its tripwires: the newest touch, for the facilities app (it tells Luxeia itself)
             **({"security": self.ctl.tripwires.status()} if getattr(self.ctl, "tripwires", None) else {})}), qos=1, retain=True)
 
@@ -107,6 +111,12 @@ class FloorBus:
         self._last[fid] = body
         self.client.publish(f"{self.base}/flat/{fid}/state", body, qos=1, retain=True)
         self.client.publish(f"{self.base}/flat/{fid}/alerts", json.dumps(view.get("alerts", [])), qos=1, retain=True)
+
+    def _report(self, report: dict) -> bool:
+        if not self.connected:
+            return False
+        self.client.publish(f"{self.base}/floor/{self.floor}/report", json.dumps(report), qos=1)
+        return True
 
     def _audit(self, entry: dict) -> None:
         self.client.publish(f"{self.base}/floor/{self.floor}/audit", json.dumps(entry), qos=1)
@@ -156,6 +166,8 @@ class FloorBus:
         if msg.topic.endswith("/site/occupancy") and isinstance(data, dict):
             self._run(self._occupancy(data))
         elif msg.topic.endswith("/site/settings") and isinstance(data, dict):
+            # The students' phone app's address comes with the settings, for the screens' QR code
+            self.ctl.app_link = str(data.get("app") or "")[:200]
             self._run(self.ctl.apply_settings(data.get("changes") or {}, "the site controller"))
         elif msg.topic.endswith("/site/flats") and isinstance(data, dict):
             mine = set((data.get("floors") or {}).get(self.floor) or [])
@@ -233,9 +245,30 @@ class FloorBus:
         if data.get("kind") == "update":
             await self._update(data, out)
             return
+        if data.get("kind") == "unblock":
+            # Let an address back into this floor's Home Assistant (signin.py): it restarts
+            si = getattr(self.ctl, "signin", None)
+            address = str(data.get("address") or "")
+            error = await si.unblock(address) if si else "This floor can't change Home Assistant's blocked addresses."
+            if not error:
+                fid = self.ctl.screen_flat(address)
+                what = "this flat's screen" if fid else address
+                self.ctl.store.audit(fid, f"Let {what} back into the floor's Home Assistant: it restarts (about a minute)",
+                                     by=str(data.get("by") or "building management")[:80], reason=str(data.get("reason") or "")[:200])
+            out.update(ok=not error, **({"error": error} if error else {}))
+            self.status()
+            self.client.publish(f"{self.base}/floor/{self.floor}/answer", json.dumps(out), qos=1)
+            return
+        not_ready = ""
         try:
             if data.get("kind") != "report":
                 raise ValueError("unknown question")
+            not_ready = await self._history_not_ready()
+            if not_ready:
+                # Home Assistant still starting (a restart, the sign-in setting, an update): figures read
+                # now could look complete but be short. Said as not answering, so the day is asked again
+                # (summaries.py sends it again)
+                raise ValueError(not_ready)
             problem = report.check(data.get("start"), data.get("end"), data.get("period"))
             if problem:
                 raise ValueError(problem)
@@ -243,7 +276,26 @@ class FloorBus:
         except Exception as e:  # always answer: the site is waiting
             log.warning("couldn't answer a report request: %s", e)
             out.update(ok=False, error=str(e) or type(e).__name__)
+            if not_ready:
+                out["later"] = True  # up, just starting: a day's summary waits for it (summaries.py)
         self.client.publish(f"{self.base}/floor/{self.floor}/answer", json.dumps(out, separators=(",", ":")), qos=1)
+
+    async def _history_not_ready(self) -> str:
+        """Why Home Assistant's history can't be read in full yet ('' when it can): still starting,
+        or its recorder not running or moving its database. Asked of Home Assistant itself, never a
+        fixed wait (one after every reconnection left reports missing floors for a minute)."""
+        if not getattr(self.ctl, "looked_again", True):
+            return "it has only just connected to its Home Assistant and is still finding its flats' meters; ask again in a minute"
+        try:
+            cfg = await self.ctl.ha.send({"type": "get_config"})
+            if isinstance(cfg, dict) and cfg.get("state") not in (None, "RUNNING"):
+                return "its Home Assistant is still starting; ask again in a minute"
+            info = await self.ctl.ha.send({"type": "recorder/info"})
+            if isinstance(info, dict) and (info.get("migration_in_progress") or info.get("thread_running") is False):
+                return "its Home Assistant's history is still being prepared; ask again in a minute"
+        except Exception:  # noqa: BLE001  (an older Home Assistant, or a pretend one: the report says if it can't read)
+            return ""
+        return ""
 
     async def _update(self, data: dict, out: dict) -> None:
         """The site controller asks this floor to update its add-on to the version the
@@ -294,7 +346,9 @@ class FloorBus:
         last, said = None, 0.0
         while not self.closed:
             await asyncio.sleep(2)
-            now = (self.ctl.ready, self.ctl.ha_ok)
+            si = getattr(self.ctl, "signin", None)
+            # Sign-in blocking changing (a block, a wrong try, set on): told at once too
+            now = (self.ctl.ready, self.ctl.ha_ok, json.dumps(si.status(self.ctl.screen_flat), sort_keys=True) if si else "")
             if self.connected and (now != last or time.time() - said >= 60):
                 self.status()
                 last, said = now, time.time()
