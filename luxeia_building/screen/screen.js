@@ -86,9 +86,10 @@ function markSeen(id) {
   const live = new Set(((s.flat && s.flat.messages) || []).map((m) => m.id));
   try { localStorage.setItem(SEEN_STORE, JSON.stringify([...s.seen].filter((x) => live.has(x)))); } catch { /* this visit only */ }
 }
-// Important messages stay up until they end; others until they've been read here
+// A new message pops up over the screen until it's dismissed, important or not (the owner, 21 December
+// 2026: a banner pushed the whole screen down); after that it's on the Building page only
 function shownMessages() {
-  return ((s.flat && s.flat.messages) || []).filter((m) => m.level === 'important' || !s.seen.has(m.id));
+  return ((s.flat && s.flat.messages) || []).filter((m) => !s.seen.has(m.id));
 }
 function clockText(sec) {
   try { return new Intl.DateTimeFormat('en-GB', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: s.tz }).format(new Date(sec * 1000)).replace(/\s/g, '').toLowerCase(); } catch { return ''; }
@@ -599,7 +600,8 @@ function sizeLights(fill) {
   g.style.setProperty('--sqw', `${tooSmall ? widthOnly : Math.max(best.sq, 40)}px`);
   g.style.setProperty('--cols', best.cols);
   g.style.setProperty('--tg', `${gap}px`);
-  g.style.setProperty('--jc', !tooSmall && best.sq < widthOnly - 1 ? 'center' : 'space-between');
+  // Squares that don't fill the width start from the left, in line with the card's heading (the owner, 21 December 2026)
+  g.style.setProperty('--jc', !tooSmall && best.sq < widthOnly - 1 ? 'start' : 'space-between');
   // Smaller tiles drop what doesn't fit: a smaller bulb, then no bulb, then (only as wide strips) the
   // On/Off line; the colour still says which are on, and a screen reader hears it
   g.classList.toggle('is-small', best.sq < 125);
@@ -673,16 +675,12 @@ function render() {
       + `<button type="button" class="pill pill--gold" data-action="away-resume">Back to away</button></div>`);
   }
   const msgs = shownMessages();
-  if (msgs.length) {
-    const m = msgs[0];
-    const more = msgs.length > 1 ? ` <span class="banner__more">+${msgs.length - 1} more</span>` : '';
-    banners.push(`<button type="button" class="banner banner--message${m.level === 'important' ? ' is-important' : ''}" data-action="message" data-id="${esc(m.id)}"`
-      + ` aria-label="${m.level === 'important' ? 'Important message' : 'Message'} from your building: ${esc(m.text)}. Tap to read${msgs.length > 1 ? ` (${msgs.length} messages)` : ''}">`
-      + `${ICONS.message}<span class="banner__text">${esc(m.text)}</span>${more}</button>`);
-  }
   if (s.reading && !((f.messages || []).some((x) => x.id === s.reading))) closeMessage();  // it ended while open
-  // The most important first, and only as many as leave room for the controls (messages are on the
-  // Building page too, with a dot on its name)
+  // A new message pops up by itself, over the screen, until it's dismissed (never a banner)
+  if (msgs.length && !s.reading) openMessage(msgs[0].id);
+  // One that arrives while another's open: Next message
+  if (s.reading) $('msg-next').hidden = !msgs.some((x) => x.id !== s.reading);
+  // The most important first, and only as many as leave room for the controls
   $('banners').innerHTML = banners.slice(0, innerHeight < 600 ? 2 : 3).join('');
   $('app').classList.toggle('has-banner', banners.length > 0);
 

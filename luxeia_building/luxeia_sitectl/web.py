@@ -45,7 +45,8 @@ FACILITIES = {"lights.set": "control", "lights.all": "control", "heating.set": "
               "water.close": "water", "water.reopen": "water", "screen.pair": "screens", "screen.stop": "screens",
               "maintenance.start": "control", "maintenance.end": "control",
               "ventilation.purge": "control", "ventilation.cancel_purge": "control", "ventilation.bypass": "control",
-              "towel_rail.on": "control", "towel_rail.more": "control", "towel_rail.off": "control", "away.start": "control", "away.end": "control"}
+              "towel_rail.on": "control", "towel_rail.more": "control", "towel_rail.off": "control", "away.start": "control", "away.end": "control",
+              "heater.set": "control", "towel_rail.set": "control"}
 NEEDS_REASON = {"heating.override", "ventilation.override", "water.close", "water.reopen", "maintenance.start", "ventilation.bypass"}
 CANT = "Your account can't do that. Whoever looks after staff accounts can change what you can do."
 
@@ -452,6 +453,14 @@ async def command(request: web.Request) -> web.Response:
     if FACILITIES[cmd] not in who["rights"]:
         _refuse(403, CANT)
     _flat_ok(request, who, fid)
+    # Permanent maintenance mode is Luxeia's alone, to start and to end (the owner, 21 December 2026:
+    # for commissioning, with nothing in the way until it's switched off by hand)
+    current = ((request.app[SITE].flats.get(fid) or {}).get("maintenance") or {})
+    if who["role"] != "owner" and ((cmd == "maintenance.start" and (body.get("permanent") or current.get("permanent")))
+                                   or (cmd == "maintenance.end" and current.get("permanent"))):
+        _refuse(403, "Only Luxeia starts or ends permanent maintenance mode.")
+    if cmd == "maintenance.end" and current.get("permanent"):
+        body["permanent"] = True
     if cmd in NEEDS_REASON and not str(body.get("reason") or "").strip() and not (cmd.endswith("override") and body.get("target") is None and body.get("max") is None and body.get("mode") is None):
         return web.json_response({"ok": False, "error": "Say why, for the log."}, status=422)
     result = await request.app[SITE].command(fid, cmd, body, who["name"])
@@ -1006,7 +1015,11 @@ async def floor_maintenance(request: web.Request) -> web.Response:
     if not flats:
         return web.json_response({"ok": False, "error": "That floor has no flats yet."}, status=422)
     cmd = "maintenance.start" if start else "maintenance.end"
-    payload = {"scope": "floor", "reason": body.get("reason") or "", **({"hours": body["hours"]} if "hours" in body else {})}
+    if body.get("permanent") and who["role"] != "owner":
+        _refuse(403, "Only Luxeia starts or ends permanent maintenance mode.")
+    payload = {"scope": "floor", "reason": body.get("reason") or "", **({"hours": body["hours"]} if "hours" in body else {}),
+               # Luxeia ending a floor's maintenance ends a permanent one too; anyone else's leaves it
+               **({"permanent": True} if body.get("permanent") or (not start and who["role"] == "owner") else {})}
     results = await asyncio.gather(*(site.command(fid, cmd, payload, who["name"]) for fid in flats))
     failed = [fid for fid, r in zip(flats, results) if not r.get("ok")]
     site.note(f"Floor {floor} {'put in maintenance mode' if start else 'taken out of maintenance mode'}"

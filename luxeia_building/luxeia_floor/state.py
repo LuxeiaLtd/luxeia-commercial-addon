@@ -135,7 +135,7 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
         actions = [a["hvac_action"] for a in attrs if "hvac_action" in a]
         # Each heater as it really is (what it's set to can differ from the flat's temperature: worked
         # from the room's reading, it's held at standby while the room is warm enough), for facilities
-        heater_list = [{"name": (a.get("friendly_name") or "Heater"), "set": a.get("temperature"), "reads": a.get("current_temperature"),
+        heater_list = [{"entity": c, "name": (a.get("friendly_name") or "Heater"), "set": a.get("temperature"), "reads": a.get("current_temperature"),
                         "mode": _st(states, c).get("state"), "online": available(states, c),
                         "by_room": rules.heater_by_room(a.get("current_temperature"), temp, settings)}
                        for c, a in zip(heaters, attrs)]
@@ -154,6 +154,9 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
         # One control for the flat's towel rails (usually one): on if any is, its own reading
         "on": any(_st(states, c).get("state") not in ("off",) + GONE for c in rails) if any(available(states, c) for c in rails) else None,
         "reads": next((round(float(a["current_temperature"]), 1) for a in rail_attrs if a.get("current_temperature") is not None), None),
+        # What it's set to, and the range it takes (facilities set it by hand in maintenance mode)
+        "set": next((a["temperature"] for a in rail_attrs if a.get("temperature") is not None), None),
+        "range": next(([a.get("min_temp"), a.get("max_temp")] for a in rail_attrs if a.get("max_temp") is not None), None),
         "until": rec.get("towel_until") if float(rec.get("towel_until") or 0) > now else None,
         "minutes": int(tr.get("minutes", 60)), "more": int(tr.get("extend_minutes", 30)),
         "online": any(available(states, c) for c in rails),

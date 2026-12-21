@@ -67,6 +67,7 @@ ACTIONS = {
     "water.reopen": "turn the water back on",
     "screen.pair": "set up the screen", "screen.stop": "stop the screen",
     "maintenance.start": "put the flat in maintenance mode", "maintenance.end": "end maintenance mode",
+    "heater.set": "set the heater", "towel_rail.set": "set the towel rail",
 }
 
 
@@ -113,10 +114,18 @@ def describe(command: str, changes: dict, body: dict, flat) -> str:
         return "Screen stopped: it shows a set-up code until it's set up again"
     if command == "maintenance.start" and changes.get("maintenance"):
         m = changes["maintenance"]
+        if m.get("permanent"):
+            whole = " with the rest of the floor" if m.get("scope") == "floor" else ""
+            return (f"Permanent maintenance mode started{whole}: everything in the flat is set by hand, from its screen and here, "
+                    "with no building settings, until Luxeia ends it. The leak shut-off still works")
         hours = (m["until"] - m["since"]) / 3600
         whole = "with the rest of the floor" if m.get("scope") == "floor" else ""
-        return (f"Maintenance mode {('started ' + whole).strip()}: the building leaves the flat's heating, ventilation and towel rails "
-                f"as people set them until it's ended (planned to end in {_hours(body, hours)}). The leak shut-off still works")
+        return (f"Maintenance mode {('started ' + whole).strip()}: everything in the flat is set by hand, from its screen and here, "
+                f"with no building settings, until it's ended (planned to end in {_hours(body, hours)}). The leak shut-off still works")
+    if command == "heater.set":
+        return f"{body.get('name') or 'A heater'} set to {float(body.get('target')):g}° by hand (maintenance mode)"
+    if command == "towel_rail.set":
+        return f"Towel rail set to {float(body.get('target')):g}° by hand (maintenance mode)"
     if command == "maintenance.end" and "maintenance" in changes:
         return "Maintenance mode ended: the building puts its own settings back"
     return ""
@@ -246,6 +255,7 @@ class Controller:
         self._soon_tasks: dict[str, asyncio.Task] = {}
         self.looked_again = True  # False from each connection until the first second look (look_again)
         self._held: dict[str, object] = {}
+        self._manual_now: set[str] = set()   # flats in maintenance mode with a press to carry out (_maintenance)
         self._pol_active: dict[str, set[str]] = {}
         self.ha_ok = False
         self.ready = False  # connected, every flat mapped and its leak automation saved
@@ -365,6 +375,8 @@ class Controller:
         for fid, fe in self.entities.items():
             if fe.missing:
                 log.warning("flat %s: not found in Home Assistant: %s", fid, ", ".join(fe.missing))
+            if fe.ventilation:
+                log.info("flat %s: %s", fid, self.vent_words(fid, fe))
             # Seed leak protection with what the devices say now
             if fe.valve:
                 await self._leak(fid, {"type": "valve", "state": (self.states.get(fe.valve) or {}).get("state", "")}, now, quiet=True)
@@ -782,8 +794,10 @@ class Controller:
             rec.pop("boost_from", None)
             self.store.save()
         if rules.in_maintenance(rec):
-            # Maintenance mode: the floor leaves every device as people set it (the leak shut-off
-            # apart, which doesn't come through here)
+            # Maintenance mode is manual (the owner, 21 December 2026): no building settings, nothing put
+            # back; the heaters' own buttons unlocked; a press on the screen or here carried out as it is
+            # (the leak shut-off apart, which doesn't come through here)
+            await self._maintenance(fid, rec, now)
             return
         fx = self.effects(fid, now)
         # Heating
@@ -918,6 +932,67 @@ class Controller:
                 for e, w, h in zip(fe.ventilation, want, have):
                     if w and not h:
                         await self._send((e, "on"), lambda e=e: self.ha.call("switch", "turn_on", e))
+
+    async def _maintenance(self, fid: str, rec: dict, now: float) -> None:
+        fe, flat = self.entities[fid], self.flats[fid]
+        mm = rec.get("maintenance") or {}
+        if not mm.get("unlocked"):
+            for lk_e, hname in fe.child_locks.items():
+                if available(self.states, lk_e) and self.states[lk_e].get("state") in ("locked", "on"):
+                    dom = lk_e.split(".")[0]
+                    await self._send((lk_e, "unlocked"), lambda e=lk_e, d=dom: self.ha.call(d, "unlock" if d == "lock" else "turn_off", e),
+                                     fid, f"{hname}'s own buttons unlocked (its child lock)",
+                                     "the flat is in maintenance mode, so everything can be set by hand; locked again when it ends")
+            mm["unlocked"] = True
+            self.store.save()
+        if fid not in self._manual_now:
+            return
+        self._manual_now.discard(fid)
+        # Heating: every room heater to the flat's temperature as chosen, its own thermostat doing the rest
+        if rec.get("target") is not None:
+            for c in room_heaters(fe, self.states, self.settings):
+                await self._manual_heater(fid, c, float(rec["target"]), "")
+        # Towel rail: on or off as asked
+        on = bool(rec.get("towel_until") and rec["towel_until"] > now)
+        for c in towel_rails(fe, self.states, self.settings):
+            if available(self.states, c) and (self.states[c].get("state") != "off") != on:
+                modes = (self.states[c].get("attributes") or {}).get("hvac_modes") or ["heat"]
+                mode = ("heat" if "heat" in modes else modes[0]) if on else "off"
+                await self._send((c + "#mode", mode), lambda c=c, m=mode: self.ha.call("climate", "set_hvac_mode", c, hvac_mode=m),
+                                 fid, f"{_name(self.states, c, 'The towel rail')} switched {'on' if on else 'off'}", "set by hand (maintenance mode)")
+        # Ventilation: boost or purge while asked for, else normal running (both off); the bypass as set
+        if len(fe.ventilation) == 3 and all(available(self.states, e) for e in fe.ventilation):
+            vent = flat.ventilation
+            mode = "purge" if rec.get("purge_until", 0) > now and "purge" in (vent.get("modes") or {}) else \
+                "boost" if rec.get("boost_until", 0) > now and "boost" in (vent.get("modes") or {}) else "normal"
+            have = [self.states[e].get("state") == "on" for e in fe.ventilation]
+            ov = rec.get("bypass_override")
+            want = rules.relays_for(mode, vent, bypass=ov if ov in (True, False) else None, have=have)
+            if want != have:
+                self._say(fid, fid + "#ventilation", mode, f"Ventilation set to {MODE_NAMES.get(mode, mode)}", "set by hand (maintenance mode)", "")
+                for e, w, h in zip(fe.ventilation, want, have):
+                    if h and not w:
+                        await self._send((e, "off"), lambda e=e: self.ha.call("switch", "turn_off", e))
+                for e, w, h in zip(fe.ventilation, want, have):
+                    if w and not h:
+                        await self._send((e, "on"), lambda e=e: self.ha.call("switch", "turn_on", e))
+
+    async def _manual_heater(self, fid: str, c: str, target: float, role: str) -> str:
+        """One heater (or towel rail) to a temperature, by hand: switched to heating if it's off."""
+        if not available(self.states, c):
+            return f"{_name(self.states, c, 'The heater')} isn't answering."
+        st = self.states[c]
+        a = st.get("attributes") or {}
+        lo, hi = _num_or(a.get("min_temp"), 5.0), _num_or(a.get("max_temp"), 80.0)
+        want = min(max(target, lo), hi)
+        name = _name(self.states, c, "The heater")
+        if st.get("state") == "off" and "heat" in (a.get("hvac_modes") or ["heat"]):
+            await self._send((c + "#mode", "heat"), lambda c=c: self.ha.call("climate", "set_hvac_mode", c, hvac_mode="heat"),
+                             fid, f"{name} switched to heating", "set by hand (maintenance mode)")
+        if a.get("temperature") != want:
+            await self._send((c, want), lambda c=c, w=want: self.ha.call("climate", "set_temperature", c, temperature=w),
+                             fid, f"{name} set to {want:g}°", "set by hand (maintenance mode)")
+        return ""
 
     # --- views ------------------------------------------------------------------
     def _refresh(self, fid: str, now: float) -> None:
@@ -1126,6 +1201,23 @@ class Controller:
         self.poke(fid)  # an old screen for this flat stops at once
         return ""
 
+    def vent_words(self, fid: str, fe) -> str:
+        """Which of the flat's MVHR relays does what, as its log says it (Studio 05's Boost once
+        switched its Bypass on, 21 December 2026): from their names in Home Assistant, or the layout's order."""
+        v = self.flats[fid].ventilation if fid in self.flats else {}
+        def name(i):
+            eid = fe.ventilation[i] if i is not None and i < len(fe.ventilation) else ""
+            friendly = ((self.states.get(eid) or {}).get("attributes") or {}).get("friendly_name") or ""
+            return f"{eid} ({friendly})" if friendly else eid or "none"
+        if (fe.vent or {}).get("problem"):
+            return f"ventilation can't be worked: {fe.vent['problem']}; name them Boost, Purge and Bypass"
+        parts = [f"{fn.capitalize()} is {name((v.get('modes') or {}).get(fn))}" for fn in ("boost", "purge") if (v.get("modes") or {}).get(fn) is not None]
+        if v.get("bypass") is not None:
+            parts.append(f"Bypass is {name(v['bypass'])}")
+        how = "from their names in Home Assistant" if (fe.vent or {}).get("named") else \
+            "by the building layout's order, as none is called Boost, Purge or Bypass in Home Assistant"
+        return f"ventilation {how}: " + ("; ".join(parts) or "no relays to work")
+
     def screen_mismatch(self, fid: str, source: str) -> str:
         """Whether a code came from another flat's screen (the owner, 20 December 2026: starting set-up
         in flat 7 with flat 8's screen's code must not work). Each flat's Wall Display is a device in
@@ -1227,6 +1319,15 @@ class Controller:
                             name = _name(self.states, c, "The towel rail")
                             await self._send((c + "#mode", "off"), lambda c=c: self.ha.call("climate", "set_hvac_mode", c, hvac_mode="off"),
                                              fid, f"{name} switched off", f"{_who_word(role)} turned it off")
+            elif a[0] == "heater":
+                fe = self.entities.get(fid)
+                if not fe or a[1] not in room_heaters(fe, self.states, self.settings):
+                    return {"ok": False, "error": "That heater isn't in this flat."}
+                body = {**(body or {}), "name": _name(self.states, a[1], "The heater")}
+                problem = await self._manual_heater(fid, a[1], a[2], role) or problem
+            elif a[0] == "towel_temp":
+                for c in towel_rails(self.entities[fid], self.states, self.settings) if fid in self.entities else []:
+                    problem = await self._manual_heater(fid, c, a[1], role) or problem
             elif a[0] == "away_start":
                 err = self._away_start(fid, a[1], role, now)
                 if err:
@@ -1253,6 +1354,9 @@ class Controller:
             by, reason = "tenancies", ""
         if said and (role == "facilities" or command.startswith("away.")):
             self.store.audit(fid, said, by=by if role == "facilities" else _who_word(role), reason=reason)
+        if rules.in_maintenance(rec) and command.split(".")[0] in ("heating", "ventilation", "towel_rail"):
+            # Maintenance mode is manual: this press is carried out at once, as it is, and nothing after
+            self._manual_now.add(fid)
         await self._reconcile(fid, now)
         self._refresh(fid, now)
         return {"ok": not problem, **({"error": problem} if problem else {})}

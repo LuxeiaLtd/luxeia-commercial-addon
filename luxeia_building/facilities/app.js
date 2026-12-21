@@ -905,12 +905,16 @@ function maintenanceCard(fid, st) {
 }
 async function maintenanceDialog(title, extend) {
   const hours = (s.b.maintenance_mode || {}).hours || 4;
+  // Permanent maintenance mode (commissioning): Luxeia's alone, ended only by Luxeia
+  const luxeia = !extend && s.me && s.me.role === 'owner';
   return ask({ title, ok: extend ? 'Extend it' : 'Start maintenance mode', fields: [
-    { html: extend ? '<p class="note">From now, how much longer the work should take.</p>' : '<p class="note">The building leaves heating, ventilation and towel rails as you set them until you end it. The leak shut-off still works. If it\'s left on past the time you give, facilities are told.</p>' },
+    { html: extend ? '<p class="note">From now, how much longer the work should take.</p>' : '<p class="note">Everything is set by hand until it ends: the flat\'s screen and the controls here work the devices directly, the heaters\' own buttons are unlocked, and the building\'s settings wait. The leak shut-off still works. If it\'s left on past the time you give, facilities are told.</p>' },
+    ...(luxeia ? [{ name: 'kind', label: 'How long', options: [{ value: 'planned', label: 'For the hours below' }, { value: 'permanent', label: 'Permanent: until Luxeia ends it (commissioning)' }], value: 'planned' }] : []),
     { name: 'hours', label: 'How long the work should take (hours)', type: 'number', step: '0.25', min: '0.25', value: hours },
     { ...reasonField, value: '' }],
-    check: (x) => needReason(x) || (Number(x.hours) > 0 ? '' : 'Give the hours.') });
+    check: (x) => needReason(x) || (x.kind === 'permanent' || Number(x.hours) > 0 ? '' : 'Give the hours.') });
 }
+const mmBody = (v) => (v.kind === 'permanent' ? { permanent: true, reason: v.reason } : { hours: Number(v.hours), reason: v.reason });
 
 // --- commissioning (docs/commissioning.md › In the facilities app) ------------------------
 const CM_TONE = { todo: '', progress: 'amber', ready: 'gold', signed: 'green', attention: 'red' };
@@ -1406,11 +1410,12 @@ function flatOverview(fid, st, tenancy) {
     return `<div class="banner away-card">${ico('calendar')}<div><b>Going away</b><span>The tenant is away until ${esc(dateText(a.back))}${a.by ? `, set from ${esc(a.by)}` : ''}. The building keeps the heating low and the towel rail and lights off${warm ? `, and the heating comes back at ${esc(time(warm))} on ${esc(dateText(new Intl.DateTimeFormat('en-CA', { timeZone: tz() }).format(warm)))}` : ''}.${a.controls_until ? ` The controls are open on the flat's screen until ${esc(time(new Date(a.controls_until * 1000)))}.` : ''}</span></div>${can('control') ? `<button type="button" class="btn btn--secondary btn--sm${pend('away')}" data-act="away-end">End going away</button>` : ''}</div>`;
   })() : '';
   const mm = st.maintenance ? (() => {
-    const m = st.maintenance, late = m.until * 1000 < now().getTime();
-    return `<section class="card mm-card${late ? ' mm-card--late card--look' : ''}" aria-labelledby="c-mm"><div class="card__head">${icoSq('wrench', late ? 'amber' : '')}<h3 id="c-mm">Maintenance mode<small>${m.scope === 'floor' ? `With the rest of floor ${esc(floorOf(fid))}` : 'This flat'}</small></h3></div>
-      <div class="card__body"><p class="kit-note">${m.scope === 'floor' ? 'Since' : 'Since'} ${esc(when(m.since))}${m.by ? ` (${esc(m.by)})` : ''}${m.reason ? `: “${esc(m.reason)}”` : ''}. ${late ? `<strong>It was planned to end at ${esc(when(m.until))}.</strong>` : `Planned to end at ${esc(when(m.until))}.`}</p>
-      <p class="kit-note">The building leaves the flat's heating, ventilation and towel rails as people set them, and doesn't act on its alerts by itself. The leak shut-off still works, and tenants' heating and boost wait until it ends.</p>
-      ${can('control') ? '<div class="kit-row"><button type="button" class="btn btn--primary btn--sm" data-act="mm-end">End maintenance mode</button><button type="button" class="btn btn--secondary btn--sm" data-act="mm-extend">Extend it</button></div>' : ''}</div></section>`;
+    const m = st.maintenance, late = !m.permanent && m.until * 1000 < now().getTime();
+    const mayEnd = can('control') && (!m.permanent || (s.me && s.me.role === 'owner'));
+    return `<section class="card mm-card${late ? ' mm-card--late card--look' : ''}" aria-labelledby="c-mm"><div class="card__head">${icoSq('wrench', late ? 'amber' : '')}<h3 id="c-mm">${m.permanent ? 'Permanent maintenance mode' : 'Maintenance mode'}<small>${m.scope === 'floor' ? `With the rest of floor ${esc(floorOf(fid))}` : 'This flat'}</small></h3></div>
+      <div class="card__body"><p class="kit-note">Since ${esc(when(m.since))}${m.by ? ` (${esc(m.by)})` : ''}${m.reason ? `: “${esc(m.reason)}”` : ''}. ${m.permanent ? 'Until Luxeia ends it.' : late ? `<strong>It was planned to end at ${esc(when(m.until))}.</strong>` : `Planned to end at ${esc(when(m.until))}.`}</p>
+      <p class="kit-note">Everything is set by hand: the flat's screen and the controls here work the devices directly, each heater and the towel rail can be set below, and the heaters' own buttons are unlocked. The building's settings wait until it ends; the leak shut-off still works.</p>
+      ${mayEnd ? `<div class="kit-row"><button type="button" class="btn btn--primary btn--sm" data-act="mm-end">End maintenance mode</button>${m.permanent ? '' : '<button type="button" class="btn btn--secondary btn--sm" data-act="mm-extend">Extend it</button>'}</div>` : m.permanent && can('control') ? '<p class="kit-note">Only Luxeia ends permanent maintenance mode.</p>' : ''}</div></section>`;
   })() : '';
   // The five readings, only those the flat has
   const today = flatReport(fid, 1);
@@ -1428,12 +1433,13 @@ function flatOverview(fid, st, tenancy) {
   if (!devs.length) cards.push(`<section class="card"><div class="card__head">${icoSq('cpu')}<h3>Devices</h3></div><div class="card__body"><p class="kit-note">No devices yet. Put the flat's devices in its area in its floor's Home Assistant: they show here by themselves.</p></div></section>`);
   if (h) {
     const set = h.override && h.override.target != null;
-    cards.push(`<section class="card" aria-labelledby="c-heat"><div class="card__head">${icoSq('thermo')}<h3 id="c-heat">Heating<small>${set ? 'Set by you' : st.occupied ? "The tenant's choice" : 'The building sets it'}</small></h3><span class="pill pill--${!h.online ? 'off' : h.heating ? 'ok' : 'off'}">${!h.online ? 'Not responding' : h.heating ? 'Heating' : 'Not heating'}</span></div>
+    cards.push(`<section class="card" aria-labelledby="c-heat"><div class="card__head">${icoSq('thermo')}<h3 id="c-heat">Heating<small>${st.maintenance ? 'Set by hand (maintenance mode)' : set ? 'Set by you' : st.occupied ? "The tenant's choice" : 'The building sets it'}</small></h3><span class="pill pill--${!h.online ? 'off' : h.heating ? 'ok' : 'off'}">${!h.online ? 'Not responding' : h.heating ? 'Heating' : 'Not heating'}</span></div>
       <div class="card__body"><div class="stat__value">${esc(deg(h.current))}<small>room</small></div>
       <dl class="facts"><dt>Now</dt><dd>${esc(deg(h.current))}</dd><dt>Keeping it at</dt><dd>${esc(deg(h.target))}${h.heating ? ' · heating' : ''}</dd>
-        <dt>Tenant can choose</dt><dd>${set ? 'No: set by you' : `${esc(deg(h.min))} to ${esc(deg(h.max))}`}</dd>
-        ${(h.heaters || []).map((x) => `<dt>${esc(bare(x.name, fid))}</dt><dd class="heater-row">${!x.online ? 'Not responding' : x.mode === 'off' ? 'Off' : `Set to ${esc(deg(x.set))}${x.reads != null ? ` · reads ${esc(deg(x.reads))}` : ''}`}${x.online && x.by_room ? '<small class="t-small"> · worked from the room’s reading</small>' : ''}</dd>`).join('')}</dl>
-      ${can('control') ? `<div class="card__actions"><span class="kit-note">Changing it here takes over from the tenant.</span><div class="kit-row"><button type="button" class="btn btn--secondary btn--sm${pend('heat')}" data-act="heat-fixed">Set a temperature</button><button type="button" class="btn btn--secondary btn--sm${pend('heat')}" data-act="heat-max">Set a maximum</button>${h.override ? `<button type="button" class="btn btn--quiet btn--sm${pend('heat')}" data-act="heat-clear">Give control back</button>` : ''}</div></div>` : ''}</div></section>`);
+        <dt>Tenant can choose</dt><dd>${st.maintenance ? 'Anything, from the screen (maintenance mode)' : set ? 'No: set by you' : `${esc(deg(h.min))} to ${esc(deg(h.max))}`}</dd>
+        ${(h.heaters || []).map((x) => `<dt>${esc(bare(x.name, fid))}</dt><dd class="heater-row">${!x.online ? 'Not responding' : x.mode === 'off' ? 'Off' : `Set to ${esc(deg(x.set))}${x.reads != null ? ` · reads ${esc(deg(x.reads))}` : ''}`}${x.online && x.by_room && !st.maintenance ? '<small class="t-small"> · worked from the room’s reading</small>' : ''}${st.maintenance && x.online && can('control') ? ` <button type="button" class="linkbtn${pend('heat')}" data-act="heater-set" data-heater="${esc(x.entity)}" data-name="${esc(bare(x.name, fid))}" data-set="${esc(x.set ?? '')}">Set it<span class="sr"> (${esc(bare(x.name, fid))})</span></button>` : ''}</dd>`).join('')}</dl>
+        ${(h.heaters || []).length && can('control') && !st.maintenance ? '<p class="kit-note">The building sets each heater from the flat\'s temperature. To set heaters by hand, put the flat in maintenance mode.</p>' : ''}
+      ${can('control') ? `<div class="card__actions"><span class="kit-note">${st.maintenance ? 'Sets every heater to it now; set one heater by hand above.' : 'Changing it here takes over from the tenant.'}</span><div class="kit-row"><button type="button" class="btn btn--secondary btn--sm${pend('heat')}" data-act="heat-fixed">Set a temperature</button><button type="button" class="btn btn--secondary btn--sm${pend('heat')}" data-act="heat-max">Set a maximum</button>${h.override ? `<button type="button" class="btn btn--quiet btn--sm${pend('heat')}" data-act="heat-clear">Give control back</button>` : ''}</div></div>` : ''}</div></section>`);
   }
   if (v) {
     cards.push(`<section class="card" aria-labelledby="c-air"><div class="card__head">${icoSq('wind')}<h3 id="c-air">Fresh air<small>Set by ${v.override ? 'you' : v.purge_until ? 'a purge you started' : st.occupied ? 'the tenant' : 'the building'}</small></h3><span class="pill pill--${v.online ? 'ok' : 'off'}">${v.online ? esc(MODES[v.mode] || v.mode || '–') : 'Not responding'}</span></div>
@@ -1464,8 +1470,8 @@ function flatOverview(fid, st, tenancy) {
   if (st.towel_rail) {
     const t = st.towel_rail;
     cards.push(`<section class="card" aria-labelledby="c-towel"><div class="card__head">${icoSq('thermo')}<h3 id="c-towel">Towel rail<small>${t.until ? `Off by itself at ${esc(time(new Date(t.until * 1000)))}` : "Runs on the tenant's timer"}</small></h3><span class="pill pill--${!t.online ? 'off' : t.on ? 'ok' : 'off'}">${!t.online ? 'Not responding' : t.on ? 'On' : 'Off'}${t.reads != null ? ` · ${esc(deg(t.reads))}` : ''}</span></div>
-      <div class="card__body"><dl class="facts"><dt>Now</dt><dd>${!t.online ? 'Not responding' : t.on ? 'On' : 'Off'}${t.reads != null ? ` · reads ${esc(deg(t.reads))}` : ''}</dd><dt>Timer</dt><dd>${t.until ? `Off by itself at ${esc(time(new Date(t.until * 1000)))}` : 'Not running'}</dd></dl>
-      ${!can('control') || !t.online ? '' : `<div class="card__actions"><div class="kit-row">${t.on ? `<button type="button" class="btn btn--secondary btn--sm${pend('towel')}" data-act="towel-more">${esc(t.more)} more minutes</button><button type="button" class="btn btn--secondary btn--sm${pend('towel')}" data-act="towel-off">Turn off</button>` : `<button type="button" class="btn btn--secondary btn--sm${pend('towel')}" data-act="towel-on"${st.occupied ? '' : ' disabled title="An empty flat\'s towel rail is kept off"'}>On for ${esc(t.minutes)} minutes</button>`}</div></div>`}</div></section>`);
+      <div class="card__body"><dl class="facts"><dt>Now</dt><dd>${!t.online ? 'Not responding' : t.on ? 'On' : 'Off'}${t.reads != null ? ` · reads ${esc(deg(t.reads))}` : ''}</dd>${t.set != null ? `<dt>Set to</dt><dd>${esc(deg(t.set))}</dd>` : ''}<dt>Timer</dt><dd>${t.until ? `Off by itself at ${esc(time(new Date(t.until * 1000)))}` : 'Not running'}</dd></dl>
+      ${!can('control') || !t.online ? '' : `<div class="card__actions"><div class="kit-row">${st.maintenance ? `<button type="button" class="btn btn--secondary btn--sm${pend('towel')}" data-act="towel-set" data-set="${esc(t.set ?? '')}" data-lo="${esc((t.range || [])[0] ?? 30)}" data-hi="${esc((t.range || [])[1] ?? 70)}">Set its temperature</button>` : ''}${t.on ? `<button type="button" class="btn btn--secondary btn--sm${pend('towel')}" data-act="towel-more">${esc(t.more)} more minutes</button><button type="button" class="btn btn--secondary btn--sm${pend('towel')}" data-act="towel-off">Turn off</button>` : `<button type="button" class="btn btn--secondary btn--sm${pend('towel')}" data-act="towel-on"${st.occupied || st.maintenance ? '' : ' disabled title="An empty flat\'s towel rail is kept off"'}>On for ${esc(t.minutes)} minutes</button>`}</div></div>`}</div></section>`);
   }
   cards.push(`<section class="card" aria-labelledby="c-screen"><div class="card__head">${icoSq('monitor')}<h3 id="c-screen">Screen<small>Shelly Wall Display</small></h3><span class="pill pill--${st.screen ? 'ok' : 'off'}">${st.screen ? 'Set up' : 'Not set up'}</span></div>
     <div class="card__body"><p class="kit-note">${st.screen ? 'Set up. It keeps working when nobody lives here, so staff can use it, and carries on with the next tenancy.' : 'Not set up yet. A screen that isn\'t set up shows a code: type it in here.'}</p>
@@ -2767,7 +2773,7 @@ document.addEventListener('click', async (e) => {
     if (!end) {
       const v = await maintenanceDialog(`Floor ${f.id}: maintenance mode`);
       if (!v) return;
-      body = { ...body, hours: Number(v.hours), reason: v.reason };
+      body = { ...body, ...mmBody(v) };
     } else if (!await ask({ title: `End floor ${f.id}'s maintenance mode?`, ok: 'End it', fields: [{ html: '<p class="note">The building puts its own settings back in every flat on the floor. A flat put in maintenance mode on its own stays in it.</p>' }] })) return;
     const r = await api('POST', `/api/floors/${encodeURIComponent(f.id)}/maintenance`, body);
     toast(!r.ok ? (r.error || "That didn't work.") : r.failed && r.failed.length ? `Done, except flats ${r.failed.join(', ')}: try those again.` : end ? `Floor ${f.id} is out of maintenance mode.` : `Floor ${f.id} is in maintenance mode.`);
@@ -2778,8 +2784,20 @@ document.addEventListener('click', async (e) => {
   if (act === 'mm-start' || act === 'mm-extend') {
     const v = await maintenanceDialog(act === 'mm-start' ? `Flat ${fid}: maintenance mode` : `Extend flat ${fid}'s maintenance mode`, act === 'mm-extend');
     if (!v) return;
-    const r = await command(fid, 'maintenance.start', { hours: Number(v.hours), reason: v.reason });
-    if (r.ok) toast(act === 'mm-start' ? `Flat ${fid} is in maintenance mode.` : 'Extended.');
+    const r = await command(fid, 'maintenance.start', mmBody(v));
+    if (r.ok) toast(act === 'mm-start' ? `Flat ${fid} is in ${v.kind === 'permanent' ? 'permanent ' : ''}maintenance mode.` : 'Extended.');
+    return;
+  }
+  if (act === 'heater-set' || act === 'towel-set') {
+    const heater = act === 'heater-set';
+    const lo = heater ? 5 : Number(el.dataset.lo || 30), hi = heater ? 35 : Number(el.dataset.hi || 70);
+    const v = await ask({ title: heater ? `${el.dataset.name}: set by hand` : `Flat ${fid}'s towel rail: set by hand`, ok: 'Set it',
+      fields: [{ html: `<p class="note">The flat is in maintenance mode, so this goes straight to the ${heater ? 'heater' : 'towel rail'}, and nothing changes it back until maintenance mode ends.</p>` },
+        { name: 'target', label: `Temperature (°, ${lo} to ${hi})`, type: 'number', step: '0.5', min: String(lo), max: String(hi), value: el.dataset.set || (heater ? 20 : 50) }],
+      check: (x) => (Number(x.target) >= lo && Number(x.target) <= hi ? '' : `Choose between ${lo}° and ${hi}°.`) });
+    if (!v) return;
+    const r = await command(fid, heater ? 'heater.set' : 'towel_rail.set', heater ? { heater: el.dataset.heater, name: el.dataset.name, target: Number(v.target) } : { target: Number(v.target) }, `${fid}:${heater ? 'heat' : 'towel'}`);
+    if (r.ok) toast(`Set to ${Number(v.target)}°.`);
     return;
   }
   if (act === 'mm-end') {

@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.37.0
+
+- Fixed: a flat's Boost could switch its MVHR's summer bypass (Studio 05). Each of the MVHR's switches is
+  now matched by its own name in Home Assistant (Boost, Purge, Bypass), never by a name that mentions all
+  three, and never by position once any is named. Each flat's log says which switch is which.
+- Maintenance mode is manual: the flat's screen and the apps work the devices directly with no building
+  settings or limits, each heater and the towel rail can be set by hand from the facilities app, and the
+  heaters' own buttons are unlocked until it ends.
+- Permanent maintenance mode, for commissioning: no planned end and no overdue alert; only Luxeia starts
+  or ends it.
+- The flat's screen: a new message pops up over the screen until it's dismissed, then stays on the
+  Building page (no more banner pushing the screen down); the lights line up from the left.
+
+## 0.36.2
+
+- Fixed: setting up a flat's screen could refuse its own screen's code ("That code didn't come from
+  flat 27's screen (Home Assistant has flat 27's screen at 10.184.37.69:80)"): the Wall Display's
+  address in Home Assistant carries its port, which was kept when reading it. Its address is read
+  without the port now, for every device.
+
+## 0.36.1
+
+- The facilities controller's log says the site bus's comings and goings in plain words: "Floor 3
+  joined the site bus" and, after a floor restarts (an update, say), "Floor 3 is back on the site
+  bus", instead of OpenSSL's "unexpected eof" and Mosquitto's notices that need nothing doing.
+
 ## 0.36.0
 
 - The Building page can show the building in 3D (Plan or 3D at the top of its plan): every flat a solid

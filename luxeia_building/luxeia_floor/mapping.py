@@ -113,20 +113,41 @@ def _words(entity: dict, states: dict) -> str:
 VENT_FUNCTIONS = ("boost", "purge", "bypass")
 
 
+def _vent_function(entity: dict, states: dict) -> str:
+    """Which of boost, purge or bypass a relay is, from the most particular thing it's called: its own
+    name, its channel's name, its friendly name, then its id. A name that mentions more than one
+    (a controller called "MVHR (bypass, boost, purge)") says nothing about which relay is which."""
+    st = (states.get(entity["entity_id"]) or {}).get("attributes") or {}
+    for text in (entity.get("name"), entity.get("original_name"), st.get("friendly_name"), entity["entity_id"]):
+        words = str(text or "").lower().replace("_", " ")
+        hits = [fn for fn in VENT_FUNCTIONS if re.search(rf"\b{fn}", words)]
+        if len(hits) == 1:
+            return hits[0]
+    return ""
+
+
 def vent_by_name(relays: list[str], ents: list[dict], states: dict) -> dict:
     """The MVHR's relays by what they're called in Home Assistant (the owner's pilot, 20 December
-    2026: one relay is Boost, one Purge, one the summer Bypass). With none of those names, {}: the
-    building's template says which relay does what."""
+    2026: one relay is Boost, one Purge, one the summer Bypass; all off is normal running). Only
+    names decide once any relay is named: Studio 05's Boost once switched its Bypass on (21 December
+    2026), as the layout's guessed order (boost, purge, bypass) isn't its Shelly's (bypass, boost,
+    purge). Two relays claiming the same name is a mistake, said and not guessed. With no names at
+    all, {}: the building's template says which relay does what."""
     by_id = {e["entity_id"]: e for e in ents}
     found: dict[str, int] = {}
+    clash = []
     for i, eid in enumerate(relays):
-        words = _words(by_id.get(eid) or {"entity_id": eid}, states)
-        for fn in VENT_FUNCTIONS:
-            if re.search(rf"\b{fn}", words) and fn not in found:
-                found[fn] = i
-                break
+        fn = _vent_function(by_id.get(eid) or {"entity_id": eid}, states)
+        if not fn:
+            continue
+        if fn in found:
+            clash.append(fn)
+        found[fn] = i
     if not found:
         return {}
+    if clash:
+        return {"modes": {"normal": None}, "default": "normal", "named": True,
+                "problem": f"two of its ventilation relays are called {clash[0]} in Home Assistant"}
     modes: dict = {"normal": None}
     for fn in ("boost", "purge"):
         if fn in found:
@@ -137,8 +158,9 @@ def vent_by_name(relays: list[str], ents: list[dict], states: dict) -> dict:
 def address_of(device: dict) -> str:
     """A device's own address on the network, from its configuration URL in Home Assistant
     (a Shelly's is http://<its address>/)."""
-    m = re.match(r"^[a-z]+://\[?([0-9A-Fa-f:.]+)\]?(?::\d+)?(/|$)", str(device.get("configuration_url") or ""))
-    return m.group(1) if m else ""
+    from luxeia_site.areas import url_host
+
+    return url_host(device.get("configuration_url"))
 
 
 def map_flat(flat: Flat, devices: list[dict], entities: list[dict], states: dict) -> FlatEntities:

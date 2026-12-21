@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import shlex
 import signal
@@ -179,6 +180,30 @@ class Broker:
             tmp.replace(path)
         return conf
 
+    # --- its log, in plain words ---------------------------------------------------------------
+    _dropped = 0   # connections that closed suddenly and haven't come back yet
+
+    def plain(self, line: str) -> tuple[int, str] | None:
+        """(level, words) for one of Mosquitto's log lines, or None for one that needs nothing doing.
+        A floor restarting closes its connection without a goodbye (OpenSSL's "unexpected eof"),
+        then joins again with a new connection: said as the floor coming back."""
+        text = re.sub(r"^\d+:\s*", "", line.strip())
+        if re.search(r"running mosquitto as user|should not be run as root|Address family not supported", text, re.I):
+            return None   # it runs as root on purpose (its own 0600 files); IPv4 works without IPv6
+        if "unexpected eof" in text:
+            self._dropped += 1
+            return (logging.DEBUG, "site bus: a connection closed without saying goodbye (a controller restarting)")
+        m = re.match(r"Client (\S+) negotiated (TLSv[\d.]+)", text)
+        if m:
+            client = m.group(1)
+            back = self._dropped > 0
+            self._dropped = max(0, self._dropped - 1)
+            f = re.match(r"luxeia-floor-.+-([^-/]+)-[0-9a-f]+$", client)
+            who = f"Floor {f.group(1)}" if f else "The facilities controller" if client.startswith("luxeia-site-") else f"A controller ({client})"
+            return (logging.INFO, f"{who} {'is back on the site bus (it had restarted)' if back else 'joined the site bus'}, encrypted")
+        level = logging.WARNING if re.search(r"\b(error|warning)\b", text, re.I) else logging.INFO
+        return (level, f"site bus: {text}")
+
     # --- running it -------------------------------------------------------------------------
     async def run(self) -> None:
         """Runs Mosquitto, and starts it again if it stops (after a short wait, longer each time)."""
@@ -204,7 +229,9 @@ class Broker:
                 line = raw.decode(errors="replace").rstrip()
                 if "Address in use" in line or "address already in use" in line.lower():
                     taken = True
-                log.info("site bus: %s", line)
+                said = self.plain(line)
+                if said:
+                    log.log(*said)
             code = await self.proc.wait()
             self.proc = None
             if self.paused:

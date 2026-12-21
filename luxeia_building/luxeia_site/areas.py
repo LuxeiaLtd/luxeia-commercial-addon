@@ -221,9 +221,21 @@ def _towel_rail(name: str, ents: list[dict], states: dict) -> bool:
     return False
 
 
+def url_host(url) -> str:
+    """The address in a device's configuration URL, without its port: a Shelly Wall Display gives
+    http://10.184.37.69:80 (the owner's flat 27, 21 December 2026: the port was kept, so its own
+    screen's code was refused as another's). IPv6 in brackets too."""
+    from urllib.parse import urlsplit
+
+    try:
+        u = urlsplit(str(url or "").strip())
+        return (u.hostname or "") if u.scheme in ("http", "https") else ""
+    except ValueError:
+        return ""
+
+
 def _ip(device: dict) -> str:
-    m = re.match(r"https?://\[?([0-9A-Fa-f:.]+)\]?", str(device.get("configuration_url") or ""))
-    return m.group(1) if m else ""
+    return url_host(device.get("configuration_url"))
 
 
 def _appliance(device: dict, fid: str, area_name: str, known: list[str]) -> str:

@@ -21,13 +21,17 @@ REPORTS = {"heating": "Heating", "water": "Water or a leak", "lights": "Lights",
            "towel_rail": "Towel rail", "other": "Something else"}
 FACILITIES = TENANT | {"heating.override", "ventilation.override", "occupancy.set", "water.close", "water.reopen",
                        "screen.pair", "screen.stop", "maintenance.start", "maintenance.end",
-                       "ventilation.purge", "ventilation.cancel_purge", "ventilation.bypass"}
+                       "ventilation.purge", "ventilation.cancel_purge", "ventilation.bypass",
+                       "heater.set", "towel_rail.set"}
 ROLES = {"tenant": TENANT, "screen": TENANT, "facilities": FACILITIES}
 
 EMPTY = "This flat is empty."
 EMPTY_HEATING = "While the flat is empty, the building sets the heating."
 MANAGED = "Set by building management."
-MAINTENANCE = "Building management are working on this flat, so its heating and ventilation are paused for now."
+# Maintenance mode is manual (the owner, 21 December 2026): no building limits, the screen's controls
+# work the devices directly, each heater and the towel rail can be set by hand from the facilities app
+MANUAL_RANGE = (5.0, 35.0)
+NEEDS_MAINTENANCE = "Put the flat in maintenance mode to set its heaters by hand: otherwise the building sets each heater from the flat's temperature."
 
 
 def _fmt(v: float) -> str:
@@ -45,9 +49,7 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
     tenant = role in ("tenant", "screen")
     if role == "tenant" and not rec.get("occupied"):
         return {}, [], EMPTY
-    if tenant and rules.in_maintenance(rec) and command in ("heating.set", "ventilation.boost", "ventilation.cancel_boost",
-                                                            "towel_rail.on", "towel_rail.more", "towel_rail.off"):
-        return {}, [], MAINTENANCE
+    manual = rules.in_maintenance(rec)
 
     if command == "lights.set":
         c = body.get("circuit")
@@ -59,22 +61,22 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
         return {}, [("lights_all", bool(body.get("on")))], ""
 
     if command == "heating.set":
-        if tenant and not rec.get("occupied"):
+        if tenant and not manual and not rec.get("occupied"):
             return {}, [], EMPTY_HEATING
-        if tenant and not rules.tenant_may_set_heating(rec):
+        if tenant and not manual and not rules.tenant_may_set_heating(rec):
             return {}, [], MANAGED
         try:
             target = float(body.get("target"))
         except (TypeError, ValueError):
             return {}, [], "Choose a temperature."
-        lo, hi = rules.heating_limits(rec, settings)
+        lo, hi = MANUAL_RANGE if manual else rules.heating_limits(rec, settings)
         target = rules.round_step(target, settings["heating"]["step"])
         if not lo <= target <= hi:
             return {}, [], f"The heating can be set between {_fmt(lo)} and {_fmt(hi)}."
         return {"target": target}, [], ""
 
     if command == "ventilation.boost":
-        if tenant and rec.get("ventilation_override"):
+        if tenant and not manual and rec.get("ventilation_override"):
             return {}, [], MANAGED
         v = settings["ventilation"]
         try:
@@ -89,9 +91,9 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
         return {"boost_until": 0}, [], ""
 
     if command in ("towel_rail.on", "towel_rail.more"):
-        if not rec.get("occupied"):
+        if not manual and not rec.get("occupied"):
             return {}, [], "While the flat is empty, the towel rail is kept off."
-        if rules.away_holding(rec, now):
+        if not manual and rules.away_holding(rec, now):
             return {}, [], "You're away, so the towel rail is kept off. Tap Use the controls first."
         t = settings.get("towel_rails") or {}
         most = now + float(t.get("max_minutes", 180)) * 60
@@ -211,18 +213,44 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
     if command == "screen.stop":
         return {}, [("screen_stop",)], ""
 
+    if command in ("heater.set", "towel_rail.set"):
+        # One heater's (or the towel rail's) own temperature, by hand: in maintenance mode, where the
+        # building leaves the flat's devices alone (otherwise the flat's temperature sets every heater)
+        if not manual:
+            return {}, [], NEEDS_MAINTENANCE.replace("its heaters", "the towel rail") if command == "towel_rail.set" else NEEDS_MAINTENANCE
+        try:
+            target = float(body.get("target"))
+        except (TypeError, ValueError):
+            return {}, [], "Choose a temperature."
+        lo, hi = (5.0, 80.0) if command == "towel_rail.set" else MANUAL_RANGE
+        if not lo <= target <= hi:
+            return {}, [], f"Choose between {_fmt(lo)} and {_fmt(hi)}."
+        if command == "heater.set":
+            ent = str(body.get("heater") or "")
+            if not ent.startswith("climate."):
+                return {}, [], "Choose which heater."
+            return {}, [("heater", ent, target)], ""
+        return {}, [("towel_temp", target)], ""
+
     if command == "maintenance.start":
         # Maintenance mode (docs/maintenance-mode.md): the floor leaves the flat's devices alone
         # until it's ended, and says so once it runs past the hours chosen
         mm = settings.get("maintenance_mode") or {}
+        scope = "floor" if body.get("scope") == "floor" else "flat"
+        was = rec.get("maintenance") or {}
+        if body.get("permanent"):
+            # Until it's ended by hand, for commissioning (the owner, 21 December 2026: weeks or months
+            # of testing with nothing in the way); only Luxeia starts or ends it (the site checks)
+            if was and was.get("scope") == "flat":
+                scope = "flat"
+            return {"maintenance": {"since": was.get("since") or now, "until": None, "permanent": True, "scope": scope,
+                                    "reason": str(body.get("reason") or "")[:200]}}, [], ""
         try:
             hours = float(body.get("hours", mm.get("hours", 4)))
         except (TypeError, ValueError):
             return {}, [], "Choose how many hours the work should take."
         if not 0.25 <= hours <= float(mm.get("max_hours", 72)):
             return {}, [], f"Choose between a quarter of an hour and {float(mm.get('max_hours', 72)):g} hours."
-        scope = "floor" if body.get("scope") == "floor" else "flat"
-        was = rec.get("maintenance") or {}
         since = was.get("since") or now
         # Started or extended for the flat itself, it's the flat's own from then: ending the floor's leaves it
         if was and was.get("scope") == "flat":
@@ -235,6 +263,8 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
             return {}, [], ""
         if body.get("scope") == "floor" and (rec["maintenance"].get("scope") != "floor"):
             return {}, [], ""  # a flat put in maintenance on its own stays when its floor's ends
+        if rec["maintenance"].get("permanent") and body.get("scope") == "floor" and not body.get("permanent"):
+            return {}, [], ""  # ending a floor's planned maintenance leaves a flat's permanent one
         return {"maintenance": None}, [], ""
 
     return {}, [], "That isn't something this can do."
