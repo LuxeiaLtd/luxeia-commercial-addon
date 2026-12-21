@@ -1,5 +1,70 @@
 # Changelog
 
+## 0.35.0
+
+- Every page of the facilities app is now in its new look (the approved UI kit): Tenancies, Messages,
+  Devices, Policies, Reports, Log, Staff, Ask Luxeia and Settings join the pages done before.
+- Tenancies: figures for current, starting soon, ending soon and can't be invited; filters for each;
+  the list scrolls inside its card; Download saves every tenancy as a spreadsheet in the import's own
+  columns; cards for importing, moving out and the students' app invites.
+- Messages: the messages in tabs on the left, sending one on the right with how it will look on a
+  flat's screen as you type.
+- Devices: figures, filters by kind and by floor, the chosen device beside the list with what to do,
+  firmware by model, and Download the list as a spreadsheet.
+- Policies: which wins, then each policy as a line with what it's doing now and its switch.
+- Reports, Log, Staff and Ask Luxeia drawn in the kit; the Log's who and when as chips; Settings one
+  section at a time (each with its own address), with Find a setting.
+
+## 0.34.0
+
+- Alerts, Jobs, Maintenance and Commissioning in the facilities app's new look (the approved UI kit).
+- Alerts: open alerts on the left, the chosen one beside them with what to do, step by step, and who's
+  been told (facilities' phones, who's on it, and when more phones and Luxeia would be told if nobody
+  is); a leak says when the water is already off. Figures for urgent, to look at, snoozed or muted, and
+  alerts fixed by themselves today. Filters for urgent and to look at, and by floor.
+- Jobs: a list with the chosen job beside it (where it's got to, its facts, notes and buttons) or a
+  board of To do, In progress, Waiting and Done; figures for open, overdue, waiting (and since when) and
+  done this week (on time, average time). Download gives every job as a spreadsheet.
+- Maintenance: five figures with bars, and the register, outlets to flush and batteries as tabs.
+- Commissioning: every flat as a square, floor by floor, with the chosen flat's, floor's or building's
+  sheet beside them, tested on site with Tick it, and The tests ticked on site in a dialog.
+
+## 0.33.0
+
+- A flat's page in the facilities app's new look, in four tabs (Overview, Devices, Tenancy,
+  History), with buttons to the flat before and after it that keep the tab. Overview: the flat's
+  five figures against their ranges or the floor's average, a card for each part it has (heating
+  with each heater as it really is, fresh air and the summer bypass, water, lights as tiles, the
+  towel rail, its screen), today's temperature with the electricity beneath it, its jobs and what
+  happened. Devices: every device with whether it's working, filtered to those needing you or
+  offline, and the chosen one's details beside the list. Tenancy: the tenancy, the students' app,
+  going away (now startable from here for a tenant who asks) and every tenancy of the flat.
+  History: temperature, electricity and water for today, 7 or 30 days against the floor's average
+  occupied flat, and the flat's whole log, filtered by kind and by who.
+- Setting up a screen from its QR code keeps the flat chosen: the building's live updates redrew the
+  page and put the first flat back, so a screen could be set up for the wrong flat.
+- Send a message from a flat's page goes to that flat's screen; Add a tenancy from it is for that flat.
+- A Tuya heater that reaches above 25° (or is named a towel rail) is called a towel rail when its
+  area doesn't name it, so two "Radiator"s in a flat don't look the same.
+
+## 0.32.0
+
+- The facilities app starts its new look (the UI kit approved by the owner, docs/ui-kit) with a new
+  Building page, the page it now opens on, first under Today. It replaces Flats: four figures
+  (alerts, flats occupied, power now, the average temperature), the building as a stack of floors
+  with every flat a square, a plan of the chosen floor drawn from its flats with Colour by (status,
+  lights, power, temperature in blue to orange, humidity, CO₂), a card for the flat under the
+  pointer (Open flat, Raise a job), Needs you and What happened scrolling inside their cards, and
+  live power by floor, by use and for empty flats. Floor maintenance mode is above the plan.
+- The top bar's Find a flat or job takes a flat's number without its dot (304 for 3.04), as the old
+  Flats page's box did.
+
+## 0.31.1
+
+- A site file given by hand (for engineers) may list several heaters in a flat, as a flat's Home
+  Assistant area already can (a room heater and a towel rail), and a device can be named for what it
+  is (`label`, "Towel rail"). Nothing changes for a building set up from its Home Assistant areas.
+
 ## 0.31.0
 
 - The flat's screen has four pages, swiped or chosen from a bar along the bottom: Home (the lights

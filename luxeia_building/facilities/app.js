@@ -17,7 +17,7 @@ const icoSq = (name, tone = '') => `<span class="ico-sq${tone ? ` ico-sq--${tone
 const initials = (name) => String(name || '?').replace(/\(.*?\)/g, '').trim().split(/\s+/).slice(0, 2).map((w) => w[0] || '').join('').toUpperCase() || '?';
 // Where each page sits in the menu: its group, icon, and the page it's under (for the top bar)
 const PLACES = {
-  alerts: ['Today', 'bell'], flats: ['Today', 'building'], flat: ['Today', 'building', 'flats', 'Flats'], pair: ['Today', 'building', 'flats', 'Flats'],
+  alerts: ['Today', 'bell'], flats: ['Today', 'building'], flat: ['Today', 'building', 'flats', 'Building'], pair: ['Today', 'building', 'flats', 'Building'],
   jobs: ['Work', 'wrench'], job: ['Work', 'wrench', 'jobs', 'Jobs'], maintenance: ['Work', 'calendar'], commissioning: ['Work', 'clipboard'],
   commission: ['Work', 'clipboard', 'commissioning', 'Commissioning'], tenancies: ['Residents', 'key'], messages: ['Residents', 'message'],
   devices: ['Building', 'cpu'], policies: ['Building', 'sliders'], reports: ['Building', 'chart'], log: ['Building', 'history'],
@@ -97,7 +97,7 @@ async function load() {
   s.b = r;
   s.offset = r.now * 1000 - Date.now();
   s.onIt = Object.fromEntries(r.alerts.filter((a) => a.on_it).map((a) => [a.key, a.on_it]));
-  s.meta = Object.fromEntries(r.alerts.map((a) => [a.key, { snoozed: a.snoozed, escalated: a.escalated, luxeia: a.luxeia, auto: a.auto }]));
+  s.meta = Object.fromEntries(r.alerts.map((a) => [a.key, { snoozed: a.snoozed, escalated: a.escalated, luxeia: a.luxeia, auto: a.auto, plan: a.plan }]));
   $('building-name').textContent = r.building.name;
   await loadJobs();
   render();
@@ -145,7 +145,7 @@ function connect() {
     }
     rebuildAlerts();
     // Pages where someone may be typing or reading only get the menu's count updated
-    const typing = ['tenancies', 'log', 'settings', 'staff', 'maintenance', 'messages', 'support', 'devices', 'policies', 'commissioning', 'commission'].includes(route().page) || (route().page === 'job' && m.type !== 'job');
+    const typing = ['tenancies', 'log', 'settings', 'staff', 'maintenance', 'messages', 'support', 'devices', 'policies', 'commissioning', 'commission'].includes(route().page) || (['job', 'jobs'].includes(route().page) && m.type !== 'job');
     soon(!typing || m.type === 'log' && route().page === 'log');
   };
   ws.onclose = (e) => {
@@ -260,7 +260,7 @@ async function command(fid, cmd, body = {}, key = '') {
 
 // --- pages -------------------------------------------------------------------------
 function route() {
-  const [, page = can('view') ? 'alerts' : 'jobs', id] = location.hash.replace(/^#/, '').split('/');
+  const [, page = can('view') ? 'flats' : 'jobs', id] = location.hash.replace(/^#/, '').split('/');
   return { page, id: id ? decodeURIComponent(id) : '' };
 }
 
@@ -270,9 +270,12 @@ function pairPage(floor, code) {
   const f = s.b.floors.find((x) => x.id === floor);
   const shown = code.length === 6 ? `${code.slice(0, 3)}-${code.slice(3)}` : code;
   if (!f) { $('page').innerHTML = '<div class="card empty"><strong>That code is for a floor this building doesn\'t have</strong>Scan the screen\'s square again.</div>'; return; }
+  // The building's live updates redraw the page: keep the flat they've chosen (the first in the list
+  // once took its place, and the screen was set up for the wrong flat)
+  const was = $('pair-flat') && $('pair-flat').dataset.code === code ? $('pair-flat').value : '';
   $('page').innerHTML = `<div class="card pair-card">
       <p class="lede">The screen on floor ${esc(floor)} showing <strong class="code">${esc(shown)}</strong></p>
-      <label class="field"><span>Which flat is it in?</span><select id="pair-flat">${f.flats.map((x) => `<option value="${esc(x)}">Flat ${esc(x)}</option>`).join('')}</select></label>
+      <label class="field"><span>Which flat is it in?</span><select id="pair-flat" data-code="${esc(code)}">${f.flats.map((x) => `<option value="${esc(x)}"${x === was ? ' selected' : ''}>Flat ${esc(x)}</option>`).join('')}</select></label>
       <button type="button" class="btn btn--gold btn--wide" data-act="pair-go" data-code="${esc(code)}">Set up this screen</button>
       <p class="note">The flat's old screen, if it had one, stops at once.</p>
     </div>`;
@@ -322,6 +325,7 @@ function render(full = true) {
   if (!s.b) { $('title').textContent = 'Opening…'; $('page').innerHTML = ''; return; }
   if (!full) return;
   $('page-actions').replaceChildren();
+  $('page').classList.toggle('v2', V2.has(page));
   const keepFocus = document.activeElement && document.activeElement.id;
   if (page === 'flats') flatsPage();
   else if (page === 'flat') flatPage(id);
@@ -344,6 +348,8 @@ function render(full = true) {
   else alertsPage();
   crumbs(page);
   decorate($('page'));
+  // The new look's bars: their width from data-pct (the Content-Security-Policy allows no style="")
+  for (const el of document.querySelectorAll('.v2 .meter i[data-pct]')) el.style.width = `${Math.max(0, Math.min(100, Number(el.dataset.pct)))}%`;
   if (keepFocus && $(keepFocus)) $(keepFocus).focus();
 }
 
@@ -364,6 +370,9 @@ const REPORTS = {
   setPage: (html) => { $('page').innerHTML = html; decorate($('page')); },
 };
 
+// The pages rebuilt to the approved UI kit (docs/ui-kit): their #page gets the class v2
+const V2 = new Set(['flats', 'flat', 'alerts', 'jobs', 'job', 'maintenance', 'commissioning', 'commission', 'tenancies', 'messages', 'devices', 'policies', 'reports', 'log', 'staff', 'support', 'settings']);
+
 const NO_MUTE = new Set(['leak', 'water_off', 'floor_offline', 'valve_offline', 'flood_unplugged', 'leak_guard', 'water_running']);
 function escalationText(a) {
   const out = [];
@@ -373,58 +382,101 @@ function escalationText(a) {
   return out.length ? `<div class="alert__esc">Nobody said they were on it: ${esc(out.join(' · '))}</div>` : '';
 }
 
+// The Alerts page (docs/ui-kit/alerts-light.html): open alerts on the left, the chosen one beside them
+// with what to do and who's been told, snoozed and muted beneath
+function alertWhere(a) { return `${a.flat ? `Flat ${a.flat} · ` : ''}Floor ${a.floor}${a.since ? ` · ${ago(a.since)}` : ''}`; }
+function alertPill(a) { return a.level === 'red' ? '<span class="pill pill--urgent">Urgent</span>' : '<span class="pill pill--look">Needs a look</span>'; }
+function alertTold(a) {
+  const p = a.plan || {};
+  if (a.on_it) return `${a.on_it} is on it`;
+  if (p.told) return `Phones told ${time(new Date(p.told * 1000))}`;
+  return p.send ? 'Phones not told yet' : 'No phone alert';
+}
+function alertTimeline(a) {
+  const p = a.plan || {};
+  const t = (sec) => (sec ? time(new Date(sec * 1000)) : '');
+  const step = (state, at, title, sub) => `<li class="tl__step tl__step--${state}"><span class="tl__dot"></span><time>${esc(at)}</time><div><b>${esc(title)}</b><span>${esc(sub)}</span></div></li>`;
+  const steps = [];
+  if (!p.send) steps.push(step('wait', '', "Facilities' phones", 'This alert sends no phone alert (Settings, Phone alerts)'));
+  else if (p.told) steps.push(step('done', t(p.told), "Facilities' phones", `${p.phones} phone${p.phones === 1 ? '' : 's'} told${p.repeat ? `, reminded every ${p.repeat} min until someone's on it` : ''}`));
+  else steps.push(step('next', t((a.since || 0) + (p.delay || 0) * 60), "Facilities' phones", p.delay ? `Told if it lasts ${p.delay} min` : 'Being told now'));
+  steps.push(a.on_it ? step('done', '', `${a.on_it} is on it`, 'Reminders and escalation stop') : step('next', '', 'Nobody has said they\'re on it yet', can('alerts') ? 'Press I\'m on it here or on a phone' : 'Facilities press I\'m on it'));
+  const later = [['escalated', 'escalate', 'More phones'], ['luxeia', 'luxeia', 'Luxeia emailed'], ['auto', 'auto', 'The building acts by itself']];
+  for (const [done, plan, title] of later) {
+    if (a[done]) steps.push(step('done', t(a[done]), title, 'Nobody had said they were on it'));
+    else if (p[plan]) steps.push(step('wait', t(p[plan]), title, `Only if nobody is on it${a.on_it ? ' · not needed' : ''}`));
+  }
+  return `<ul class="tl">${steps.join('')}</ul>`;
+}
+
 function alertsPage() {
   $('title').textContent = 'Alerts';
-  const live = s.b.alerts.filter((a) => !a.quiet);
-  const quiet = s.b.alerts.filter((a) => a.quiet);
-  const mutesAlone = (s.b.mutes || []).filter((m) => !s.b.alerts.some((a) => a.flat === m.flat && a.id === m.kind));
-  const reds = live.filter((a) => a.level === 'red').length;
-  // The building at a glance (as Luxeia's other tools open on their figures)
-  const floorsUp = s.b.floors.filter((f) => f.online).length;
-  const occ = Object.values(s.b.occupancy || {});
-  const openJobs = s.j ? s.j.jobs.filter((j) => !CLOSED.has(j.status)) : null;
-  const lateJobs = openJobs ? openJobs.filter(overdue).length : 0;
-  const stat = (icon, tone, label, value, sub, href) => `<${href ? `a href="${href}"` : 'div'} class="stat${tone ? ` stat--${tone}` : ''}">
-      <span class="stat__head">${icoSq(icon, tone)}${esc(label)}</span><span class="stat__value">${esc(value)}</span><span class="stat__sub">${esc(sub)}</span></${href ? 'a' : 'div'}>`;
-  const stats = `<div class="stats">
-      ${stat('alert', reds ? 'red' : '', 'Need someone now', reds, reds ? 'urgent: deal with these first' : 'nothing urgent')}
-      ${stat('bell', live.length - reds ? 'amber' : '', 'To look at', live.length - reds, quiet.length ? `${quiet.length} snoozed or muted` : 'when you have a moment')}
-      ${stat('signal', floorsUp < s.b.floors.length ? 'amber' : '', 'Floors answering', `${floorsUp} of ${s.b.floors.length}`, floorsUp < s.b.floors.length ? 'flats keep running by themselves' : 'every floor on the site bus')}
-      ${stat('building', '', 'Flats occupied', `${occ.filter(Boolean).length} of ${occ.length}`, `${occ.length - occ.filter(Boolean).length} empty`, '#/flats')}
-      ${openJobs ? stat('wrench', lateJobs ? 'red' : '', 'Open jobs', openJobs.length, lateJobs ? `${lateJobs} overdue` : 'none overdue', '#/jobs') : ''}
-    </div>`;
-  const top = !live.length
-    ? `<div class="card empty"><strong>Nothing needs you</strong>${quiet.length ? 'Apart from what\'s snoozed or muted below, every' : 'Every'} flat and floor is running as it should.</div>`
-    : `<p class="lede">${reds ? `${reds} need${reds === 1 ? 's' : ''} someone now` : 'Nothing urgent'}${live.length > reds ? ` · ${live.length - reds} to look at` : ''}</p>`
-    + live.map((a) => `<div class="alert alert--${a.level}">
-        <span class="alert__bar"></span>
-        ${icoSq(a.level === 'red' ? 'alert' : 'bell', a.level === 'red' ? 'red' : 'amber')}
-        <div>
-          <div class="alert__text">${esc(a.text)}</div>
-          <div class="alert__where">${a.flat ? `Flat ${esc(a.flat)} · ` : ''}Floor ${esc(a.floor)}${a.since ? ` · ${esc(ago(a.since))}` : ''}</div>
-          <div class="alert__do">${esc(a.do)}</div>
-          ${a.on_it ? `<div class="alert__onit">${esc(a.on_it)} is dealing with it</div>` : escalationText(a)}
-        </div>
-        <div class="alert__acts">
-          ${a.on_it || !can('alerts') ? '' : `<button type="button" class="btn btn--gold" data-act="on-it" data-key="${esc(a.key)}">I'm on it</button>`}
-          ${a.flat ? `<a class="btn" href="#/flat/${encodeURIComponent(a.flat)}">Open flat ${esc(a.flat)}</a>` : ''}
-          ${unblockButton(a, a.floor)}
-          ${jobForAlert(a)}
-          ${can('alerts') ? `<button type="button" class="btn btn--quiet" data-act="alert-snooze" data-key="${esc(a.key)}">Snooze</button>` : ''}
-          ${can('settings') && a.flat && !NO_MUTE.has(a.id) ? `<button type="button" class="btn btn--quiet" data-act="alert-mute" data-key="${esc(a.key)}">Mute</button>` : ''}
-        </div>
-      </div>`).join('');
-  const quietHtml = quiet.length || mutesAlone.length ? `<section class="quiet" aria-labelledby="quiet-h"><h2 id="quiet-h" class="quiet__head">Snoozed and muted</h2>
-      ${quiet.map((a) => `<div class="quiet__row">
-        <div><strong>${a.flat ? `Flat ${esc(a.flat)}: ` : ''}${esc(a.text)}</strong>
-          <div class="muted small">${a.quiet === 'muted' ? `Muted until ${esc(dateText(a.muted.until))} by ${esc(a.muted.by)}: “${esc(a.muted.reason)}”` : `Snoozed until ${esc(when(a.snoozed.until))} by ${esc(a.snoozed.by)}: “${esc(a.snoozed.reason)}”`}</div></div>
-        ${a.quiet === 'muted' ? (can('settings') ? `<button type="button" class="btn" data-act="alert-unmute" data-id="${esc(a.muted.id)}">Unmute</button>` : '') : (can('alerts') ? `<button type="button" class="btn" data-act="alert-wake" data-key="${esc(a.key)}">Wake it</button>` : '')}
-      </div>`).join('')}
-      ${mutesAlone.map((m) => `<div class="quiet__row"><div><strong>Flat ${esc(m.flat)}: ${esc((s.b.alert_names || {})[m.kind] || m.kind)}</strong>
-        <div class="muted small">Muted until ${esc(dateText(m.until))} by ${esc(m.by)}: “${esc(m.reason)}” (not showing now)</div></div>
-        ${can('settings') ? `<button type="button" class="btn" data-act="alert-unmute" data-id="${esc(m.id)}">Unmute</button>` : ''}</div>`).join('')}
-    </section>` : '';
-  $('page').innerHTML = (can('view') ? stats : '') + top + quietHtml;
+  const all = s.b.alerts;
+  const live = all.filter((a) => !a.quiet);
+  const quiet = all.filter((a) => a.quiet);
+  const mutesAlone = (s.b.mutes || []).filter((m) => !all.some((a) => a.flat === m.flat && a.id === m.kind));
+  const reds = live.filter((a) => a.level === 'red');
+  const looks = live.filter((a) => a.level !== 'red');
+  const level = ['red', 'amber'].includes(s.alertLevel) ? s.alertLevel : 'all';
+  const floors = s.b.floors.map((f) => f.id);
+  const floor = floors.includes(s.alertFloor) ? s.alertFloor : 'all';
+  const shown = live.filter((a) => (level === 'all' || (level === 'red') === (a.level === 'red')) && (floor === 'all' || a.floor === floor));
+  const sel = shown.find((a) => a.key === s.alertSel) || shown[0];
+  const fixed = s.b.fixed_today;
+  const oldest = looks.filter((a) => a.since).sort((x, y) => x.since - y.since)[0];
+  const sub = [`${reds.length} need${reds.length === 1 ? 's' : ''} someone now`, `${looks.length} to look at`, ...(quiet.length + mutesAlone.length ? [`${quiet.length + mutesAlone.length} snoozed or muted`] : [])].join(' · ');
+  const stat = (label, icon, tone, value, unit, left, right, extra = '') => `<div class="stat${extra}">
+      <div class="stat__top">${esc(label)}${icoSq(icon, tone)}</div>
+      <div class="stat__value">${esc(value)}<small>${esc(unit)}</small></div>
+      <div class="stat__sub"><span>${esc(left)}</span><span>${esc(right)}</span></div></div>`;
+  const snoozed = quiet.filter((a) => a.quiet === 'snoozed').length;
+  const figures = can('view') ? `<div class="figures">
+    ${stat('Need someone now', 'alert', 'red', reds.length, 'urgent', reds[0] ? (reds[0].flat ? `Flat ${reds[0].flat}` : `Floor ${reds[0].floor}`) + (reds.length > 1 ? ` and ${reds.length - 1} more` : '') : 'Nothing urgent', reds[0] ? alertTold(reds[0]) : '', reds.length ? ' stat--urgent' : '')}
+    ${stat('To look at', 'bell', 'amber', looks.length, looks.length === 1 ? 'alert' : 'alerts', looks.length ? `${looks.filter((a) => a.on_it).length} being dealt with` : 'When you have a moment', oldest ? `Oldest ${ago(oldest.since).replace(/ ago$/, '')}` : '')}
+    ${stat('Snoozed or muted', 'pause', '', quiet.length + mutesAlone.length, 'alerts', `${snoozed} snoozed`, `${quiet.length - snoozed + mutesAlone.length} muted`)}
+    ${fixed ? stat('Fixed by itself today', 'check', 'green', fixed.count, fixed.count === 1 ? 'alert' : 'alerts', `${fixed.untold} before anyone was told`, fixed.last ? `Last ${time(new Date(fixed.last * 1000))}` : 'None yet') : ''}
+  </div>` : '';
+  const chips = `<div class="chips" role="group" aria-label="Show">${[['all', 'All', live.length], ['red', 'Urgent', reds.length], ['amber', 'To look at', looks.length]].map(([k, l, n]) => `<button type="button" class="chip${k === level ? ' is-on' : ''}" data-act="al-level" data-level="${k}" aria-pressed="${k === level}">${l} <b>${n}</b></button>`).join('')}</div>`;
+  const byFloor = floors.length > 1 ? `<div class="view-by kit-push" role="group" aria-label="Floor">${[['all', 'Every floor'], ...floors.map((f) => [f, f])].map(([k, l]) => `<button type="button" class="${k === floor ? 'is-on' : ''}" data-act="al-floor" data-floor="${esc(k)}" aria-pressed="${k === floor}"${k === 'all' ? '' : ` aria-label="Floor ${esc(k)}"`}>${esc(l)}</button>`).join('')}</div>` : '';
+  const rows = shown.map((a) => `<button type="button" class="row row--pick alert-row alert--${a.level}${a === sel ? ' is-selected' : ''}" data-act="al-pick" data-key="${esc(a.key)}" aria-pressed="${a === sel}">${alertPill(a)}<span class="row__main"><b class="alert__text">${esc(a.text)}</b><small class="alert__where">${esc(alertWhere(a))}</small></span><span class="t-small">${esc(alertTold(a))}</span>${ico('chev-right')}</button>`).join('');
+  const list = `<section class="card card--scroll" aria-labelledby="al-list"><div class="card__head">${icoSq('bell')}<h3 id="al-list">Open alerts<small>Most urgent first</small></h3></div>
+    <div class="card__scroll"><div class="list">${rows || `<div class="empty"><strong>Nothing needs you</strong><span>${live.length ? 'Nothing here with these filters.' : `${quiet.length ? "Apart from what's snoozed or muted below, every" : 'Every'} flat and floor is running as it should.`}</span></div>`}</div></div></section>`;
+  let detail = '';
+  if (sel) {
+    const a = sel;
+    const w = a.flat && (s.b.flats[a.flat] || {}).water;
+    const off = a.id === 'leak' && w && w.valve === 'closed';
+    const steps = String(a.do || '').split(/(?<=\.)\s+(?=[A-Z])/).filter(Boolean);
+    const raised = a.since ? `raised ${time(new Date(a.since * 1000))} · ${ago(a.since)}` : '';
+    const acts = [
+      a.on_it || !can('alerts') ? '' : `<button type="button" class="btn btn--primary" data-act="on-it" data-key="${esc(a.key)}">I'm on it</button>`,
+      a.flat ? `<a class="btn btn--secondary" href="#/flat/${encodeURIComponent(a.flat)}">Open flat ${esc(a.flat)}</a>` : '',
+      unblockButton(a, a.floor),
+      jobForAlert(a),
+      can('alerts') ? `<button type="button" class="btn btn--quiet" data-act="alert-snooze" data-key="${esc(a.key)}">Snooze</button>` : '',
+      can('settings') && a.flat && !NO_MUTE.has(a.id) ? `<button type="button" class="btn btn--quiet" data-act="alert-mute" data-key="${esc(a.key)}">Mute</button>` : '',
+    ].join('');
+    detail = `<section class="card alert-detail alert--${a.level}${a.level === 'red' ? ' card--urgent' : ''}" aria-labelledby="al-sel"><div class="card__head">${icoSq(a.id === 'leak' || a.id === 'water_running' ? 'drop' : a.level === 'red' ? 'alert' : 'bell', a.level === 'red' ? 'red' : 'amber')}<h3 id="al-sel">${esc(a.text)}<small>${esc([a.flat ? `Flat ${a.flat}` : '', `Floor ${a.floor}`, raised].filter(Boolean).join(' · '))}</small></h3>${alertPill(a)}</div>
+      <div class="card__body detail">
+        ${off ? `<div class="banner banner--ok">${ico('check')}<div><b>The water is already off</b>The flat's valve closed by itself when the sensor got wet.</div></div>` : ''}
+        ${a.auto ? `<div class="banner banner--ok">${ico('check')}<div><b>The building acted by itself</b>At ${esc(time(new Date(a.auto * 1000)))}, as nobody had said they were on it.</div></div>` : ''}
+        <div><span class="t-label">What to do</span>${steps.length > 1 ? `<ol class="steps">${steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>` : `<p class="alert__do">${esc(a.do || '')}</p>`}</div>
+        <div><span class="t-label">Who's been told</span>${alertTimeline(a)}</div>
+        <div class="card__actions"><div class="kit-row alert__acts">${acts}${NO_MUTE.has(a.id) && a.flat && can('settings') ? '<span class="kit-note kit-push">Urgent water alerts can\'t be muted.</span>' : ''}</div></div>
+      </div></section>`;
+  } else {
+    detail = `<section class="card alert-detail is-empty" aria-labelledby="al-sel"><div class="card__head">${icoSq('check', 'green')}<h3 id="al-sel">Nothing chosen<small>Choose an alert to see what to do</small></h3></div><div class="card__body"><div class="empty"><span>${live.length ? 'Choose one on the left.' : 'Nothing is open.'}</span></div></div></section>`;
+  }
+  const quietRows = [
+    ...quiet.map((a) => `<div class="row row--quiet"><span class="pill pill--off">${a.quiet === 'muted' ? 'Muted' : 'Snoozed'}</span><span class="row__main"><b>${a.flat ? `Flat ${esc(a.flat)}: ` : ''}${esc(a.text)}</b><small>${a.quiet === 'muted' ? `Muted until ${esc(dateText(a.muted.until))} by ${esc(a.muted.by)} · “${esc(a.muted.reason)}”` : `Snoozed until ${esc(when(a.snoozed.until))} by ${esc(a.snoozed.by)} · “${esc(a.snoozed.reason)}”`}</small></span><span></span>
+      ${a.quiet === 'muted' ? (can('settings') ? `<button type="button" class="btn btn--secondary btn--sm" data-act="alert-unmute" data-id="${esc(a.muted.id)}">Unmute</button>` : '<span></span>') : (can('alerts') ? `<button type="button" class="btn btn--secondary btn--sm" data-act="alert-wake" data-key="${esc(a.key)}">Wake it</button>` : '<span></span>')}</div>`),
+    ...mutesAlone.map((m) => `<div class="row row--quiet"><span class="pill pill--off">Muted</span><span class="row__main"><b>Flat ${esc(m.flat)}: ${esc((s.b.alert_names || {})[m.kind] || m.kind)}</b><small>Muted until ${esc(dateText(m.until))} by ${esc(m.by)} · “${esc(m.reason)}” (not showing now)</small></span><span></span>
+      ${can('settings') ? `<button type="button" class="btn btn--secondary btn--sm" data-act="alert-unmute" data-id="${esc(m.id)}">Unmute</button>` : '<span></span>'}</div>`),
+  ];
+  const quietCard = quietRows.length ? `<section class="card quiet" aria-labelledby="quiet-h"><div class="card__head">${icoSq('pause')}<h3 id="quiet-h">Snoozed and muted<small>They come back by themselves when the time's up</small></h3></div>
+    <div class="card__body"><div class="list">${quietRows.join('')}</div></div></section>` : '';
+  const head = can('settings') ? `<div class="toolbar--head"><a class="btn btn--secondary" href="#/settings">${ico('sliders')}Phone alert rules</a></div>` : '';
+  $('page').innerHTML = `${head}<p class="lede page-sub">${esc(sub)}</p>${figures}<div class="kit-row al-filters">${chips}${byFloor}</div><div class="split">${list}${detail}</div>${quietCard}`;
 }
 
 // Letting an address back into a floor's Home Assistant after it blocked it for wrong sign-ins
@@ -542,53 +594,174 @@ function loadPower(force) {
   api('GET', '/api/power').then((r) => { if (r.ok) { s.power = r; if (route().page === 'flats') render(); } });
 }
 
+// --- the building (docs/apps.md › Facilities app, docs/ui-kit/overview-status.html): its
+// figures, every floor at a glance, one floor's plan coloured by what matters, and what needs you
+function flatTone(fid) {
+  const st = s.b.flats[fid];
+  if (!st) return 'offline';
+  const alerts = st.alerts || [];
+  if (alerts.some((a) => a.level === 'red')) return 'urgent';
+  if (alerts.length) return 'look';
+  if (!st.occupied) return 'void';
+  if (st.away) return 'away';
+  return 'ok';
+}
+const TONE_WORDS = { ok: 'Occupied, working', away: 'Away', void: 'Empty', look: 'Needs a look', urgent: 'Urgent', offline: 'Not heard from' };
+const FLOOR_TONE = (f) => (f.flats.some((x) => flatTone(x) === 'urgent') ? 'urgent' : f.flats.some((x) => flatTone(x) === 'look') || !f.online ? 'look' : 'ok');
+// What a flat shows under its number, and its colour (a tone, or a band of the chosen reading)
+function flatShown(fid, spec) {
+  const st = s.b.flats[fid];
+  if (!spec.bands) {
+    const t = st && st.environment && st.environment.temperature != null ? deg(st.environment.temperature) : '';
+    const tone = flatTone(fid);
+    const mm = st && st.maintenance ? 'Maintenance · ' : '';
+    return { cls: `tone-${tone}`, sub: mm + (tone === 'void' ? `Empty${t ? ` · ${t}` : ''}` : tone === 'away' ? `Away${t ? ` · ${t}` : ''}` : tone === 'offline' ? 'Not heard from' : t) };
+  }
+  const v = st ? spec.value(st) : null;
+  return { cls: `live band-${v == null ? 'none' : band(spec, v)}${spec === LIVE.temperature && v != null ? ` band-t${band(spec, v)}` : ''}`, sub: v == null ? 'No reading' : `${spec.text(v)}${st && !st.occupied ? ' · empty' : ''}` };
+}
+
 function flatsPage() {
-  $('title').textContent = 'Flats';
-  const occ = Object.values(s.b.occupancy || {});
+  $('title').textContent = 'Building';
+  const b = s.b;
   const metric = LIVE[s.live_by] ? s.live_by : 'status';
   const spec = LIVE[metric];
-  const q = (s.flatq || '').trim().toLowerCase();
   if (can('view')) loadPower();
-  $('page').innerHTML = `<p class="lede">${occ.filter(Boolean).length} occupied · ${occ.filter((v) => !v).length} empty</p>
-    ${can('view') ? powerCard() : ''}
-    <div class="toolbar">
-      <label><span class="sr">Find a flat</span><input id="flatq" type="search" placeholder="Find a flat (type its number)" value="${esc(s.flatq || '')}" aria-label="Find a flat"></label>
-      <span class="toolbar__end"><label class="inline-field" for="live-by"><span>Colour by</span><select id="live-by">${Object.entries(LIVE).map(([k, v]) => `<option value="${k}"${k === metric ? ' selected' : ''}>${esc(v.label)}</option>`).join('')}</select></label></span>
-    </div>
-    ${spec.bands ? `<ul class="legend" aria-label="What the colours mean">${spec.bands.map(([, label], i) => `<li><span class="legend__key band-${i}"></span>${esc(label)}</li>`).join('')}<li><span class="legend__key band-none"></span>No reading</li></ul>` : ''}`
-    + s.b.floors.map((f) => {
-      const list = f.flats.filter((fid) => !q || fid.toLowerCase().includes(q) || fid.replace('.', '').includes(q));
-      if (!list.length) return '';
-      return `<section class="floor" aria-labelledby="floor-${esc(f.id)}">
-        <div class="floor__head"><h2 id="floor-${esc(f.id)}">Floor ${esc(f.id)}</h2><span>${f.online ? `${f.flats.length} flats` : "Its controller isn't answering"}${floorMaintenanceWords(f)}</span>
-          ${can('control') && f.online ? `<button type="button" class="btn btn--small" data-act="floor-mm" data-floor="${esc(f.id)}">${floorInMaintenance(f) ? 'End maintenance mode' : 'Maintenance mode'}<span class="sr"> for floor ${esc(f.id)}</span></button>` : ''}</div>
-        <div class="flats">${list.map((fid) => {
-          const st = s.b.flats[fid];
-          const c = flatClass(fid);
-          let shown = st && st.environment && st.environment.temperature != null ? deg(st.environment.temperature) : '';
-          let cls = c.cls;
-          let extra = '';
-          if (spec.bands) {
-            const v = st ? spec.value(st) : null;
-            shown = v == null ? 'No reading' : spec.text(v);
-            cls = `${st && !st.occupied ? 'flat--void' : ''} live band-${v == null ? 'none' : band(spec, v)}`;
-            extra = `, ${spec.label} ${shown}`;
-          }
-          return `<a class="flat ${cls}" href="#/flat/${encodeURIComponent(fid)}" aria-label="Flat ${esc(fid)}, ${esc(c.label)}${c.flag ? `, ${esc(c.flag)}` : ''}${esc(extra)}">
-            <span class="flat__id">${esc(fid)}</span><span class="flat__state">${esc(c.label)}</span><span class="flat__temp">${esc(shown)}</span>
-            ${c.flag && !spec.bands ? `<span class="flat__flag">${esc(c.flag)}</span>` : ''}</a>`;
-        }).join('')}</div></section>`;
-    }).join('') + (q && !s.b.floors.some((f) => f.flats.some((fid) => fid.includes(q) || fid.replace('.', '').includes(q))) ? '<div class="card empty"><strong>No flat matches</strong>Try its number, like 3.04.</div>' : '');
-  for (const b of document.querySelectorAll('.bar__fill')) b.style.width = `${Math.max(2, Math.min(100, Number(b.dataset.pct)))}%`;
-  $('live-by').onchange = (e) => { s.live_by = e.target.value; render(); };
-  $('flatq').oninput = (e) => { s.flatq = e.target.value; soon(); };
-  $('flatq').onkeydown = (e) => {
-    if (e.key !== 'Enter') return;
-    const v = e.target.value.trim();
-    const all = s.b.floors.flatMap((f) => f.flats);
-    const hit = all.find((fid) => fid === v || fid.replace('.', '') === v.replace('.', '')) || (all.filter((fid) => fid.includes(v)).length === 1 && all.find((fid) => fid.includes(v)));
-    if (hit) location.hash = `#/flat/${encodeURIComponent(hit)}`;
+  const floors = b.floors.filter((f) => f.flats.length);
+  if (!floors.length) { $('page').innerHTML = '<div class="card empty"><strong>No flats to show</strong>The flats you look after appear here.</div>'; return; }
+  const floor = floors.find((f) => f.id === s.plan_floor) || floors.find((f) => FLOOR_TONE(f) === 'urgent') || floors[0];
+  s.plan_floor = floor.id;
+  const occ = Object.values(b.occupancy || {});
+  const nOcc = occ.filter(Boolean).length;
+  const live = b.alerts.filter((a) => !a.quiet);
+  const reds = live.filter((a) => a.level === 'red');
+  const away = Object.values(b.flats).filter((x) => x && x.away).length;
+  const up = floors.filter((f) => f.online).length;
+  const temps = Object.values(b.flats).filter((x) => x && x.occupied && x.environment && x.environment.temperature != null).map((x) => x.environment.temperature);
+  const avgT = temps.length ? temps.reduce((a, c) => a + c, 0) / temps.length : null;
+  const cold = temps.filter((t) => t < 18).length;
+  const p = s.power;
+  const stat = (label, icon, tone, value, unit, left, right, extra = '') => `<div class="stat${extra}">
+      <div class="stat__top">${esc(label)}${icoSq(icon, tone)}</div>
+      <div class="stat__value">${value}<small>${unit}</small></div>
+      <div class="stat__sub"><span>${left}</span><span>${right}</span></div></div>`;
+  const figures = `<div class="figures">
+    ${stat('Alerts', 'bell', 'red', reds.length || live.length, reds.length ? 'urgent' : live.length ? 'to look at' : 'nothing open', reds.length ? `${live.length - reds.length} to look at` : 'Nothing urgent', reds[0] ? esc(reds[0].flat ? `${reds[0].text}` : reds[0].text) : '', reds.length ? ' stat--urgent' : '')}
+    ${stat('Flats occupied', 'key', '', nOcc, `/ ${occ.length}`, `${occ.length - nOcc} empty`, away ? `${away} away` : '', ' stat--dark')}
+    ${can('view') ? stat('Power now', 'bolt', '', p ? kw(p.now_w).replace(/ \w+$/, '') : '–', p ? kw(p.now_w).split(' ')[1] : '', p ? `£${(p.today_kwh * p.price_p / 100).toFixed(2)} today` : 'Loading…', p && p.void_pounds >= 0.01 ? `<span class="up">£${p.void_pounds.toFixed(2)} avoidable</span>` : '') : ''}
+    ${stat('Average temperature', 'thermo', '', avgT == null ? '–' : deg(Math.round(avgT * 10) / 10), 'occupied flats', cold ? `${cold} flat${cold === 1 ? '' : 's'} under 18°` : 'None under 18°', '')}
+  </div>`;
+  const stack = [...floors].reverse().map((f) => `<button type="button" class="stack__floor${f.id === floor.id ? ' is-on' : ''}" data-act="plan-floor" data-floor="${esc(f.id)}" aria-pressed="${f.id === floor.id}" aria-label="Floor ${esc(f.id)}">
+      <b>${esc(f.id)}</b><span class="stack__slab" data-n="${f.flats.length}">${f.flats.map((x) => `<i class="${flatShown(x, spec).cls}"></i>`).join('')}</span><span class="dot dot--${FLOOR_TONE(f)}"></span></button>`).join('');
+  // The floor drawn from its flats, in number order: two rows either side of the corridor, the stairs and riser at the end
+  const half = Math.ceil(floor.flats.length / 2);
+  const room = (fid) => {
+    const sh = flatShown(fid, spec);
+    const tone = flatTone(fid);
+    const pin = !spec.bands && (tone === 'urgent' || tone === 'look') ? `<span class="room__pin room__pin--${tone}">${ico(((s.b.flats[fid] || {}).water || {}).leak ? 'drop' : 'alert')}</span>` : '';
+    return `<a class="flat room ${sh.cls}${tone === 'void' ? ' flat--void' : ''}" href="#/flat/${encodeURIComponent(fid)}" data-flat="${esc(fid)}" aria-label="Flat ${esc(fid)}, ${esc(TONE_WORDS[tone])}${sh.sub ? `, ${spec.bands ? `${esc(spec.label)} ` : ''}${esc(sh.sub)}` : ''}">
+      <span class="flat__id">${esc(fid)}</span><span class="room__sub">${esc(sh.sub)}</span>${pin}</a>`;
   };
+  const legend = spec.bands
+    ? spec.bands.map(([, label], i) => `<span><i class="lg band-${metric === 'temperature' ? `t${i}` : i}"></i>${esc(label)}</span>`).join('') + '<span><i class="lg band-none"></i>No reading</span>'
+    : ['ok', 'away', 'void', 'look', 'urgent'].map((t) => `<span><i class="lg tone-${t}"></i>${esc(TONE_WORDS[t])}</span>`).join('');
+  const fl = floor.flats.map((x) => s.b.flats[x]).filter(Boolean);
+  const fOcc = fl.filter((x) => x.occupied).length;
+  const fUrgent = floor.flats.filter((x) => flatTone(x) === 'urgent').length;
+  const fLook = floor.flats.filter((x) => flatTone(x) === 'look').length;
+  const mm = can('control') && floor.online ? `<button type="button" class="btn btn--secondary btn--sm" data-act="floor-mm" data-floor="${esc(floor.id)}">${floorInMaintenance(floor) ? 'End maintenance mode' : 'Maintenance mode'}<span class="sr"> for floor ${esc(floor.id)}</span></button>` : '';
+  const plan = `<section class="card plan-card" aria-labelledby="plan-h">
+    <div class="card__head">${icoSq('building')}<h3 id="plan-h">Floor ${esc(floor.id)}<small>${floor.flats.length} flats · ${fOcc} occupied${fUrgent ? ` · ${fUrgent} urgent` : ''}${fLook ? ` · ${fLook} need${fLook === 1 ? 's' : ''} a look` : ''}${floorMaintenanceWords(floor)}</small></h3>
+      <div class="floors" role="group" aria-label="Floors">${floors.map((f) => `<button type="button" class="${f.id === floor.id ? 'is-on' : ''}" data-act="plan-floor" data-floor="${esc(f.id)}" aria-pressed="${f.id === floor.id}">${esc(f.id)}${FLOOR_TONE(f) !== 'ok' ? `<span class="dot dot--${FLOOR_TONE(f)}"></span>` : ''}</button>`).join('')}</div>
+      ${mm}</div>
+    <div class="card__body">
+      <div class="kit-row"><span class="t-label">Colour by</span><div class="view-by" role="group" aria-label="Colour by" id="live-by">${Object.entries(LIVE).map(([k, v]) => `<button type="button" data-act="live-by" data-by="${k}" class="${k === metric ? 'is-on' : ''}" aria-pressed="${k === metric}">${esc(v.label)}</button>`).join('')}</div></div>
+      ${floor.online ? '' : `<div class="banner banner--amber">${ico('refresh')}<div><b>Floor ${esc(floor.id)}'s controller isn't answering</b>Its flats keep running by themselves; what's shown is the last heard.</div></div>`}
+      <div class="plan"><div class="plan__grid" data-cols="${half}">
+        <div class="plan__row">${floor.flats.slice(0, half).map(room).join('')}</div>
+        <div class="plan__corridor">Corridor</div>
+        <div class="plan__row">${floor.flats.slice(half).map(room).join('')}${floor.flats.length % 2 ? '<span class="room room--blank" aria-hidden="true"></span>' : ''}</div>
+        <div class="plan__core" aria-hidden="true"><span>Stairs</span><span>Lift · riser</span></div>
+      </div><div class="hovercard" id="plan-card" hidden></div></div>
+      <div class="plan-legend">${legend}</div>
+    </div></section>`;
+  const actRow = (t, title, sub, pill) => `<div class="act"><time>${esc(t)}</time><div><b>${title}</b><span>${sub}</span>${pill}</div></div>`;
+  const needs = live.length ? [...live].sort((a, c) => (a.level === 'red' ? 0 : 1) - (c.level === 'red' ? 0 : 1) || (c.since || 0) - (a.since || 0)).map((a) => actRow(a.since ? time(new Date(a.since * 1000)) : '', `${a.flat ? `<a href="#/flat/${encodeURIComponent(a.flat)}">Flat ${esc(a.flat)}</a>: ` : ''}${esc(a.text)}`, a.on_it ? `${esc(a.on_it)} is on it` : esc(a.do || ''), `<span class="pill pill--${a.level === 'red' ? 'urgent' : 'look'}">${a.level === 'red' ? 'Urgent' : 'Needs a look'}</span>`)).join('')
+    : '<div class="empty"><b>Nothing needs you</b><span>Every flat and floor is running as it should.</span></div>';
+  if (!s.logLoaded && !s.logLoading) { s.logLoading = true; api('GET', '/api/log').then((r) => { s.logLoading = false; if (r.ok) { s.log = r.entries; s.logMatched = r.matched; s.logLoaded = true; if (route().page === 'flats') soon(); } }); }
+  const happened = (s.log || []).slice(0, 12).map((e) => actRow(when(e.at), esc(e.what), `${e.flat ? `Flat ${esc(e.flat)} · ` : ''}${esc(e.by)}${e.reason ? ` · “${esc(e.reason)}”` : ''}`, '')).join('') || '<div class="empty"><span>Nothing yet today.</span></div>';
+  const side = `<div class="side-col"><div class="side-col__inner">
+      <section class="card card--scroll" aria-labelledby="needs-h"><div class="card__head">${icoSq('bell', 'red')}<h3 id="needs-h">Needs you<small>${live.length} open</small></h3><a class="btn btn--quiet btn--sm" href="#/alerts">All alerts</a></div>
+        <div class="card__scroll"><div class="activity">${needs}</div></div></section>
+      <section class="card card--scroll" aria-labelledby="happened-h"><div class="card__head">${icoSq('history')}<h3 id="happened-h">What happened<small>Newest first</small></h3><a class="btn btn--quiet btn--sm" href="#/log">Log</a></div>
+        <div class="card__scroll"><div class="activity">${happened}</div></div></section></div></div>`;
+  const building = `<section class="card" aria-labelledby="stack-h"><div class="card__head">${icoSq('layers')}<h3 id="stack-h">The building<small>Choose a floor</small></h3></div>
+    <div class="card__body"><div class="stack">${stack}</div>
+      <dl class="facts"><dt>Floors answering</dt><dd>${up} of ${floors.length}</dd><dt>Site bus</dt><dd>${b.bus ? 'All joined' : 'Reconnecting'}</dd></dl></div></section>`;
+  const bars = (rows) => `<ul class="bars">${rows.map(([n, pct, v]) => `<li><span>${esc(n)}</span><span class="bar" role="img" aria-label="${esc(v)}"><i data-pct="${pct}"></i></span><b>${esc(v)}</b></li>`).join('')}</ul>`;
+  const powerRow = !can('view') ? '' : !p ? '<section class="card"><div class="card__body"><p class="kit-note">Loading live power…</p></div></section>' : (() => {
+    const fmax = Math.max(...p.floors.map((f) => f.now_w), 1);
+    const circuits = Object.entries(p.circuits_now).sort((a, c) => c[1] - a[1]);
+    const cmax = Math.max(circuits.length ? circuits[0][1] : 1, 1);
+    return `<div class="power-row">
+      <section class="card power-card" aria-labelledby="pf-h"><div class="card__head">${icoSq('bolt')}<h3 id="pf-h">Power by floor, now<small>Every flat that reports</small></h3></div><div class="card__body">${bars(p.floors.map((f) => [`Floor ${f.floor}`, Math.round(f.now_w / fmax * 100), kw(f.now_w)]))}</div></section>
+      <section class="card" aria-labelledby="pc-h"><div class="card__head">${icoSq('bolt')}<h3 id="pc-h">Power by use, now<small>By circuit</small></h3></div><div class="card__body">${circuits.length ? bars(circuits.map(([c, w]) => [circuitName(c), Math.round(w / cmax * 100), kw(w)])) : '<p class="kit-note">No circuits reporting.</p>'}</div></section>
+      <section class="card" aria-labelledby="pv-h"><div class="card__head">${icoSq('pound', 'amber')}<h3 id="pv-h">Empty flats using the most today<small>${p.void_kwh.toFixed(1)} kWh · £${p.void_pounds.toFixed(2)} avoidable today</small></h3></div>
+        <div class="card__body">${p.void_flats.length ? `<div class="list">${p.void_flats.slice(0, 5).map((v) => `<div class="row row--3"><a href="#/flat/${encodeURIComponent(v.flat)}">Flat ${esc(v.flat)}</a><span></span><span class="row__value">${v.kwh.toFixed(2)} kWh</span></div>`).join('')}</div>` : '<p class="kit-note">None: no empty flat has used electricity today.</p>'}</div></section>
+    </div>`;
+  })();
+  $('page').innerHTML = `<p class="lede">${nOcc} occupied · ${occ.length - nOcc} empty${away ? ` · ${away} away` : ''} · ${up === floors.length ? 'every floor answering' : `${floors.length - up} floor${floors.length - up === 1 ? '' : 's'} not answering`}</p>
+    ${figures}<div class="overview">${building}${plan}${side}</div>${powerRow}`;
+  for (const el of document.querySelectorAll('.v2 .bar i')) el.style.width = `${Math.max(2, Math.min(100, Number(el.dataset.pct)))}%`;
+  for (const el of document.querySelectorAll('.v2 .stack__slab')) el.style.gridTemplateColumns = `repeat(${el.dataset.n}, minmax(0, 1fr))`;
+  const grid = document.querySelector('.v2 .plan__grid');
+  if (grid) grid.style.setProperty('--cols', grid.dataset.cols);
+  wirePlanCard();
+}
+
+// Hovering (or moving the keyboard onto) a flat on the plan shows its card; it stays while the pointer is over it
+function wirePlanCard() {
+  const card = $('plan-card');
+  if (!card) return;
+  let hideT = null;
+  const show = (a) => {
+    clearTimeout(hideT);
+    const fid = a.dataset.flat;
+    const st = s.b.flats[fid];
+    const tone = flatTone(fid);
+    const env = (st && st.environment) || {};
+    const h = st && st.heating;
+    const w = st && st.water;
+    const pill = { urgent: 'urgent', look: 'look', void: 'off', away: 'gold', ok: 'ok', offline: 'off' }[tone];
+    const first = st && (st.alerts || [])[0];
+    card.innerHTML = `<div class="hovercard__head"><b>Flat ${esc(fid)}</b><span class="pill pill--${pill}">${esc(first ? (first.level === 'red' ? 'Urgent' : 'Needs a look') : TONE_WORDS[tone])}</span></div>
+      ${first ? `<p class="kit-note">${esc(first.text)}</p>` : ''}
+      <dl class="facts">${st ? `<dt>Tenancy</dt><dd>${st.occupied ? (st.away ? `Away until ${esc(dateText(st.away.back))}` : 'Occupied') : 'Empty'}</dd>` : ''}
+        ${env.temperature != null ? `<dt>Room</dt><dd>${esc(deg(env.temperature))}${env.humidity != null ? ` · ${Math.round(env.humidity)}%` : ''}</dd>` : ''}
+        ${h ? `<dt>Heating</dt><dd>Set ${esc(deg(h.target))}${h.heating ? ' · heating' : ''}</dd>` : ''}
+        ${w && w.valve ? `<dt>Water</dt><dd>${w.valve === 'closed' ? 'Off' : 'On'}</dd>` : ''}</dl>
+      <div class="kit-row"><a class="btn btn--primary btn--sm" href="#/flat/${encodeURIComponent(fid)}">Open flat</a>${can('jobs.manage') ? `<button type="button" class="btn btn--secondary btn--sm" data-act="job-new" data-where="flat:${esc(fid)}">Raise a job</button>` : ''}</div>`;
+    const plan = card.parentElement.getBoundingClientRect();
+    const r = a.getBoundingClientRect();
+    card.hidden = false;
+    const cw = card.offsetWidth, ch = card.offsetHeight;
+    let left = r.right - plan.left + 10;
+    if (left + cw > plan.width - 8) left = r.left - plan.left - cw - 10;
+    if (left < 8) left = Math.max(8, Math.min(plan.width - cw - 8, r.left - plan.left));
+    let top = r.top - plan.top;
+    if (top + ch > plan.height - 8) top = Math.max(8, plan.height - ch - 8);
+    card.style.left = `${left}px`;
+    card.style.top = `${top}px`;
+  };
+  const hide = () => { hideT = setTimeout(() => { card.hidden = true; }, 220); };
+  for (const a of document.querySelectorAll('.v2 .room[data-flat]')) {
+    a.addEventListener('mouseenter', () => show(a));
+    a.addEventListener('focus', () => show(a));
+    a.addEventListener('mouseleave', hide);
+    a.addEventListener('blur', hide);
+  }
+  card.addEventListener('mouseenter', () => clearTimeout(hideT));
+  card.addEventListener('mouseleave', hide);
 }
 
 // --- maintenance mode (docs/maintenance-mode.md) -------------------------------------------
@@ -650,85 +823,127 @@ async function maintenanceDialog(title, extend) {
 // --- commissioning (docs/commissioning.md › In the facilities app) ------------------------
 const CM_TONE = { todo: '', progress: 'amber', ready: 'gold', signed: 'green', attention: 'red' };
 function cmChip(status, words) { return `<span class="chip cm-chip cm-${status}">${esc(words[status])}</span>`; }
+const CM_PILL = { todo: 'off', progress: 'info', ready: 'gold', signed: 'ok', attention: 'urgent' };
+const CM_TILE = { todo: '', progress: 'progress', ready: 'ready', signed: 'signed', attention: 'attention' };
+const TICK = { ok: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>',
+  no: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  wait: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M8 12h8"/></svg>' };
 function cmChecks(sheet, scope) {
   const may = can('commission');
-  return `<ul class="cm-list">${sheet.auto.map((a) => `<li class="cm-item ${a.ok ? 'is-ok' : 'is-no'}"><span class="cm-mark" aria-hidden="true">${a.ok ? '✓' : '✗'}</span>
-      <span><span class="cm-text">${esc(a.text)}</span> <span class="cm-kind">Automatic</span>${a.ok ? (a.at ? `<span class="cm-who">${esc(when(a.at))}</span>` : '') : `<span class="cm-why">${esc(a.why)}</span>`}</span></li>`).join('')}
-    ${sheet.hand.map((h) => `<li class="cm-item ${h.done ? 'is-ok' : ''}">
-      <label class="cm-tick"><input type="checkbox" data-act="cm-tick" data-scope="${esc(scope)}" data-test="${esc(h.id)}"${h.done ? ' checked' : ''}${may ? '' : ' disabled'}>
-      <span><span class="cm-text">${esc(h.text)}</span>${h.done ? `<span class="cm-who">${esc(h.by)} · ${esc(when(h.at))}${h.note ? ` · “${esc(h.note)}”` : ''}</span>` : ''}</span></label></li>`).join('')}</ul>`;
+  const autoOk = sheet.auto.filter((a) => a.ok).length;
+  const handOk = sheet.hand.filter((h) => h.done).length;
+  const auto = sheet.auto.map((a) => `<div class="check-row"><span class="tick tick--${a.ok ? 'ok' : 'no'}">${a.ok ? TICK.ok : TICK.no}</span><div><b class="cm-text">${esc(a.text)}</b><small>${a.ok ? (a.at ? `Noted ${esc(when(a.at))}` : 'Passed') : esc(a.why)}</small></div><span></span></div>`).join('');
+  const hand = sheet.hand.map((h) => `<div class="check-row" data-test="${esc(h.id)}"><span class="tick tick--${h.done ? 'ok' : 'wait'}">${h.done ? TICK.ok : TICK.wait}</span><div><b class="cm-text">${esc(h.text)}</b><small class="cm-who">${h.done ? `Ticked by ${esc(h.by)}, ${esc(when(h.at))}${h.note ? ` · “${esc(h.note)}”` : ''}` : 'Not ticked yet'}</small></div>
+      ${may ? `<button type="button" class="btn ${h.done ? 'btn--quiet' : 'btn--secondary'} btn--sm" data-act="cm-tick" data-scope="${esc(scope)}" data-test="${esc(h.id)}" data-done="${h.done ? '0' : '1'}" aria-pressed="${h.done}" aria-label="${h.done ? 'Untick' : 'Tick'}: ${esc(h.text)}">${h.done ? 'Untick' : 'Tick it'}</button>` : '<span></span>'}</div>`).join('');
+  return `<div><span class="t-label">Checked by the system · ${autoOk} of ${sheet.auto.length}</span><div class="checks">${auto || '<p class="kit-note">None.</p>'}</div></div>
+    <div><span class="t-label">Tested on site · ${handOk} of ${sheet.hand.length}</span><div class="checks">${hand || '<p class="kit-note">None. The tests ticked on site are set in the page\'s head.</p>'}</div></div>`;
 }
 function cmSign(sheet, scope, words) {
-  if (!can('commission')) return sheet.signed ? `<p class="note">Signed off by ${esc(sheet.signed.by)}, ${esc(when(sheet.signed.at))}.</p>` : '';
-  if (sheet.signed) return `<div class="cm-signed"><span>Signed off by <strong>${esc(sheet.signed.by)}</strong>, ${esc(when(sheet.signed.at))}${sheet.signed.note ? ` · “${esc(sheet.signed.note)}”` : ''}</span><button type="button" class="btn" data-act="cm-unsign" data-scope="${esc(scope)}">Undo the sign-off</button></div>`;
-  return `<div class="actions"><button type="button" class="btn btn--gold" data-act="cm-sign" data-scope="${esc(scope)}"${sheet.status === 'ready' ? '' : ' aria-disabled="true"'}>Sign off ${esc(scope === 'building' ? 'the building' : scope.startsWith('floor:') ? `floor ${scope.slice(6)}` : `flat ${scope.slice(5)}`)}</button>
-    ${sheet.status === 'ready' ? '' : `<span class="note">${sheet.done} of ${sheet.total} passed: sign off once they all have.</span>`}</div>`;
+  const what = scope === 'building' ? 'the building' : scope.startsWith('floor:') ? `floor ${scope.slice(6)}` : `flat ${scope.slice(5)}`;
+  const open = scope.startsWith('flat:') ? `<a class="btn btn--secondary" href="#/flat/${encodeURIComponent(scope.slice(5))}">Open flat ${esc(scope.slice(5))}</a>` : '';
+  if (!can('commission')) return `<div class="kit-row">${open}${sheet.signed ? `<span class="kit-note kit-push">Signed off by ${esc(sheet.signed.by)}, ${esc(when(sheet.signed.at))}.</span>` : ''}</div>`;
+  if (sheet.signed) return `<div class="kit-row cm-signed"><button type="button" class="btn btn--secondary" data-act="cm-unsign" data-scope="${esc(scope)}">Undo the sign-off</button>${open}<span class="kit-note kit-push">Signed off by ${esc(sheet.signed.by)}, ${esc(when(sheet.signed.at))}${sheet.signed.note ? ` · “${esc(sheet.signed.note)}”` : ''}</span></div>`;
+  return `<div class="kit-row"><button type="button" class="btn btn--primary" data-act="cm-sign" data-scope="${esc(scope)}"${sheet.status === 'ready' ? '' : ' aria-disabled="true"'}>Sign off ${esc(what)}</button>${open}
+    <span class="kit-note kit-push">${sheet.status === 'ready' ? 'Every check has passed.' : `${sheet.done} of ${sheet.total} passed: sign off once they all have.`}</span></div>`;
 }
+
+// The Commissioning page (docs/ui-kit/commissioning.html): every flat as a tile, floor by floor; the chosen
+// flat, floor or the building's sheet beside them. #/commission/<flat> opens it with that flat chosen.
+function commissionFlatPage(fid) { s.cmSel = `flat:${fid}`; commissioningPage(); }
 
 function commissioningPage() {
   $('title').textContent = 'Commissioning';
   if (!s.cm) {
     $('page').innerHTML = '<p class="lede">Loading…</p>';
-    api('GET', '/api/commissioning').then((r) => { if (route().page !== 'commissioning') return; if (r.ok) { s.cm = r; render(); } else $('page').innerHTML = `<div class="card empty"><strong>Commissioning can't be opened</strong>${esc(r.error || '')}</div>`; });
+    api('GET', '/api/commissioning').then((r) => { if (!['commissioning', 'commission'].includes(route().page)) return; if (r.ok) { s.cm = r; render(); } else $('page').innerHTML = `<div class="card empty"><strong>Commissioning can't be opened</strong>${esc(r.error || '')}</div>`; });
     return;
   }
   const m = s.cm;
   const c = m.counts;
   const pct = (a, b) => (b ? Math.round(a / b * 100) : 0);
-  $('page').innerHTML = `<p class="lede">Each flat, floor and the building, checked off as it's set up: automatic checks from what the system sees, tests ticked on site, then a sign-off.</p>
-    <div class="tiles">
-      <div class="tile"><span class="tile__label">Flats signed off</span><strong class="tile__value">${c.flats_signed} of ${c.flats}</strong><span class="tile__sub">${pct(c.flats_signed, c.flats)}%${c.flats_ready ? ` · ${c.flats_ready} ready to sign off` : ''}</span></div>
-      <div class="tile"><span class="tile__label">Floors signed off</span><strong class="tile__value">${c.floors_signed} of ${c.floors}</strong><span class="tile__sub">each once all its flats are</span></div>
-      ${m.building ? `<div class="tile"><span class="tile__label">The building</span><strong class="tile__value">${esc(m.words[m.building.status])}</strong><span class="tile__sub">${m.building.done} of ${m.building.total} checks</span></div>` : ''}
-      <div class="tile${c.flats_attention ? ' tile--bad' : ''}"><span class="tile__label">Need a look</span><strong class="tile__value">${c.flats_attention}</strong><span class="tile__sub">signed off, now failing a check</span></div>
-    </div>
-    <div class="toolbar"><ul class="legend" aria-label="What the colours mean">${['todo', 'progress', 'ready', 'signed', 'attention'].map((k) => `<li><span class="legend__key cm-key cm-${k}"></span>${esc(m.words[k])}</li>`).join('')}</ul>
-      <span class="toolbar__end"><a class="btn" href="/api/commissioning.csv" download>Download the record (CSV)</a></span></div>
-    ${m.floors.map((f) => `<section class="card cm-floor" aria-labelledby="cmf-${esc(f.floor)}">
-      <div class="cm-head"><h2 id="cmf-${esc(f.floor)}">Floor ${esc(f.floor)}</h2>${cmChip(f.status, m.words)}<span class="note">${f.flats.filter((x) => x.status === 'signed').length} of ${f.flats.length} flats signed off${f.version ? ` · controller ${esc(f.version)}` : ''}</span></div>
-      <div class="bar cm-bar" role="img" aria-label="${pct(f.flats.filter((x) => x.status === 'signed').length, f.flats.length)}% of flats signed off"><span class="bar__fill" data-pct="${pct(f.flats.filter((x) => x.status === 'signed').length, f.flats.length)}"></span></div>
-      <div class="flats cm-flats">${f.flats.map((x) => `<a class="flat cm-flat cm-${x.status}" href="#/commission/${encodeURIComponent(x.flat)}" aria-label="Flat ${esc(x.flat)}, ${esc(m.words[x.status])}, ${x.done} of ${x.total} passed">
-        <span class="flat__id">${esc(x.flat)}</span><span class="flat__state">${esc(m.words[x.status])}</span><span class="flat__temp">${x.done} of ${x.total}</span></a>`).join('')}</div>
-      <details class="cm-details"${f.status === 'signed' ? '' : ' open'}><summary>The floor's own checks (${f.done} of ${f.total})</summary>${cmChecks(f, `floor:${f.floor}`)}${cmSign(f, `floor:${f.floor}`, m.words)}</details>
-    </section>`).join('')}
-    ${m.building ? `<section class="card" aria-labelledby="cm-b"><div class="cm-head"><h2 id="cm-b">The building</h2>${cmChip(m.building.status, m.words)}</div>${cmChecks(m.building, 'building')}${cmSign(m.building, 'building', m.words)}</section>` : ''}
-    ${can('settings') ? `<section class="card" aria-labelledby="cm-t"><h2 id="cm-t">The tests ticked on site</h2><p class="note">Change them to suit the building: one test a line. Tests kept keep their ticks.</p>
-      ${['flat', 'floor', 'building'].map((k) => `<label class="field"><span>${k === 'flat' ? 'Each flat' : k === 'floor' ? 'Each floor' : 'The building'}</span><textarea id="cm-tests-${k}" rows="${Math.min(9, m.tests[k].length + 1)}">${esc(m.tests[k].map((t) => t.text).join('\n'))}</textarea></label>`).join('')}
-      <div class="actions"><button type="button" class="btn btn--gold" data-act="cm-tests">Save the tests</button></div></section>` : ''}`;
-  for (const b of document.querySelectorAll('.cm-bar .bar__fill')) b.style.width = `${Math.max(0, Math.min(100, Number(b.dataset.pct)))}%`;
-}
-
-function commissionFlatPage(fid) {
-  $('title').textContent = `Commissioning flat ${fid}`;
-  if (!s.cmFlat || s.cmFlat.sheet.flat !== fid) {
-    $('page').innerHTML = '<p class="lede">Loading…</p>';
-    api('GET', `/api/commissioning/flat/${encodeURIComponent(fid)}`).then((r) => { if (route().page !== 'commission') return; if (r.ok) { s.cmFlat = r; render(); } else $('page').innerHTML = `<div class="card empty"><strong>That flat isn't one of yours</strong>${esc(r.error || '')}</div>`; });
-    return;
+  const flats = m.floors.flatMap((f) => f.flats);
+  if (route().page === 'commission') s.cmSel = `flat:${route().id}`;
+  const valid = (sel) => sel === 'building' ? !!m.building : sel && sel.startsWith('floor:') ? m.floors.some((f) => `floor:${f.floor}` === sel) : sel && flats.some((x) => `flat:${x.flat}` === sel);
+  if (!valid(s.cmSel)) {
+    const first = ['attention', 'ready', 'progress', 'todo'].map((st) => flats.find((x) => x.status === st)).find(Boolean);
+    s.cmSel = first ? `flat:${first.flat}` : m.building ? 'building' : m.floors[0] ? `floor:${m.floors[0].floor}` : '';
   }
-  const sh = s.cmFlat.sheet;
-  const words = s.cmFlat.words;
-  $('page').innerHTML = `<div class="card">
-      <div class="cm-head"><h2 class="cm-title">Flat ${esc(fid)}</h2>${cmChip(sh.status, words)}<span class="note">${sh.done} of ${sh.total} passed · floor ${esc(sh.floor)}</span></div>
-      <div class="bar cm-bar" role="img" aria-label="${Math.round(sh.done / sh.total * 100)}% passed"><span class="bar__fill" data-pct="${Math.round(sh.done / sh.total * 100)}"></span></div>
-      ${cmChecks(sh, `flat:${fid}`)}
-      ${cmSign(sh, `flat:${fid}`, words)}
-      <p class="note"><a href="#/flat/${encodeURIComponent(fid)}">The flat's page</a> has its controls, for the tests. The automatic checks follow what the flat's floor reports, live.</p>
-    </div>`;
-  for (const b of document.querySelectorAll('.cm-bar .bar__fill')) b.style.width = `${Math.max(0, Math.min(100, Number(b.dataset.pct)))}%`;
+  const sel = s.cmSel;
+  const stat = (label, icon, tone, value, unit, meter, left, right, extra = '', word = false) => `<div class="stat${extra}">
+      <div class="stat__top">${esc(label)}${icoSq(icon, tone)}</div>
+      <div class="stat__value${word ? ' stat__value--word' : ''}">${esc(value)}${unit ? `<small>${esc(unit)}</small>` : ''}</div>
+      <div class="meter${meter[1] ? ` meter--${meter[1]}` : ''}"><i data-pct="${meter[0]}"></i></div>
+      <div class="stat__sub"><span>${esc(left)}</span><span>${esc(right)}</span></div></div>`;
+  const attention = flats.filter((x) => x.status === 'attention');
+  const figures = `<div class="figures">
+    ${stat('Flats signed off', 'home', '', c.flats_signed, `/ ${c.flats}`, [pct(c.flats_signed, c.flats), 'ok'], `${pct(c.flats_signed, c.flats)}%`, c.flats_ready ? `${c.flats_ready} ready to sign off` : '', ' stat--dark')}
+    ${stat('Floors signed off', 'layers', '', c.floors_signed, `/ ${c.floors}`, [pct(c.floors_signed, c.floors), 'ok'], 'Each once all its flats are', '')}
+    ${m.building ? stat('The building', 'building', '', m.words[m.building.status], '', [pct(m.building.done, m.building.total), m.building.status === 'signed' ? 'ok' : ''], `${m.building.done} of ${m.building.total} checks`, '', '', true) : ''}
+    ${stat('Need a look', 'alert', 'red', c.flats_attention, c.flats_attention === 1 ? 'flat' : 'flats', [pct(c.flats_attention, c.flats), 'bad'], 'Signed off, now failing a check', attention.map((x) => x.flat).slice(0, 3).join(', '), c.flats_attention ? ' stat--urgent' : '')}
+  </div>`;
+  const cols = Math.max(1, ...m.floors.map((f) => f.flats.length));
+  const floorsHtml = [...m.floors].reverse().map((f) => {
+    const signed = f.flats.filter((x) => x.status === 'signed').length;
+    return `<div class="cmfloor"><button type="button" class="cmfloor__name${sel === `floor:${f.floor}` ? ' is-on' : ''}" data-act="cm-pick" data-sel="floor:${esc(f.floor)}" aria-pressed="${sel === `floor:${f.floor}`}">Floor ${esc(f.floor)}<span class="dot dot--${f.status === 'signed' ? 'ok' : f.status === 'attention' ? 'urgent' : f.status === 'ready' ? 'look' : 'off'}" aria-hidden="true"></span></button>
+      <div class="cmtiles" data-cols="${cols}">${f.flats.map((x) => `<a class="cmtile ${CM_TILE[x.status]}${sel === `flat:${x.flat}` ? ' sel' : ''}" href="#/commission/${encodeURIComponent(x.flat)}" aria-label="Flat ${esc(x.flat)}, ${esc(m.words[x.status])}, ${x.done} of ${x.total} passed"${sel === `flat:${x.flat}` ? ' aria-current="true"' : ''}>${esc(x.flat)}</a>`).join('')}</div>
+      <span class="t-small">${signed} of ${f.flats.length}</span></div>`;
+  }).join('');
+  const building = m.building ? `<div class="cmfloor cmfloor--building"><button type="button" class="cmfloor__name${sel === 'building' ? ' is-on' : ''}" data-act="cm-pick" data-sel="building" aria-pressed="${sel === 'building'}">The building</button><span class="t-small cmfloor__words">${esc(m.words[m.building.status])}: its own checks, once every floor is signed off</span><span class="t-small">${m.building.done} of ${m.building.total}</span></div>` : '';
+  const legend = ['signed', 'ready', 'progress', 'attention', 'todo'].map((k) => `<span><i class="cmkey ${CM_TILE[k] || 'todo'}"></i>${esc(m.words[k])}</span>`).join('');
+  const left = `<section class="card cm-all" aria-labelledby="cm-flats"><div class="card__head">${icoSq('layers')}<h3 id="cm-flats">Every flat<small>Choose a flat, a floor or the building to see its sheet</small></h3></div>
+    <div class="card__body"><div class="cm-floors">${floorsHtml}${building}</div><div class="card__actions"><div class="plan-legend">${legend}</div></div></div></section>`;
+  // The chosen sheet: a floor's and the building's come with the page; a flat's is asked for
+  let sheet = null, scope = sel, title = '', sub = '';
+  if (sel.startsWith('flat:')) {
+    const fid = sel.slice(5);
+    if (s.cmFlat && s.cmFlat.sheet.flat === fid) { sheet = s.cmFlat.sheet; title = `Flat ${fid}`; sub = `Floor ${sheet.floor}`; }
+    else {
+      api('GET', `/api/commissioning/flat/${encodeURIComponent(fid)}`).then((r) => { if (r.ok && s.cmSel === sel) { s.cmFlat = r; render(); } else if (!r.ok) toast(r.error || "That flat's sheet can't be opened."); });
+    }
+  } else if (sel.startsWith('floor:')) { sheet = m.floors.find((f) => `floor:${f.floor}` === sel); title = `Floor ${sel.slice(6)}`; sub = `${sheet.flats.filter((x) => x.status === 'signed').length} of ${sheet.flats.length} flats signed off${sheet.version ? ` · controller ${sheet.version}` : ''}`; }
+  else if (sel === 'building') { sheet = m.building; title = 'The building'; sub = 'Once every floor is signed off'; }
+  let right;
+  if (!sheet) right = `<section class="card cm-sheet" aria-labelledby="cm-sel"><div class="card__head">${icoSq('clipboard')}<h3 id="cm-sel">${esc(sel.startsWith('flat:') ? `Flat ${sel.slice(5)}` : 'Nothing chosen')}<small>Loading its sheet…</small></h3></div><div class="card__body"></div></section>`;
+  else {
+    const late = sheet.status === 'attention';
+    if (sheet.signed) sub = `Signed off ${when(sheet.signed.at)} by ${sheet.signed.by}`;
+    right = `<section class="card cm-sheet${late ? ' card--urgent' : ''}" aria-labelledby="cm-sel"><div class="card__head">${icoSq('clipboard', late ? 'red' : '')}<h3 id="cm-sel" class="cm-title">${esc(title)}<small>${esc(sub)}</small></h3><span class="pill pill--${CM_PILL[sheet.status] || 'off'}">${esc(m.words[sheet.status])}</span></div>
+      <div class="card__body"><div class="cm-scroll">
+        ${late ? `<div class="banner banner--red">${ico('alert')}<div><b>Signed off, now failing a check</b>It's flagged until the check passes again; nothing needs signing again.</div></div>` : ''}
+        ${cmChecks(sheet, scope)}
+        ${scope.startsWith('flat:') ? `<p class="kit-note">The flat's page has its controls, for the tests. The automatic checks follow what the flat's floor reports, live.</p>` : ''}
+      </div>
+      <div class="card__actions">${cmSign(sheet, scope, m.words)}</div></div></section>`;
+  }
+  const head = `<div class="toolbar--head"><a class="btn btn--secondary" href="/api/commissioning.csv" download>${ico('upload')}Download the record</a>${can('settings') ? `<button type="button" class="btn btn--secondary" data-act="cm-tests-open">${ico('sliders')}The tests ticked on site</button>` : ''}</div>`;
+  $('page').innerHTML = `${head}<p class="lede page-sub">Each flat, floor and the building, checked off as it's set up: automatic checks, tests ticked on site, then a sign-off.</p>${figures}<div class="split-cm">${left}${right}</div>`;
+  for (const t of document.querySelectorAll('.cmtiles[data-cols]')) t.style.gridTemplateColumns = `repeat(${t.dataset.cols}, minmax(0, 1fr))`;
 }
 
 async function commissionClick(act, el) {
   const scope = el.dataset.scope;
   const apply = (r) => { if (r.sheet) s.cmFlat = { sheet: r.sheet, words: r.words }; if (r.floors) s.cm = r; render(); };
+  if (act === 'cm-pick') { s.cmSel = el.dataset.sel; if (route().page === 'commission') location.hash = '#/commissioning'; else render(); return true; }
+  if (act === 'cm-tests-open') {
+    const m = s.cm;
+    const v = await ask({ title: 'The tests ticked on site', ok: 'Save the tests',
+      fields: [{ html: '<p class="note">Change them to suit the building: one test a line. Tests kept keep their ticks.</p>' },
+        ...['flat', 'floor', 'building'].map((k) => ({ name: k, label: k === 'flat' ? 'Each flat' : k === 'floor' ? 'Each floor' : 'The building', textarea: true, rows: Math.min(9, m.tests[k].length + 1), value: m.tests[k].map((t) => t.text).join('\n') }))] });
+    if (!v) return true;
+    const r = await api('PUT', '/api/commissioning/tests', Object.fromEntries(['flat', 'floor', 'building'].map((k) => [k, v[k].split('\n').map((x) => x.trim()).filter(Boolean)])));
+    if (r.ok) { s.cm = r; s.cmFlat = null; toast('Saved.'); render(); } else toast(r.error);
+    return true;
+  }
   if (act === 'cm-tick') {
+    const done = el.type === 'checkbox' ? el.checked : el.dataset.done === '1';
     let note = '';
-    if (el.checked && el.closest('.cm-item') && /leak|tool/.test(el.dataset.test)) {
+    if (done && /leak|tool/.test(el.dataset.test)) {
       const v = await ask({ title: 'Passed', fields: [{ name: 'note', label: 'Anything to note (optional: readings, what was replaced)', value: '' }], ok: 'Tick it' });
-      if (!v) { el.checked = false; return true; }
+      if (!v) { if (el.type === 'checkbox') el.checked = false; return true; }
       note = v.note;
     }
-    const r = await api('POST', '/api/commissioning/tick', { scope, test: el.dataset.test, done: el.checked, note });
-    if (!r.ok) { toast(r.error || "That couldn't be saved."); el.checked = !el.checked; return true; }
+    const r = await api('POST', '/api/commissioning/tick', { scope, test: el.dataset.test, done, note });
+    if (!r.ok) { toast(r.error || "That couldn't be saved."); if (el.type === 'checkbox') el.checked = !el.checked; return true; }
     apply(r);
   } else if (act === 'cm-sign') {
     if (el.getAttribute('aria-disabled') === 'true') { toast('Sign off once every check has passed.'); return true; }
@@ -758,28 +973,37 @@ function policiesPage() {
     api('GET', '/api/policies').then((r) => { if (route().page !== 'policies') return; if (r.ok) { s.pol = r; render(); } else $('page').innerHTML = `<div class="card empty"><strong>Policies can't be opened</strong>${esc(r.error || '')}</div>`; });
     return;
   }
+  // The Policies page (docs/ui-kit/policies.html): which wins, then each group's policies with a switch
   const p = s.pol;
-  if (p.can_make && !p.policies.some((x) => x.group === "The building's own policies")) p.policies.push({ id: '', group: "The building's own policies", placeholder: true });
-  const groups = [...new Set(p.policies.map((x) => x.group))];
+  const OWN = "The building's own policies";
+  const groups = [...new Set([...p.policies.map((x) => x.group), ...(p.can_make ? [OWN] : [])])];
   const customs = p.policies.filter((x) => x.custom);
-  $('page').innerHTML = `<p class="lede">Everything the building does by itself, in one place, each with its own switch. ${p.empty_flats} empty flat${p.empty_flats === 1 ? '' : 's'} now · £${p.void_today.pounds.toFixed(2)} of electricity used in empty flats today.</p>
-    ${p.maintenance.length ? `<p class="note">In maintenance mode, so the building leaves them alone: ${p.maintenance.map((fid) => `<a href="#/flat/${encodeURIComponent(fid)}">flat ${esc(fid)}</a>`).join(', ')}.</p>` : ''}
-    ${groups.map((g) => `<section class="card" aria-labelledby="pg-${esc(g.replace(/\W/g, ''))}"><h2 id="pg-${esc(g.replace(/\W/g, ''))}">${esc(g)}</h2>
-      ${g === "The building's own policies" ? `<p class="note">Made by Luxeia for this building. Where two apply to a flat, the one higher in this list wins. Building management's own settings on a flat always win, and a tenant's boost still runs.</p>
-        ${p.can_make ? '<div class="actions"><button type="button" class="btn btn--gold" data-act="pol-new">New policy</button></div>' : ''}` : ''}
-      <ul class="policies">${p.policies.filter((x) => x.group === g && !x.placeholder).map((x) => `<li class="policy${x.on ? '' : ' is-off'}">
-        <div class="policy__head"><strong>${esc(x.name)}</strong>
-          ${x.switch && p.can_change ? `<label class="switch"><input type="checkbox" data-act="pol-toggle" data-id="${esc(x.id)}"${x.on ? ' checked' : ''} aria-label="${esc(x.name)}"><span>${x.on ? 'On' : 'Off'}</span></label>`
-            : `<span class="chip${x.on ? ' chip--gold' : ''}">${x.fixed ? 'Always on' : x.on ? 'On' : 'Off'}</span>`}</div>
-        <p class="policy__what">${esc(x.what)}</p>
-        ${x.now ? `<p class="policy__now">${esc(x.now)}</p>` : ''}
-        ${x.saves ? `<p class="note">${esc(x.saves)}</p>` : ''}
-        ${x.acted != null ? `<p class="note">${esc(x.acted_words.includes(':') ? `${x.acted_words.split(':')[0].replace(/^./, (c) => c.toUpperCase())}:` : 'In the last 30 days:')} <strong>${x.acted}</strong>${x.acted_words.includes(':') ? ` ${esc(x.acted_words.split(':')[1].trim())}` : ` time${x.acted === 1 ? '' : 's'}`}</p>` : ''}
-        ${x.link && !x.switch ? `<a class="policy__link" href="${esc(x.link)}">Change it in ${esc(x.linkword)}</a>` : ''}
-        ${x.custom && p.can_make ? `<div class="policy__tools"><button type="button" class="btn btn--small" data-act="pol-edit" data-id="${esc(x.custom.id)}">Change<span class="sr"> ${esc(x.name)}</span></button>
-          ${customs.indexOf(x) > 0 ? `<button type="button" class="btn btn--small" data-act="pol-up" data-id="${esc(x.custom.id)}">Move up<span class="sr"> ${esc(x.name)}</span></button>` : ''}
-          <button type="button" class="btn btn--small btn--red" data-act="pol-delete" data-id="${esc(x.custom.id)}">Delete<span class="sr"> ${esc(x.name)}</span></button></div>` : ''}
-      </li>`).join('') || (g === "The building's own policies" ? '<li class="note">None yet.</li>' : '')}</ul></section>`).join('')}`;
+  const ICON = { [OWN]: 'sliders' };
+  const status = (x) => {
+    if (x.fixed) return ['ok', 'Ready'];
+    if (!x.on) return ['off', 'Switched off'];
+    if (x.now) return [/^(none|0\b|nothing)/i.test(x.now) ? 'off' : 'ok', x.now.length > 34 ? `${x.now.slice(0, 32)}…` : x.now];
+    if (x.acted != null) return ['ok', `${x.acted} in 30 days`];
+    return ['off', 'Ready'];
+  };
+  const row = (x) => {
+    const [tone, word] = status(x);
+    const sw = x.fixed ? '<span class="t-small pol__fixed">Always on</span>'
+      : x.switch && p.can_change ? `<label class="toggle${x.on ? ' is-on' : ''}"><input type="checkbox" class="toggle__input" data-act="pol-toggle" data-id="${esc(x.id)}"${x.on ? ' checked' : ''} aria-label="${esc(x.name)}"><i aria-hidden="true"></i></label>`
+      : `<span class="t-small pol__fixed">${x.on ? 'On' : 'Off'}</span>`;
+    const more = [x.what, x.acted != null && x.acted_words ? `${x.acted_words.includes(':') ? x.acted_words.split(':')[0].replace(/^./, (c) => c.toUpperCase()) : 'In the last 30 days'}: ${x.acted}${x.acted_words.includes(':') ? ` ${x.acted_words.split(':')[1].trim()}` : ''}` : ''].filter(Boolean).join(' · ');
+    return `<div class="pol${x.on ? '' : ' is-off'}${x.custom ? ' pol--custom' : ''}">${x.custom && p.can_make ? `<span class="pol__order">${customs.indexOf(x) + 1}</span>` : ''}<div><b>${esc(x.name)}</b><small class="policy__what">${esc(more)}</small>${x.now ? `<small class="policy__now">${esc(x.now)}</small>` : ''}${x.link && !x.switch ? `<a class="policy__link t-small" href="${esc(x.link)}">Change it in ${esc(x.linkword)}</a>` : ''}
+        ${x.custom && p.can_make ? `<span class="reg__links policy__tools"><button type="button" class="linkbtn" data-act="pol-edit" data-id="${esc(x.custom.id)}">Change<span class="sr"> ${esc(x.name)}</span></button>${customs.indexOf(x) > 0 ? `<button type="button" class="linkbtn" data-act="pol-up" data-id="${esc(x.custom.id)}">Move up<span class="sr"> ${esc(x.name)}</span></button>` : ''}<button type="button" class="linkbtn linkbtn--red" data-act="pol-delete" data-id="${esc(x.custom.id)}">Delete<span class="sr"> ${esc(x.name)}</span></button></span>` : ''}</div>
+      <span class="pill pill--${tone}">${esc(word)}</span>${sw}</div>`;
+  };
+  const order = `<section class="card" aria-labelledby="pg-order"><div class="card__head">${icoSq('layers')}<h3 id="pg-order">Which wins<small>When two policies want different things, the first in this order wins</small></h3></div>
+    <div class="card__body"><div class="order"><span>Maintenance mode</span><span>Facilities' own setting on a flat</span><span>The building's own policies</span><span>Empty-flat policies</span></div></div></section>`;
+  const cards = groups.map((g) => { const id = `pg-${g.replace(/\W/g, '')}`; const ps = p.policies.filter((x) => x.group === g); return `<section class="card" aria-labelledby="${esc(id)}"><div class="card__head">${icoSq(ICON[g] || (/empty/i.test(g) ? 'home' : 'refresh'))}<h3 id="${esc(id)}">${esc(g)}<small>${g === OWN ? 'Made by Luxeia for this building · the first that applies wins; facilities\' own settings on a flat still win, and a tenant\'s boost still runs' : ps.length === 1 ? '1 policy' : `${ps.length} policies`}</small></h3>${g === OWN ? '<span class="tag">Luxeia only</span>' : ''}</div>
+    <div class="card__body pol-list">${ps.map(row).join('') || '<p class="kit-note">None yet.</p>'}</div></section>`; }).join('');
+  const head = p.can_make ? `<div class="toolbar--head"><button type="button" class="btn btn--gold" data-act="pol-new">${ico('plus')}Add a policy</button></div>` : '';
+  $('page').innerHTML = `${head}<p class="lede page-sub">Everything the building does by itself, each with its own switch; the leak shut-off can't be switched off. ${p.empty_flats} empty flat${p.empty_flats === 1 ? '' : 's'} now · £${p.void_today.pounds.toFixed(2)} of electricity used in empty flats today.</p>
+    ${p.maintenance.length ? `<div class="banner">${ico('wrench')}<div><b>In maintenance mode</b>The building leaves these alone: ${p.maintenance.map((fid) => `<a href="#/flat/${encodeURIComponent(fid)}">flat ${esc(fid)}</a>`).join(', ')}.</div></div>` : ''}
+    ${order}${cards}`;
 }
 
 async function policyToggle(el) {
@@ -853,26 +1077,71 @@ function devicesPage() {
     api('GET', '/api/devices').then((r) => { if (route().page !== 'devices') return; if (r.ok) { s.dev = r; render(); } else $('page').innerHTML = `<div class="card empty"><strong>Devices can't be listed</strong>${esc(r.error || '')}</div>`; });
     return;
   }
+  // The Devices page (docs/ui-kit/devices.html): every device, the chosen one beside them, firmware by model
   const d = s.dev;
+  const group = (x) => (/radiator|climate|heater/.test(x.type) || /heater/i.test(x.kind) ? 'heaters' : /4pm|light/.test(x.type) ? 'lights'
+    : /flood|watergate|valve|moisture/.test(x.type) ? 'water' : /_em_|pm_mini|1pm|meter/.test(x.type) || /meter/i.test(x.kind) ? 'meters' : /display|screen/.test(x.type) ? 'screens' : 'other');
+  const bad = (x) => x.missing || (!x.online && !x.sleeps) || x.battery_low;
+  const groups = [['all', 'All'], ['needs', 'Needs you'], ['heaters', 'Heaters'], ['lights', 'Lights'], ['water', 'Water'], ['meters', 'Meters'], ['screens', 'Screens'], ['update', 'Newer firmware']];
+  const test = { all: () => true, needs: bad, update: (x) => x.update, offline: (x) => !x.online && !x.sleeps, battery: (x) => x.battery_low };
+  const inGroup = (k) => (x) => (test[k] || ((y) => group(y) === k))(x);
+  if (!groups.some(([k]) => k === s.devf) && !test[s.devf]) s.devf = 'all';
   const f = s.devf || 'all';
+  const floors = s.b.floors.map((fl) => fl.id);
+  const floor = floors.includes(s.devFloor) ? s.devFloor : 'all';
   const q = (s.devq || '').trim().toLowerCase();
-  const pick = { all: () => true, offline: (x) => !x.online && !x.sleeps, battery: (x) => x.battery_low, update: (x) => x.update };
-  const list = d.devices.filter(pick[f] || pick.all).filter((x) => !q || `${x.flat} ${x.name} ${x.kind} ${x.model} ${x.firmware}`.toLowerCase().includes(q));
-  $('page').innerHTML = `<p class="lede">Every device in the flats you look after: whether it's answering, its battery and its firmware.</p>
-    <div class="toolbar">
-      <div class="seg" role="group" aria-label="Show">${[['all', 'All', d.counts.all], ['offline', 'Not answering', d.counts.offline], ['battery', 'Battery low', d.counts.battery], ['update', 'Firmware to update', d.counts.update]]
-        .map(([k, label, n]) => `<button type="button" class="seg__btn" data-act="dev-filter" data-f="${k}" aria-pressed="${f === k}">${label} <span class="count">${n}</span></button>`).join('')}</div>
-      <span class="toolbar__end"><label><span class="sr">Find a device</span><input id="devq" type="search" placeholder="Find a flat, device or model" value="${esc(s.devq || '')}" aria-label="Find a flat, device or model"></label></span>
-    </div>
-    ${list.length ? `<div class="table-wrap"><table class="table devices"><thead><tr><th>Flat</th><th>Device</th><th>Model</th><th>Firmware</th><th>Battery</th><th>Status</th></tr></thead><tbody>
-      ${list.slice(0, 600).map((x) => `<tr><td><a href="#/flat/${encodeURIComponent(x.flat)}">${esc(x.flat)}</a></td>
-        <td><strong>${esc(x.name)}</strong><span class="register__scope">${esc(x.kind)}</span></td>
-        <td><span class="m-label" aria-hidden="true">Model: </span>${esc(x.model || '–')}</td>
-        <td><span class="m-label" aria-hidden="true">Firmware: </span>${esc(x.firmware || '–')}${x.update ? ` <span class="chip chip--gold">${esc(x.latest || 'newer')} available</span>` : ''}</td>
-        <td><span class="m-label" aria-hidden="true">Battery: </span>${x.battery == null ? '–' : `<span class="${x.battery_low ? 'red' : ''}">${Math.round(x.battery)}%</span>`}</td>
-        <td>${x.missing ? '<span class="chip chip--red">Not found</span>' : x.online ? '<span class="chip">Answering</span>' : x.sleeps ? '<span class="chip">Asleep between reports</span>' : '<span class="chip chip--red">Not answering</span>'}</td></tr>`).join('')}
-    </tbody></table></div>${list.length > 600 ? `<p class="note">The first 600 of ${list.length}: narrow it with the search.</p>` : ''}` : '<div class="card empty"><strong>Nothing here</strong>No devices match.</div>'}
-    <p class="note">Firmware is updated in each floor's Home Assistant (Settings › Devices), or by Luxeia: ask for help if a device needs it.</p>`;
+  const list = d.devices.filter(inGroup(f)).filter((x) => floor === 'all' || floorOf(x.flat) === floor)
+    .filter((x) => !q || `${x.flat} ${x.name} ${x.kind} ${x.model} ${x.firmware}`.toLowerCase().includes(q))
+    .sort((x, y) => bad(y) - bad(x) || x.flat.localeCompare(y.flat, undefined, { numeric: true }) || String(x.name).localeCompare(String(y.name)));
+  const key = (x) => `${x.flat}|${x.name}|${x.mac || ''}`;
+  const sel = list.find((x) => key(x) === s.devSel) || list[0];
+  if (sel) s.devSel = key(sel);
+  const word = (x) => (x.missing ? ['urgent', 'Not found'] : x.online ? (x.battery_low ? ['look', 'Battery low'] : ['ok', 'Working']) : x.sleeps ? ['off', 'Asleep'] : ['off', 'Offline']);
+  const offline = d.devices.filter((x) => !x.online && !x.sleeps && !x.missing);
+  const answering = d.devices.filter((x) => x.online || x.sleeps).length;
+  const flatsN = new Set(d.devices.map((x) => x.flat)).size;
+  const perFlat = {}; for (const x of d.devices) perFlat[x.flat] = (perFlat[x.flat] || 0) + 1;
+  const counts = Object.values(perFlat); const usual = counts.length ? counts.sort((a2, b2) => counts.filter((c) => c === b2).length - counts.filter((c) => c === a2).length)[0] : 0;
+  const odd = Object.entries(perFlat).filter(([, n]) => n !== usual);
+  const newer = d.devices.filter((x) => x.update);
+  const models = {}; for (const x of d.devices) if (x.model) { const m = models[x.model] || (models[x.model] = { n: 0, fw: new Set(), latest: '', update: 0 }); m.n++; if (x.firmware) m.fw.add(x.firmware); if (x.latest && x.latest > m.latest) m.latest = x.latest; if (x.update) m.update++; }
+  const pct = (a2, b2) => (b2 ? Math.round(a2 / b2 * 1000) / 10 : 0);
+  const stat = (label, icon, tone, value, unit, meter, left, right, extra = '') => `<div class="stat${extra}">
+      <div class="stat__top">${esc(label)}${icoSq(icon, tone)}</div>
+      <div class="stat__value">${esc(value)}<small>${esc(unit)}</small></div>
+      <div class="meter${meter[1] ? ` meter--${meter[1]}` : ''}"><i data-pct="${meter[0]}"></i></div>
+      <div class="stat__sub"><span>${esc(left)}</span><span>${esc(right)}</span></div></div>`;
+  const figures = `<div class="figures">
+    ${stat('Devices', 'cpu', '', d.devices.length, `in ${flatsN} flats`, [100, 'ok'], usual ? `${usual} a flat${odd.length ? `, ${odd.slice(0, 2).map(([fl, n]) => `${fl} has ${n}`).join(', ')}${odd.length > 2 ? '…' : ''}` : ''}` : '', '', ' stat--dark')}
+    ${stat('Answering', 'signal', 'green', answering, `/ ${d.devices.length}`, [pct(answering, d.devices.length), 'ok'], `${pct(answering, d.devices.length)}%`, 'Live from the floors')}
+    ${stat('Offline', 'alert', 'amber', offline.length, offline.length === 1 ? 'device' : 'devices', [pct(offline.length, d.devices.length), 'look'], offline[0] ? `${bare(offline[0].name, offline[0].flat)}, ${offline[0].flat}` : 'Every device answering', offline[1] ? `${bare(offline[1].name, offline[1].flat)}, ${offline[1].flat}` : '')}
+    ${stat('Newer firmware', 'refresh', '', newer.length, newer.length === 1 ? 'device' : 'devices', [pct(newer.length, d.devices.length), ''], newer[0] ? `${newer[0].model} ${newer[0].latest}` : 'All up to date', newer.length ? 'Installed by Luxeia' : '')}
+  </div>`;
+  const chips = `<div class="chips" role="group" aria-label="Show">${groups.map(([k, l]) => `<button type="button" class="chip${f === k ? ' is-on' : ''}" data-act="dev-filter" data-f="${k}" aria-pressed="${f === k}">${l} <b>${d.devices.filter(inGroup(k)).length}</b></button>`).join('')}</div>`;
+  const byFloor = floors.length > 1 ? `<div class="view-by kit-push" role="group" aria-label="Floor">${[['all', 'Every floor'], ...floors.map((x) => [x, x])].map(([k, l]) => `<button type="button" class="${k === floor ? 'is-on' : ''}" data-act="dev-floor" data-floor="${esc(k)}" aria-pressed="${k === floor}"${k === 'all' ? '' : ` aria-label="Floor ${esc(k)}"`}>${esc(l)}</button>`).join('')}</div>` : '';
+  const rows = list.slice(0, 500).map((x) => { const [k, w] = word(x); return `<button type="button" class="row row--dev row--pick${x === sel ? ' is-selected' : ''}" data-act="devp-pick" data-key="${esc(key(x))}" aria-pressed="${x === sel}"><span class="pill pill--${k}">${esc(w)}</span><span class="row__main"><b>Flat ${esc(x.flat)} · ${esc(bare(x.name, x.flat))}</b><small>${esc(x.model || x.kind)}</small></span><span class="fw">${esc(x.firmware || '')}${x.update ? ` <b>→ ${esc(x.latest || 'newer')}</b>` : ''}</span><span class="row__value">${x.battery == null ? '' : `${Math.round(x.battery)}%`}</span></button>`; }).join('');
+  const left = `<section class="card card--scroll devices" aria-labelledby="dv-list"><div class="card__head">${icoSq('cpu')}<h3 id="dv-list">Devices<small>Those needing you first · ${list.length} shown</small></h3><label class="input input--find">${ico('search')}<input id="devq" type="search" placeholder="Find a device" value="${esc(s.devq || '')}" aria-label="Find a flat, device or model"></label></div>
+    <div class="card__scroll"><div class="list">${rows || '<div class="empty"><strong>Nothing here</strong><span>No devices match.</span></div>'}</div></div></section>`;
+  let detail = '';
+  if (sel) {
+    const [k, w] = word(sel);
+    const flat = s.b.flats[sel.flat] || {};
+    const note = sel.missing ? 'The standard flat has it, but it isn\'t in this flat\'s area in its floor\'s Home Assistant. Add it to the area there, or change the standard flat if this flat doesn\'t have one.'
+      : !sel.online && !sel.sleeps ? (group(sel) === 'meters' ? 'It\'s only a meter, so nothing stops working. Check its power: an empty flat\'s sockets may be switched off at the board.' : 'Check its power and network; the flat\'s page shows what it affects.')
+      : sel.battery_low ? 'Change its battery before it stops reporting.' : sel.update ? 'Newer firmware is waiting. Luxeia installs firmware deliberately, as the devices\' own automatic updates are off.' : 'Nothing needs doing.';
+    detail = `<section class="card dev-detail" aria-labelledby="dv-sel"><div class="card__head">${icoSq('cpu')}<h3 id="dv-sel">Flat ${esc(sel.flat)} · ${esc(bare(sel.name, sel.flat))}<small>${esc([sel.model || sel.kind, sel.firmware ? `firmware ${sel.firmware}` : ''].filter(Boolean).join(' · '))}</small></h3><span class="pill pill--${k}">${esc(w)}</span></div>
+      <div class="card__body"><dl class="facts"><dt>What it is</dt><dd>${esc(sel.kind)}</dd><dt>Answering</dt><dd>${sel.missing ? 'Not found' : sel.online ? 'Yes' : sel.sleeps ? 'Asleep between reports' : 'No'}</dd>${sel.battery != null ? `<dt>Battery</dt><dd class="${sel.battery_low ? 'up' : ''}">${Math.round(sel.battery)}%</dd>` : ''}${sel.firmware ? `<dt>Firmware</dt><dd>${esc(sel.firmware)}${sel.update ? ` (${esc(sel.latest || 'newer')} waiting)` : ''}</dd>` : ''}<dt>The flat</dt><dd>${flat.occupied ? 'Occupied' : 'Empty'}</dd></dl>
+        <p class="kit-note">${esc(note)}</p>
+        <div class="card__actions"><div class="kit-row"><a class="btn btn--secondary btn--sm" href="#/flat/${encodeURIComponent(sel.flat)}/devices">Open flat ${esc(sel.flat)}</a>${can('jobs.manage') ? `<button type="button" class="btn btn--secondary btn--sm" data-act="job-new" data-where="flat:${esc(sel.flat)}">Raise a job</button>` : ''}</div></div></div></section>`;
+  }
+  const fwRows = Object.entries(models).sort((x, y) => y[1].update - x[1].update || y[1].n - x[1].n || x[0].localeCompare(y[0]));
+  const fw = `<section class="card fw-card" aria-labelledby="dv-fw"><div class="card__head">${icoSq('refresh')}<h3 id="dv-fw">Firmware by model<small>Devices' own updates are off; Luxeia installs firmware deliberately</small></h3></div>
+    <div class="card__body"><div class="table-wrap fw-wrap"><table class="table fwt"><thead><tr><th>Model</th><th class="num">Count</th><th>Installed</th><th>Newest</th><th>Status</th></tr></thead><tbody>
+      ${fwRows.map(([m, v]) => `<tr><td><b>${esc(m)}</b></td><td class="num">${v.n}</td><td>${esc([...v.fw].sort().join(', ') || '–')}</td><td>${esc(v.latest || [...v.fw].sort().pop() || '–')}</td><td><span class="pill pill--${v.update ? 'look' : 'ok'}">${v.update ? `${v.update} to update` : 'Up to date'}</span></td></tr>`).join('') || '<tr><td colspan="5">No models reported.</td></tr>'}
+    </tbody></table></div></div></section>`;
+  const head = `<div class="toolbar--head"><a class="btn btn--secondary" href="/api/devices.csv" download>${ico('upload')}Download the list</a></div>`;
+  $('page').innerHTML = `${head}<p class="lede page-sub">Every device the floors' Home Assistant found in the flats' areas: ${d.devices.length} in ${flatsN} flats.</p>${figures}<div class="kit-row dev-tools">${chips}${byFloor}</div>
+    <div class="split-dev">${left}<div class="col2">${detail}${fw}</div></div>`;
   $('devq').oninput = (e) => { s.devq = e.target.value; soon(); };
 }
 
@@ -887,24 +1156,26 @@ function supportPage() {
     return;
   }
   const flats = s.b.floors.flatMap((f) => f.flats);
-  $('page').innerHTML = `<p class="lede">For anything the facilities team can't sort out here. It goes to Luxeia's support team as a ticket, with your name and email for the reply.</p>
-    <section class="card support-form" aria-labelledby="sup-h"><h2 id="sup-h">What do you need help with?</h2>
-      <label class="field"><span>It's about</span><select id="sup-kind">${Object.entries(SUPPORT_KINDS).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></label>
-      <label class="field"><span>How urgent</span><select id="sup-urgency">${Object.entries(SUPPORT_URGENCY).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></label>
-      <label class="field"><span>Which flat (optional)</span><select id="sup-flat"><option value="">Not one flat</option>${flats.map((f) => `<option value="${esc(f)}">Flat ${esc(f)}</option>`).join('')}</select></label>
+  // Ask Luxeia (docs/ui-kit/support.html): the request on the left, the building's requests on the right
+  const d = s.supDraft || (s.supDraft = { urgency: 'normal' });
+  const form = `<section class="card support-form" aria-labelledby="sup-h"><div class="card__head">${icoSq('help')}<h3 id="sup-h">Ask for help<small>It becomes a support request; the answer comes to your email</small></h3></div>
+    <div class="card__body">
+      <div class="two"><label class="field"><span>It's about</span><select id="sup-kind">${Object.entries(SUPPORT_KINDS).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></label>
+        <label class="field"><span>Which flat (optional)</span><select id="sup-flat"><option value="">Not one flat</option>${flats.map((f) => `<option value="${esc(f)}">Flat ${esc(f)}</option>`).join('')}</select></label></div>
+      <label class="field"><span>How urgent</span><select id="sup-urgency">${Object.entries(SUPPORT_URGENCY).map(([k, v]) => `<option value="${k}"${d.urgency === k ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
       <label class="field"><span>In a few words</span><input id="sup-subject" type="text" maxlength="120" placeholder="For example: flat 3.04's heating won't come on"></label>
-      <label class="field"><span>What's happening, and what you've tried</span><textarea id="sup-detail" rows="5" maxlength="4000"></textarea></label>
-      <p class="note">For a leak, water or anything unsafe, deal with it on site first: the app's alerts say what to do. This sends an email to Luxeia, so it isn't for emergencies.</p>
-      <div class="actions"><button type="button" class="btn btn--gold" data-act="sup-send">Send to Luxeia</button></div>
-    </section>
-    <section class="card" aria-labelledby="sup-list"><h2 id="sup-list">${can('staff') ? 'Requests from this building' : 'Your requests'}</h2>
-      ${s.sup.requests.length ? `<ul class="msgs">${s.sup.requests.map((r) => `<li class="msg"><div class="msg__top"><strong>${esc(r.subject)}</strong>
-        <span class="chip${r.status === 'sent' ? '' : ' chip--amber'}">${r.status === 'sent' ? 'Sent' : 'Waiting to send'}</span>${r.urgency !== 'normal' ? `<span class="chip">${esc(SUPPORT_URGENCY[r.urgency].split(':')[0])}</span>` : ''}
-        <span class="msg__when">${esc(r.id)} · ${esc(when(r.at))}</span></div>
-        <p class="msg__text">${esc(r.detail)}</p>
-        <div class="msg__foot"><span class="who">${esc(SUPPORT_KINDS[r.kind] || r.kind)}${r.flat ? ` · flat ${esc(r.flat)}` : ''} · ${esc(r.name)}</span>
-        ${r.status !== 'sent' ? `<span class="who">${esc(r.why || '')}. It tries again every 10 minutes.</span><button type="button" class="btn" data-act="sup-retry" data-id="${esc(r.id)}">Try again now</button>` : ''}</div></li>`).join('')}</ul>` : '<p class="note">None yet.</p>'}
-    </section>`;
+      <label class="field"><span>What's happening, and what you've tried</span><textarea id="sup-detail" rows="6" maxlength="4000"></textarea><small>It goes with your name and email (${esc(s.me.email)}), for the reply.</small></label>
+      <div class="banner">${ico('help')}<div><b>Not for emergencies</b>For a leak, water or anything unsafe, deal with it on site first: the app's alerts say what to do. Urgent alerts nobody answers reach Luxeia by themselves.</div></div>
+      <div class="card__actions"><div class="kit-row"><button type="button" class="btn btn--primary" data-act="sup-send">Send to Luxeia</button></div></div>
+    </div></section>`;
+  const reqs = s.sup.requests.map((r) => `<div class="supr msg"><span class="pill pill--${r.status === 'sent' ? 'info' : 'look'}">${r.status === 'sent' ? 'Sent' : 'Waiting to send'}</span>
+      <div><b>${esc(r.id)} · ${esc(r.subject)}</b><small>${esc(SUPPORT_KINDS[r.kind] || r.kind)}${r.flat ? ` · flat ${esc(r.flat)}` : ''}${r.urgency !== 'normal' ? ` · ${esc(SUPPORT_URGENCY[r.urgency].split(':')[0])}` : ''} · asked by ${esc(r.name)} · ${esc(when(r.at))}</small><p class="supr__text">${esc(r.detail)}</p>
+        ${r.status !== 'sent' ? `<small>${esc(r.why || '')}. It tries again every 10 minutes.</small>` : ''}</div>
+      ${r.status !== 'sent' ? `<button type="button" class="btn btn--secondary btn--sm" data-act="sup-retry" data-id="${esc(r.id)}">Try again now</button>` : '<span></span>'}</div>`).join('');
+  const list = `<section class="card card--scroll" aria-labelledby="sup-list"><div class="card__head">${icoSq('message')}<h3 id="sup-list">${can('staff') ? 'Requests from this building' : 'Your requests'}<small>Newest first</small></h3></div>
+    <div class="card__scroll"><div class="msgs">${reqs || '<div class="empty"><span>None yet.</span></div>'}</div></div></section>`;
+  $('page').innerHTML = `<p class="lede page-sub">Something the building can't sort out by itself? Tell Luxeia here: it goes to Luxeia's support team as a ticket, and the answer comes by email.</p><div class="split-sup">${form}${list}</div>`;
+  $('sup-urgency').onchange = (e) => { d.urgency = e.target.value; };
 }
 
 async function supportSend(retry) {
@@ -917,6 +1188,77 @@ async function supportSend(retry) {
   render();
 }
 
+// --- a flat's page (docs/ui-kit/flat-*.html): Overview, Devices, Tenancy and History tabs ------------
+const FLAT_TABS = [['overview', 'Overview'], ['devices', 'Devices'], ['tenancy', 'Tenancy'], ['history', 'History']];
+const flatTab = () => { const t = location.hash.split('/')[3] || 'overview'; return FLAT_TABS.some(([k]) => k === t) ? t : 'overview'; };
+const actRow = (t, title, sub, pill = '') => `<div class="act"><time>${esc(t)}</time><div><b>${title}</b><span>${sub}</span>${pill}</div></div>`;
+const logRow = (e) => actRow(when(e.at), esc(e.what), `${esc(e.by)}${e.reason ? ` · “${esc(e.reason)}”` : ''}`);
+// What the flat's own figures say: today's hours, or a few days' days, from the reports (Home Assistant's statistics)
+function flatReport(fid, days) {
+  const key = `${fid}:${days}`;
+  if (!can('reports') && !can('view')) return null;
+  const hit = s.flatRep && s.flatRep[key];
+  if (hit && (hit.loading || Date.now() - hit.at < 300000)) return hit.r || null;
+  s.flatRep = s.flatRep || {};
+  s.flatRep[key] = { loading: true, at: Date.now(), r: hit && hit.r };
+  const last = todayISO();
+  const d = new Date(`${last}T12:00:00Z`); d.setUTCDate(d.getUTCDate() - (days - 1));
+  api('GET', `/api/reports?from=${d.toISOString().slice(0, 10)}&to=${last}`).then((r) => {
+    s.flatRep[key] = { at: Date.now(), r: r.ok ? r.report : null };
+    if (route().page === 'flat' && route().id === fid) soon();
+  });
+  return hit ? hit.r : null;
+}
+// This flat's row, and the floor's average occupied flat, for each bucket
+function flatSeries(rep, fid, key) {
+  if (!rep) return null;
+  const row = rep.flats.find((f) => f.flat === fid);
+  if (!row) return null;
+  const mates = rep.flats.filter((f) => f.floor === row.floor && f.flat !== fid && f.occupied_hours > 0);
+  const mine = row.series[key] || [];
+  const avg = mine.map((_, i) => { const v = mates.map((m) => (m.series[key] || [])[i]).filter((x) => x != null); return v.length ? v.reduce((a, c) => a + c, 0) / v.length : null; });
+  return { mine, avg, buckets: rep.range.buckets, period: rep.range.period };
+}
+const sum = (a) => (a || []).reduce((t, v) => t + (v || 0), 0);
+function bucketWord(b, period) {
+  const d = new Date(b * 1000);
+  return period === 'hour' ? time(d).replace(':00', '') : new Intl.DateTimeFormat('en-GB', { weekday: 'short', timeZone: tz() }).format(d);
+}
+// A line chart (one or two lines) and a bar chart, drawn the same size with the same axis gutter, so charts side by side line up
+// Every chart has its figures as a table (read by screen readers; the card stays the height it is)
+function figTable(title, labels, cols) {
+  const fmt = (v) => (v == null ? '–' : (Math.abs(v) >= 10 ? Math.round(v) : Math.round(v * 10) / 10));
+  return `<table class="sr"><caption>${esc(title)}: the figures</caption><thead><tr><th scope="col">When</th>${cols.map((c) => `<th scope="col">${esc(c.name)}</th>`).join('')}</tr></thead>
+    <tbody>${labels.map((l, i) => `<tr><th scope="row">${esc(l)}</th>${cols.map((c) => `<td>${fmt(c.data[i])}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+}
+function lineChart(id, series, unit, labels, bars = null) {
+  const W = 470, H = 170, L = 36, B = 150, T = 18;
+  const vals = series.flatMap((x) => x.data).filter((v) => v != null);
+  if (!vals.length) return `<p class="kit-note">No readings yet for this period.</p>`;
+  const lo = Math.floor(Math.min(...vals) - 1), hi = Math.ceil(Math.max(...vals) + 1);
+  const n = Math.max(...series.map((x) => x.data.length));
+  const x = (i) => L + (n <= 1 ? 0 : i * (W - L) / (n - 1)), y = (v) => B - (v - lo) / (hi - lo || 1) * (B - T);
+  const ticks = [lo, (lo + hi) / 2, hi];
+  const path = (data) => data.map((v, i) => (v == null ? null : `${x(i).toFixed(1)} ${y(v).toFixed(1)}`)).filter(Boolean).map((pt, i) => `${i ? 'L' : 'M'}${pt}`).join(' ');
+  const step = Math.ceil(n / 7);
+  return `<svg viewBox="0 0 ${W} ${H + 12}" role="img" aria-labelledby="${id}"><g class="grid">${ticks.map((t) => `<line x1="${L}" x2="${W}" y1="${y(t)}" y2="${y(t)}"/>`).join('')}</g>
+    <g class="axis">${ticks.map((t) => `<text x="0" y="${y(t) + 4}">${Math.round(t)}${unit}</text>`).join('')}${labels.map((l, i) => (i % step ? '' : `<text x="${x(i) - 8}" y="${H + 8}">${esc(l)}</text>`)).join('')}</g>
+    ${bars ? (() => { const top = Math.max(...bars.map((v) => v || 0)) || 1, bw = Math.max(3, (W - L) / bars.length * 0.5); return bars.map((v, i) => (v ? `<rect class="f3 is-soft" x="${(x(i) - bw / 2).toFixed(1)}" y="${(B - v / top * 40).toFixed(1)}" width="${bw.toFixed(1)}" height="${(v / top * 40).toFixed(1)}" rx="2"/>` : '')).join(''); })() : ''}
+    ${series.map((sr, k) => `<path class="s${k + 1} line" fill="none" stroke-width="${k ? 2 : 2.5}"${k ? ' stroke-dasharray="5 4"' : ''} d="${path(sr.data)}"/>`).join('')}</svg>${figTable(series[0].title || 'Chart', labels, [...series.map((sr, k) => ({ name: sr.name || (k ? 'Floor average' : 'This flat') + ` (${unit})`, data: sr.data })), ...(bars ? [{ name: 'Electricity (kWh)', data: bars }] : [])])}`;
+}
+function barChart(id, mine, avg, labels, unit, title = 'Chart') {
+  const W = 470, H = 170, L = 36, B = 150, T = 18;
+  const vals = [...mine, ...avg].filter((v) => v != null);
+  if (!vals.length) return `<p class="kit-note">No readings yet for this period.</p>`;
+  const top = Math.max(...vals) * 1.1 || 1, n = mine.length, slot = (W - L) / n, bw = Math.min(22, slot * 0.36);
+  const y = (v) => B - (v || 0) / top * (B - T);
+  const ticks = [0, top / 2, top];
+  const step = Math.ceil(n / 7);
+  return `<svg viewBox="0 0 ${W} ${H + 12}" role="img" aria-labelledby="${id}"><g class="grid">${ticks.map((t) => `<line x1="${L}" x2="${W}" y1="${y(t)}" y2="${y(t)}"/>`).join('')}</g>
+    <g class="axis">${ticks.map((t) => `<text x="0" y="${y(t) + 4}">${t >= 10 ? Math.round(t) : t.toFixed(1)}${unit}</text>`).join('')}${labels.map((l, i) => (i % step ? '' : `<text x="${L + i * slot + 2}" y="${H + 8}">${esc(l)}</text>`)).join('')}</g>
+    ${mine.map((v, i) => `<rect class="f1" x="${(L + i * slot + slot / 2 - bw - 1).toFixed(1)}" y="${y(v).toFixed(1)}" width="${bw.toFixed(1)}" height="${(B - y(v)).toFixed(1)}" rx="3"/>${avg[i] == null ? '' : `<rect class="f2 is-soft" x="${(L + i * slot + slot / 2 + 1).toFixed(1)}" y="${y(avg[i]).toFixed(1)}" width="${bw.toFixed(1)}" height="${(B - y(avg[i])).toFixed(1)}" rx="3"/>`}`).join('')}</svg>${figTable(title, labels, [{ name: 'This flat', data: mine }, { name: 'Floor average', data: avg }])}`;
+}
+
 function flatPage(fid) {
   const st = s.b.flats[fid];
   $('title').textContent = `Flat ${fid}`;
@@ -924,97 +1266,227 @@ function flatPage(fid) {
     $('page').innerHTML = `<div class="card empty"><strong>Not heard from yet</strong>Floor ${esc(floorOf(fid) || '?')}'s controller hasn't sent this flat's state.</div>`;
     return;
   }
+  const tab = flatTab();
   const tenancy = (s.b.tenancies || []).find((t) => t.flat === fid && t.start <= todayISO() && todayISO() <= t.end);
+  const all = s.b.floors.flatMap((f) => f.flats);
+  const i = all.indexOf(fid);
+  const prev = i > 0 ? all[i - 1] : null, next = i >= 0 && i < all.length - 1 ? all[i + 1] : null;
+  const alerts = st.alerts || [];
+  const red = alerts.some((a) => a.level === 'red');
+  // The flat in a line of pills, under its title
+  const pills = [
+    `<span class="pill pill--plain ${st.occupied ? 'pill--gold' : 'pill--off'}">${st.occupied ? 'Occupied' : 'Empty'}</span>`,
+    `<span class="tag">Floor ${esc(floorOf(fid))}</span>`,
+    !can('tenancies') ? '' : tenancy ? `<span class="tag chip">Tenancy until ${esc(dateText(tenancy.end))}</span>` : '<span class="tag chip">No tenancy today</span>',
+    ...alerts.slice(0, 2).map((a) => `<span class="pill pill--${a.level === 'red' ? 'urgent' : 'look'}">${esc(a.short || (a.level === 'red' ? 'Urgent' : 'Needs a look'))}</span>`),
+    st.offline ? `<span class="pill pill--off">${st.offline} device${st.offline === 1 ? '' : 's'} not answering</span>` : '',
+    st.maintenance ? '<span class="pill pill--look pill--plain">Maintenance mode</span>' : '',
+    st.away ? `<span class="pill pill--gold">Away until ${esc(dateText(st.away.back))}</span>` : '',
+    ...(st.policies || []).map((pid) => `<span class="tag">Policy: ${esc(policyName(pid))}</span>`),
+  ].filter(Boolean).join('');
+  const head = `<div class="kit-row chips flat-pills">${pills}</div>
+    <div class="kit-row flat-tabs"><nav class="tabs" aria-label="Flat ${esc(fid)}">${FLAT_TABS.map(([k, label]) => `<a href="#/flat/${encodeURIComponent(fid)}/${k}" class="${k === tab ? 'is-on' : ''}"${k === tab ? ' aria-current="page"' : ''}>${esc(label)}${k === 'devices' ? ` · ${(st.devices || []).length}` : ''}</a>`).join('')}</nav>
+      <span class="kit-row flat-step">${prev ? `<a class="btn btn--secondary btn--sm" href="#/flat/${encodeURIComponent(prev)}/${tab}">${ico('chev-left')}<span class="sr">Flat </span>${esc(prev)}</a>` : ''}${next ? `<a class="btn btn--secondary btn--sm" href="#/flat/${encodeURIComponent(next)}/${tab}"><span class="sr">Flat </span>${esc(next)}${ico('chev-right')}</a>` : ''}</span></div>`;
+  // The page's own buttons, beside its title
+  const acts = [];
+  if (can('control') && !st.maintenance) acts.push(`<button type="button" class="btn btn--secondary" data-act="mm-start">${ico('wrench')}Maintenance mode</button>`);
+  if (can('messages')) acts.push(`<button type="button" class="btn btn--secondary" data-act="msg-new" data-to="flat:${esc(fid)}">${ico('message')}Send a message</button>`);
+  if (acts.length) $('page-actions').innerHTML = acts.join('');
+  const body = { overview: flatOverview, devices: flatDevices, tenancy: flatTenancy, history: flatHistory }[tab](fid, st, tenancy, red);
+  $('page').innerHTML = head + body;
+  for (const el of document.querySelectorAll('.v2 .meter i[data-pct]')) el.style.width = `${Math.max(0, Math.min(100, Number(el.dataset.pct)))}%`;
+  if (!s.flatLog || s.flatLog.fid !== fid) loadFlatLog(fid);
+}
+
+const bare = (name, fid) => String(name || '').replace(new RegExp(`^${String(fid).replace('.', '\\.')}\\s+`), '');
+
+function flatOverview(fid, st, tenancy) {
   const h = st.heating, v = st.ventilation, w = st.water, env = st.environment || {}, p = st.power || {};
-  const pend = (k) => (s.pending.has(`${fid}:${k}`) ? ' is-pending' : '');
+  const pend = (k) => (s.pending.has(`${fid}:${k}`) ? ' is-busy' : '');
   const waterOff = w && (w.valve === 'closed' || w.latched || w.closed_by_facilities);
   const devs = st.devices || [];
-  const flatAlerts = (st.alerts || []).map((a) => {
+  const banners = (st.alerts || []).map((a) => {
     const btn = unblockButton({ ...a, flat: fid }, floorOf(fid));
-    return `<div class="alert alert--${a.level}"><span class="alert__bar"></span><div><div class="alert__text">${esc(a.text)}</div><div class="alert__do">${esc(a.do)}</div>${btn ? `<div class="toolbar alert__below">${btn}</div>` : ''}</div></div>`;
+    return `<div class="banner banner--${a.level === 'red' ? 'red' : 'amber'} alert alert--${a.level}">${ico(a.level === 'red' ? 'alert' : 'bell')}<div><b class="alert__text">${esc(a.text)}</b><span class="alert__do">${esc(a.do)}</span></div>${btn}</div>`;
   }).join('');
-  $('page').innerHTML = `
-    <div class="chips">
-      <span class="chip ${st.occupied ? 'chip--gold' : ''}">${st.occupied ? 'Occupied' : 'Empty'}</span>
-      <span class="chip">Floor ${esc(floorOf(fid))}</span>
-      ${!can('tenancies') ? '' : tenancy ? `<span class="chip">Tenancy ${esc(tenancy.ref)} until ${esc(dateText(tenancy.end))}</span>` : '<span class="chip">No tenancy today</span>'}
-      ${st.offline ? `<span class="chip chip--red">${st.offline} device${st.offline === 1 ? '' : 's'} not responding</span>` : ''}
-      ${st.maintenance ? '<span class="chip chip--amber">Maintenance mode</span>' : ''}
-      ${st.away ? `<span class="chip chip--gold">Away until ${esc(dateText(st.away.back))}</span>` : ''}
-      ${(st.policies || []).map((pid) => `<span class="chip">Policy: ${esc(policyName(pid))}</span>`).join('')}
+  const away = st.away ? (() => {
+    const a = st.away, warm = a.warm_from ? new Date(a.warm_from * 1000) : null;
+    return `<div class="banner away-card">${ico('calendar')}<div><b>Going away</b><span>The tenant is away until ${esc(dateText(a.back))}${a.by ? `, set from ${esc(a.by)}` : ''}. The building keeps the heating low and the towel rail and lights off${warm ? `, and the heating comes back at ${esc(time(warm))} on ${esc(dateText(new Intl.DateTimeFormat('en-CA', { timeZone: tz() }).format(warm)))}` : ''}.${a.controls_until ? ` The controls are open on the flat's screen until ${esc(time(new Date(a.controls_until * 1000)))}.` : ''}</span></div>${can('control') ? `<button type="button" class="btn btn--secondary btn--sm${pend('away')}" data-act="away-end">End going away</button>` : ''}</div>`;
+  })() : '';
+  const mm = st.maintenance ? (() => {
+    const m = st.maintenance, late = m.until * 1000 < now().getTime();
+    return `<section class="card mm-card${late ? ' mm-card--late card--look' : ''}" aria-labelledby="c-mm"><div class="card__head">${icoSq('wrench', late ? 'amber' : '')}<h3 id="c-mm">Maintenance mode<small>${m.scope === 'floor' ? `With the rest of floor ${esc(floorOf(fid))}` : 'This flat'}</small></h3></div>
+      <div class="card__body"><p class="kit-note">${m.scope === 'floor' ? 'Since' : 'Since'} ${esc(when(m.since))}${m.by ? ` (${esc(m.by)})` : ''}${m.reason ? `: “${esc(m.reason)}”` : ''}. ${late ? `<strong>It was planned to end at ${esc(when(m.until))}.</strong>` : `Planned to end at ${esc(when(m.until))}.`}</p>
+      <p class="kit-note">The building leaves the flat's heating, ventilation and towel rails as people set them, and doesn't act on its alerts by itself. The leak shut-off still works, and tenants' heating and boost wait until it ends.</p>
+      ${can('control') ? '<div class="kit-row"><button type="button" class="btn btn--primary btn--sm" data-act="mm-end">End maintenance mode</button><button type="button" class="btn btn--secondary btn--sm" data-act="mm-extend">Extend it</button></div>' : ''}</div></section>`;
+  })() : '';
+  // The five readings, only those the flat has
+  const today = flatReport(fid, 1);
+  const ts = (k) => flatSeries(today, fid, k);
+  const kwh = ts('kwh'), lit = ts('litres');
+  const meter = (pct, tone = '') => `<div class="meter${tone ? ` meter--${tone}` : ''}"><i data-pct="${Math.round(pct)}"></i></div>`;
+  const stat = (label, icon, value, unit, bar, left, right, tone = '') => `<div class="stat"><div class="stat__top">${esc(label)}${icoSq(icon, tone)}</div><div class="stat__value">${value}<small>${unit}</small></div>${bar}<div class="stat__sub"><span>${left}</span><span>${right}</span></div></div>`;
+  const figs = [];
+  if ('temperature' in env) figs.push(stat('Room', 'thermo', env.temperature == null ? '–' : deg(env.temperature), h && h.target != null ? `set ${deg(h.target)}` : '', meter(env.temperature == null ? 0 : (env.temperature - 10) / 15 * 100, 'ok'), h && h.target != null && env.temperature != null ? (Math.abs(env.temperature - h.target) <= 1 ? 'Just right' : env.temperature < h.target ? 'Warming up' : 'Above its setting') : '', h ? `${deg(h.min)} to ${deg(h.max)}` : ''));
+  if ('humidity' in env) figs.push(stat('Humidity', 'drop', env.humidity == null ? '–' : Math.round(env.humidity), '%', meter(env.humidity || 0, env.humidity > 65 ? 'look' : 'ok'), env.humidity == null ? 'No reading' : env.humidity > 65 ? 'Damp' : env.humidity < 30 ? 'Dry' : 'Comfortable', '40–60%'));
+  if ('co2' in env) figs.push(stat('CO₂', 'wind', env.co2 == null ? '–' : Math.round(env.co2), 'ppm', meter((env.co2 || 0) / 20, env.co2 > 1000 ? 'look' : 'ok'), env.co2 == null ? 'No reading' : env.co2 > 1000 ? 'Stuffy' : 'Fresh', 'Stuffy above 1,000'));
+  if ('whole_flat' in p) figs.push(stat('Power now', 'bolt', p.whole_flat == null ? '–' : Math.round(p.whole_flat), 'W', meter(Math.min(100, (p.whole_flat || 0) / 20)), kwh ? `${sum(kwh.mine).toFixed(1)} kWh today` : '', kwh ? `average ${sum(kwh.avg).toFixed(1)}` : ''));
+  if (w && w.meter) { const mine = lit ? sum(lit.mine) : null, avg = lit ? sum(lit.avg) : null; figs.push(stat('Water today', 'drop', mine == null ? '–' : Math.round(mine), 'litres', meter(avg ? Math.min(100, mine / (avg * 2) * 100) : 0, avg && mine > avg * 1.2 ? 'look' : ''), avg != null ? `Floor average ${Math.round(avg)}` : '', avg ? `<span class="${mine > avg ? 'up' : 'down'}">${mine > avg ? '+' : '−'}${Math.abs(Math.round((mine - avg) / avg * 100))}%</span>` : '')); }
+  const cards = [];
+  if (!devs.length) cards.push(`<section class="card"><div class="card__head">${icoSq('cpu')}<h3>Devices</h3></div><div class="card__body"><p class="kit-note">No devices yet. Put the flat's devices in its area in its floor's Home Assistant: they show here by themselves.</p></div></section>`);
+  if (h) {
+    const set = h.override && h.override.target != null;
+    cards.push(`<section class="card" aria-labelledby="c-heat"><div class="card__head">${icoSq('thermo')}<h3 id="c-heat">Heating<small>${set ? 'Set by you' : st.occupied ? "The tenant's choice" : 'The building sets it'}</small></h3><span class="pill pill--${!h.online ? 'off' : h.heating ? 'ok' : 'off'}">${!h.online ? 'Not responding' : h.heating ? 'Heating' : 'Not heating'}</span></div>
+      <div class="card__body"><div class="stat__value">${esc(deg(h.current))}<small>room</small></div>
+      <dl class="facts"><dt>Now</dt><dd>${esc(deg(h.current))}</dd><dt>Keeping it at</dt><dd>${esc(deg(h.target))}${h.heating ? ' · heating' : ''}</dd>
+        <dt>Tenant can choose</dt><dd>${set ? 'No: set by you' : `${esc(deg(h.min))} to ${esc(deg(h.max))}`}</dd>
+        ${(h.heaters || []).map((x) => `<dt>${esc(bare(x.name, fid))}</dt><dd class="heater-row">${!x.online ? 'Not responding' : x.mode === 'off' ? 'Off' : `Set to ${esc(deg(x.set))}${x.reads != null ? ` · reads ${esc(deg(x.reads))}` : ''}`}${x.online && x.by_room ? '<small class="t-small"> · worked from the room’s reading</small>' : ''}</dd>`).join('')}</dl>
+      ${can('control') ? `<div class="card__actions"><span class="kit-note">Changing it here takes over from the tenant.</span><div class="kit-row"><button type="button" class="btn btn--secondary btn--sm${pend('heat')}" data-act="heat-fixed">Set a temperature</button><button type="button" class="btn btn--secondary btn--sm${pend('heat')}" data-act="heat-max">Set a maximum</button>${h.override ? `<button type="button" class="btn btn--quiet btn--sm${pend('heat')}" data-act="heat-clear">Give control back</button>` : ''}</div></div>` : ''}</div></section>`);
+  }
+  if (v) {
+    cards.push(`<section class="card" aria-labelledby="c-air"><div class="card__head">${icoSq('wind')}<h3 id="c-air">Fresh air<small>Set by ${v.override ? 'you' : v.purge_until ? 'a purge you started' : st.occupied ? 'the tenant' : 'the building'}</small></h3><span class="pill pill--${v.online ? 'ok' : 'off'}">${v.online ? esc(MODES[v.mode] || v.mode || '–') : 'Not responding'}</span></div>
+      <div class="card__body"><dl class="facts"><dt>Running</dt><dd>${v.online ? esc(MODES[v.mode] || v.mode || '–') : 'Not responding'}${v.purge_until ? ` · purging until ${esc(time(new Date(v.purge_until * 1000)))}` : v.boost_until ? ` · boost until ${esc(time(new Date(v.boost_until * 1000)))}` : ''}</dd>
+        ${v.bypass ? `<dt>Summer bypass</dt><dd class="bypass-row">${v.bypass.open == null ? 'Not responding' : v.bypass.open ? 'Open' : 'Closed'}<small class="t-small"> · ${esc(BYPASS_SET[v.bypass.set] || '')}</small></dd>` : ''}</dl>
+      ${can('control') ? `<div class="card__actions"><div class="kit-row"><button type="button" class="btn btn--secondary btn--sm${pend('air')}" data-act="air-set">Set the fresh air</button>
+        ${(v.modes || []).includes('purge') ? (v.purge_until ? `<button type="button" class="btn btn--secondary btn--sm${pend('air')}" data-act="air-purge-stop">Stop the purge</button>` : `<button type="button" class="btn btn--secondary btn--sm${pend('air')}" data-act="air-purge">Purge for ${esc(v.purge_minutes || 20)} minutes</button>`) : ''}
+        ${v.bypass ? `<button type="button" class="btn btn--secondary btn--sm${pend('air')}" data-act="air-bypass">Summer bypass</button>` : ''}
+        ${v.override ? `<button type="button" class="btn btn--quiet btn--sm${pend('air')}" data-act="air-clear">Give control back</button>` : ''}</div></div>` : ''}</div></section>`);
+  }
+  if (w) {
+    const note = !w.latched ? '' : w.valve == null
+      ? (w.leak ? 'The sensor under the shower is wet. This flat has no water valve: turn the water off at its stopcock.' : 'The sensor is dry now. Clear the alert once the flat has been checked.')
+      : (w.leak ? 'The sensor under the shower is wet. Dry it before turning the water back on.' : 'Off after a leak. The sensor is dry now.');
+    cards.push(`<section class="card${w.latched ? ' card--urgent' : ''}" aria-labelledby="c-water"><div class="card__head">${icoSq('drop', w.latched ? 'red' : '')}<h3 id="c-water">Water<small>${w.valve == null ? 'No valve: the stopcock' : 'The flat’s valve'}</small></h3><span class="pill pill--${w.leak ? 'urgent' : waterOff ? 'look' : 'ok'}">${w.leak ? 'Leak' : waterOff ? 'Off' : 'On'}</span></div>
+      <div class="card__body">${note ? `<p class="note note--red kit-note">${esc(note)}</p>` : ''}
+      <dl class="facts">${w.valve == null ? '' : `<dt>Valve</dt><dd>${esc({ open: 'On', closed: 'Off', opening: 'Turning on…', closing: 'Turning off…' }[w.valve] || 'Not responding')}</dd>`}
+        ${w.sensor ? `<dt>Leak sensor</dt><dd>${w.leak ? 'Wet' : 'Dry'}${w.sensor_battery != null ? ` · battery ${Math.round(w.sensor_battery)}%` : ''}</dd>` : ''}
+        ${w.meter ? `<dt>Flow</dt><dd>${w.flow == null ? '–' : `${w.flow} L/min`}</dd>` : ''}</dl>
+      ${!can('water') ? '' : w.valve == null ? (w.latched ? `<div class="card__actions"><div class="kit-row"><button type="button" class="btn btn--primary btn--sm${pend('water')}" data-act="leak-clear">Clear the leak alert</button></div></div>` : '')
+        : `<div class="card__actions"><div class="kit-row">${waterOff ? `<button type="button" class="btn btn--primary btn--sm${pend('water')}" data-act="water-on">Turn the water back on</button>` : `<button type="button" class="btn btn--danger-outline btn--sm${pend('water')}" data-act="water-off">Turn the water off</button>`}</div></div>`}</div></section>`);
+  }
+  if ((st.lights || []).length) {
+    const on = st.lights.filter((l) => l.on).length;
+    cards.push(`<section class="card" aria-labelledby="c-lights"><div class="card__head">${icoSq('bulb')}<h3 id="c-lights">Lights<small>${on} of ${st.lights.length} on</small></h3>${can('control') && st.lights.length > 1 ? `<button type="button" class="btn btn--quiet btn--sm${pend('lights')}" data-act="lights-off">All off</button>` : ''}</div>
+      <div class="card__body"><div class="ltiles ltiles--${Math.min(4, st.lights.length)}">${st.lights.map((l) => `<button type="button" class="ltile${l.on ? ' is-on' : ''}${pend(`light:${l.circuit}`)}" data-act="light" data-circuit="${l.circuit}" aria-pressed="${l.on ? 'true' : 'false'}"${can('control') ? '' : ' disabled'}>${ico('bulb')}<b title="${esc(l.name)}">${esc(l.name)}</b><span>${l.on === null ? 'Not responding' : l.on ? 'On' : 'Off'}</span></button>`).join('')}</div></div></section>`);
+  }
+  if (st.towel_rail) {
+    const t = st.towel_rail;
+    cards.push(`<section class="card" aria-labelledby="c-towel"><div class="card__head">${icoSq('thermo')}<h3 id="c-towel">Towel rail<small>${t.until ? `Off by itself at ${esc(time(new Date(t.until * 1000)))}` : "Runs on the tenant's timer"}</small></h3><span class="pill pill--${!t.online ? 'off' : t.on ? 'ok' : 'off'}">${!t.online ? 'Not responding' : t.on ? 'On' : 'Off'}${t.reads != null ? ` · ${esc(deg(t.reads))}` : ''}</span></div>
+      <div class="card__body"><dl class="facts"><dt>Now</dt><dd>${!t.online ? 'Not responding' : t.on ? 'On' : 'Off'}${t.reads != null ? ` · reads ${esc(deg(t.reads))}` : ''}</dd><dt>Timer</dt><dd>${t.until ? `Off by itself at ${esc(time(new Date(t.until * 1000)))}` : 'Not running'}</dd></dl>
+      ${!can('control') || !t.online ? '' : `<div class="card__actions"><div class="kit-row">${t.on ? `<button type="button" class="btn btn--secondary btn--sm${pend('towel')}" data-act="towel-more">${esc(t.more)} more minutes</button><button type="button" class="btn btn--secondary btn--sm${pend('towel')}" data-act="towel-off">Turn off</button>` : `<button type="button" class="btn btn--secondary btn--sm${pend('towel')}" data-act="towel-on"${st.occupied ? '' : ' disabled title="An empty flat\'s towel rail is kept off"'}>On for ${esc(t.minutes)} minutes</button>`}</div></div>`}</div></section>`);
+  }
+  cards.push(`<section class="card" aria-labelledby="c-screen"><div class="card__head">${icoSq('monitor')}<h3 id="c-screen">Screen<small>Shelly Wall Display</small></h3><span class="pill pill--${st.screen ? 'ok' : 'off'}">${st.screen ? 'Set up' : 'Not set up'}</span></div>
+    <div class="card__body"><p class="kit-note">${st.screen ? 'Set up. It keeps working when nobody lives here, so staff can use it, and carries on with the next tenancy.' : 'Not set up yet. A screen that isn\'t set up shows a code: type it in here.'}</p>
+    ${!can('screens') ? '' : `<div class="card__actions"><div class="kit-row"><button type="button" class="btn ${st.screen ? 'btn--secondary' : 'btn--primary'} btn--sm${pend('screen')}" data-act="screen-pair">${st.screen ? 'Set up a replacement' : 'Set up its screen'}</button>${st.screen ? `<button type="button" class="btn btn--danger-outline btn--sm${pend('screen')}" data-act="screen-stop">Stop this screen</button>` : ''}</div></div>`}</div></section>`);
+  // Today, the flat's jobs and what happened: the same height, the lists scrolling inside
+  const temp = ts('temp');
+  const todayCard = can('reports') || can('view') ? `<section class="card" aria-labelledby="c-today"><div class="card__head">${icoSq('chart')}<h3 id="c-today">Today<small>The room’s temperature, and the flat’s electricity each hour</small></h3></div>
+    <div class="card__body chart">${!today ? '<p class="kit-note">Loading today’s figures…</p>' : temp ? `${lineChart('c-today', [{ data: temp.mine, title: 'Today', name: 'Room (°)' }], '°', temp.buckets.map((b) => bucketWord(b, temp.period)), kwh ? kwh.mine : null)}<div class="legend"><span><i class="k1"></i>Room</span>${kwh ? `<span><i class="k3"></i>Electricity · ${sum(kwh.mine).toFixed(1)} kWh</span>` : ''}</div>` : '<p class="kit-note">This flat has no figures yet today.</p>'}</div></section>` : '';
+  const jobs = s.j ? s.j.jobs.filter((j) => j.flat === fid && !CLOSED.has(j.status)) : [];
+  const jobsCard = s.j && (jobs.length || can('jobs.manage')) ? `<section class="card card--scroll" aria-labelledby="c-jobs"><div class="card__head">${icoSq('wrench')}<h3 id="c-jobs">Jobs<small>${jobs.length} open</small></h3>${can('jobs.manage') ? `<button type="button" class="btn btn--quiet btn--sm" data-act="job-new" data-where="flat:${esc(fid)}">Raise one</button>` : ''}</div>
+    <div class="card__scroll"><div class="activity">${jobs.map((j) => actRow(dueText(j), `<a href="${jobLink(j)}">${esc(j.title)}</a>`, `${esc(j.id)} · ${esc(j.assignee_name || 'Not given to anyone')}`, `<span class="pill pill--${{ P1: 'urgent', P2: 'look', P3: 'info', P4: 'off' }[j.priority] || 'info'}">${esc(j.priority)} · ${esc(s.j.statuses[j.status])}</span>`)).join('') || '<div class="empty"><span>No open jobs for this flat.</span></div>'}</div></div></section>` : '';
+  const logCard = `<section class="card card--scroll" aria-labelledby="c-log"><div class="card__head">${icoSq('history')}<h3 id="c-log">What happened<small>This flat</small></h3><a class="btn btn--quiet btn--sm" href="#/flat/${encodeURIComponent(fid)}/history">History</a></div>
+    <div class="card__scroll"><div class="activity" id="flat-log">${s.flatLog && s.flatLog.fid === fid ? (s.flatLog.entries.slice(0, 12).map(logRow).join('') || '<div class="empty"><span>Nothing yet.</span></div>') : '<div class="empty"><span>Loading…</span></div>'}</div></div></section>`;
+  const bottom = [todayCard, jobsCard, logCard].filter(Boolean);
+  return `${banners}${away}${mm}
+    ${figs.length ? `<div class="figures figures--${figs.length}">${figs.join('')}</div>` : ''}
+    <div class="grid3">${cards.join('')}</div>
+    <div class="row-eq row-eq--${bottom.length}">${bottom.join('')}</div>`;
+}
+
+function flatDevices(fid, st) {
+  const devs = st.devices || [];
+  if (!devs.length) return `<div class="card empty"><strong>No devices yet</strong>Put the flat's devices in its area in its floor's Home Assistant: they show here by themselves.</div>`;
+  const offline = (d) => !d.online && !d.sleeps;
+  const needs = (d) => offline(d) || (d.type === 'shelly_flood_gen4' && (st.water || {}).leak) || (d.battery != null && d.battery < 20);
+  const f = s.devTab || 'all';
+  const shown = devs.filter((d) => f === 'all' || (f === 'needs' ? needs(d) : offline(d)));
+  const sel = devs.find((d) => d.mac === (s.devPick || {})[fid]) || devs.find(needs) || devs[0];
+  const word = (d) => (d.type === 'shelly_flood_gen4' && (st.water || {}).leak ? ['urgent', 'Leak'] : offline(d) ? ['off', 'Offline'] : d.battery != null && d.battery < 20 ? ['look', 'Battery low'] : ['ok', 'Working']);
+  const value = (d) => {
+    const h = st.heating, heater = h && (h.heaters || []).find((x) => x.name === d.name);
+    if (heater) return heater.mode === 'off' ? 'Off' : deg(heater.set);
+    if (d.type === 'shelly_flood_gen4') return (st.water || {}).leak ? 'Wet' : 'Dry';
+    if (d.type === 'watergate') return { open: 'Open', closed: 'Closed' }[(st.water || {}).valve] || '–';
+    if (d.type === 'shelly_pro_4pm') return `${(st.lights || []).filter((l) => l.on).length} on`;
+    if (d.type === 'shelly_pro_3') return st.ventilation ? (MODES[st.ventilation.mode] || '–') : '–';
+    if (d.type === 'shelly_pro_em_50' && st.power) return watts(st.power.whole_flat);
+    if (d.battery != null) return `${Math.round(d.battery)}%`;
+    return '';
+  };
+  const rows = shown.map((d) => { const [k, w] = word(d); return `<button type="button" class="row row--pick${d === sel ? ' is-selected' : ''}" data-act="dev-pick" data-mac="${esc(d.mac)}" aria-pressed="${d === sel}"><span class="pill pill--${k}">${esc(w)}</span><span class="row__main"><b>${esc(bare(d.name, fid))}</b><small>${esc(d.model || d.type)}</small></span><span class="row__value">${esc(value(d))}</span>${ico('chev-right')}</button>`; }).join('') || '<div class="empty"><span>None.</span></div>';
+  const [k, w] = word(sel);
+  const heater = st.heating && (st.heating.heaters || []).find((x) => x.name === sel.name);
+  const words = sel.name.toLowerCase().split(/\s+/).filter((x) => x.length > 3 && !/^\d/.test(x) && x !== 'flat');
+  const mine = s.flatLog && s.flatLog.fid === fid ? s.flatLog.entries.filter((e) => words.some((x) => e.what.toLowerCase().includes(x))).slice(0, 6) : [];
+  const detail = `<section class="card card--detail" aria-labelledby="dev-h"><div class="card__head">${icoSq(heater ? 'thermo' : 'cpu')}<h3 id="dev-h">${esc(bare(sel.name, fid))}<small>${esc(sel.model || sel.type)}${sel.firmware ? ` · firmware ${esc(sel.firmware)}` : ''}</small></h3><span class="pill pill--${k}">${esc(w)}</span></div>
+    <div class="card__body">
+      ${heater ? `<div class="stat__value detail__big">${heater.mode === 'off' ? 'Off' : esc(deg(heater.set))}<small>its setting</small></div><p class="kit-note">${heater.reads != null ? `Its own thermometer reads ${esc(deg(heater.reads))}${st.environment && st.environment.temperature != null ? `, the room ${esc(deg(st.environment.temperature))}` : ''}` : ''}${heater.by_room ? ": it's worked from the room's reading." : '.'}</p>` : ''}
+      <dl class="facts"><dt>Answering</dt><dd>${sel.sleeps ? 'Sleeps between readings' : sel.online ? 'Yes' : 'No'}</dd>${sel.battery != null ? `<dt>Battery</dt><dd>${Math.round(sel.battery)}%</dd>` : ''}<dt>Firmware</dt><dd>${esc(sel.firmware || '–')}${sel.update && sel.latest ? ` · ${esc(sel.latest)} waiting` : ''}</dd><dt>Its make</dt><dd>${esc(sel.model || '–')}</dd></dl>
+      ${heater ? `<div class="banner">${ico('help')}<div><b>The building keeps this heater at the flat's setting</b><span>A change here or at the heater is put back at once while “Put back changes made by hand” is on. Use the flat's heating to change it.</span></div></div>` : ''}
+      ${sel.update ? `<div class="banner">${ico('refresh')}<div><b>Newer firmware is waiting</b><span>Devices' own updates are off; Luxeia installs firmware deliberately.</span></div></div>` : ''}
+      <div><span class="t-label">This device, recently</span><div class="activity">${mine.map(logRow).join('') || '<div class="empty"><span>Nothing in the log about it lately.</span></div>'}</div></div>
+      <div class="card__actions"><div class="kit-row"><a class="btn btn--secondary btn--sm" href="#/flat/${encodeURIComponent(fid)}/overview">Its controls</a><a class="btn btn--quiet btn--sm" href="#/flat/${encodeURIComponent(fid)}/history">Its full history</a></div></div>
+    </div></section>`;
+  const n = (fn) => devs.filter(fn).length;
+  return `<div class="devices">
+    <section class="card card--scroll" aria-labelledby="devs-h"><div class="card__head">${icoSq('cpu')}<h3 id="devs-h">Devices<small>${devs.length} in Flat ${esc(fid)}'s area</small></h3></div>
+      <div class="card__body card__body--tight"><div class="chips" role="group" aria-label="Show">${[['all', 'All', devs.length], ['needs', 'Needs you', n(needs)], ['offline', 'Offline', n(offline)]].map(([key, label, c]) => `<button type="button" class="chip${f === key ? ' is-on' : ''}" data-act="dev-tab" data-f="${key}" aria-pressed="${f === key}">${label} <b>${c}</b></button>`).join('')}</div></div>
+      <div class="card__scroll"><div class="list">${rows}</div></div>
+      <div class="card__foot"><span>Needs you <b>${n(needs)}</b></span><span>Offline <b>${n(offline)}</b></span></div></section>
+    ${detail}</div>`;
+}
+
+function flatTenancy(fid, st, tenancy) {
+  if (!can('tenancies')) return `<div class="card empty"><strong>Tenancies aren't yours to see</strong>A facilities manager can see this flat's tenancy.</div>`;
+  const t = tenancy;
+  const cards = [];
+  cards.push(`<section class="card" aria-labelledby="c-tenancy"><div class="card__head">${icoSq('key')}<h3 id="c-tenancy">Tenancy<small>${t ? esc(t.ref) : 'None today'}</small></h3><span class="pill pill--${t ? 'ok' : 'off'}">${t ? 'Current' : 'Empty'}</span></div>
+    <div class="card__body">${t ? `<dl class="facts"><dt>From</dt><dd>${esc(dateText(t.start))}</dd><dt>To</dt><dd>${esc(dateText(t.end))}</dd><dt>Email</dt><dd>${t.email ? esc(t.email) : 'None'}</dd></dl>` : '<p class="kit-note">No tenancy covers today, so the flat is empty: its screen still works for staff, and the empty-flat settings apply.</p>'}
+    <div class="card__actions"><div class="kit-row">${t ? `<button type="button" class="btn btn--secondary btn--sm" data-act="tenancy-edit" data-id="${esc(t.id)}">Change</button>` : `<button type="button" class="btn btn--primary btn--sm" data-act="tenancy-add" data-flat="${esc(fid)}">Add a tenancy</button>`}</div></div></div></section>`);
+  if (t) {
+    const a = appStatus(t), wds = inviteWords(a, t);
+    const canResend = a && t.email && !['no_email', 'no_address', 'later'].includes(a.invite);
+    cards.push(`<section class="card" aria-labelledby="c-app"><div class="card__head">${icoSq('phone')}<h3 id="c-app">Students' app<small>Signed in with the tenancy's email</small></h3><span class="pill pill--${a && a.phones ? 'ok' : wds.tone === 'red' ? 'urgent' : wds.tone === 'amber' ? 'look' : 'off'}">${a && a.phones ? 'In use' : 'Not in use'}</span></div>
+      <div class="card__body"><dl class="facts"><dt>Invite</dt><dd class="${wds.tone === 'red' ? 'up' : ''}">${esc(wds.text)}</dd><dt>Phones</dt><dd>${esc(phonesWords(a))}</dd><dt>Email</dt><dd>${t.email ? esc(t.email) : 'None'}</dd></dl>
+      <div class="card__actions"><div class="kit-row">${canResend ? `<button type="button" class="btn btn--secondary btn--sm" data-act="app-invite" data-id="${esc(t.id)}">${a.invite === 'sent' ? 'Send the invite again' : 'Send the invite now'}</button>` : ''}${a && a.phones ? `<button type="button" class="btn btn--danger-outline btn--sm" data-act="app-signout" data-id="${esc(t.id)}">Sign out every phone</button>` : ''}</div></div></div></section>`);
+  }
+  const aw = st.away;
+  cards.push(`<section class="card" aria-labelledby="c-away"><div class="card__head">${icoSq('calendar')}<h3 id="c-away">Going away<small>Set from the screen or the app</small></h3><span class="pill pill--${aw ? 'gold' : 'off'}">${aw ? `Away until ${esc(dateText(aw.back))}` : 'Not away'}</span></div>
+    <div class="card__body"><p class="kit-note">While a tenant is away the building keeps the heating low and the towel rail and lights off, and warms the flat the day before they're back.</p>
+    ${can('control') && st.occupied ? `<div class="card__actions"><div class="kit-row">${aw ? '<button type="button" class="btn btn--secondary btn--sm" data-act="away-end">End going away</button>' : '<button type="button" class="btn btn--secondary btn--sm" data-act="away-start">Start going away for them</button>'}</div></div>` : ''}</div></section>`);
+  const list = (s.b.tenancies || []).filter((x) => x.flat === fid).sort((x, y) => y.start.localeCompare(x.start));
+  const tone = { Current: 'ok', 'Starts soon': 'info', Ended: 'off' };
+  return `<div class="grid3">${cards.join('')}</div>
+    <section class="card" aria-labelledby="c-tns"><div class="card__head">${icoSq('history')}<h3 id="c-tns">Tenancies of this flat<small>Before, now and next</small></h3><button type="button" class="btn btn--primary btn--sm" data-act="tenancy-add" data-flat="${esc(fid)}">${ico('plus')}Add a tenancy</button></div>
+      <div class="card__body">${list.length ? `<table class="table"><thead><tr><th>Reference</th><th>From</th><th>To</th><th>Status</th><th>Students' app</th><th class="num"><span class="sr">Change</span></th></tr></thead><tbody>${list.map((x) => `<tr><td><b>${esc(x.ref)}</b></td><td>${esc(dateText(x.start))}</td><td>${esc(dateText(x.end))}</td><td><span class="pill pill--${tone[tenancyStatus(x)]}">${esc(tenancyStatus(x))}</span></td><td>${esc(appShort(x)) || '–'}</td><td class="num"><button type="button" class="btn btn--quiet btn--sm" data-act="tenancy-edit" data-id="${esc(x.id)}" aria-label="Change tenancy ${esc(x.ref)}">Change</button></td></tr>`).join('')}</tbody></table>` : '<p class="kit-note">None yet.</p>'}</div></section>
+    <div class="banner">${ico('help')}<div><b>The tenancy decides everything</b><span>The flat is occupied while a tenancy covers today: its screen, the tenant's app and the empty-flat settings follow by themselves. Nothing personal is kept beyond the reference and email.</span></div></div>`;
+}
+
+const HIST_KINDS = { all: ['Everything', null], heating: ['Heating', /heat|temperature|radiator|heater|towel|frost/i], water: ['Water', /water|leak|valve|flush/i], lights: ['Lights', /light/i], air: ['Fresh air', /ventilation|boost|purge|bypass|fresh air/i], tenancy: ['Tenancy', /tenanc|away|move|invite|phone/i] };
+const HIST_WHO = { all: 'Everyone', tenant: 'Tenant', staff: 'Facilities', auto: 'Automatic' };
+const whoOf = (e) => (/screen|app|tenant/i.test(e.by) ? 'tenant' : /system|building|automatic|itself/i.test(e.by) || !e.by ? 'auto' : 'staff');
+function flatHistory(fid) {
+  const days = s.histDays || 7;
+  const rep = flatReport(fid, days);
+  const ser = (k) => flatSeries(rep, fid, k);
+  const temp = ser('temp'), kwh = ser('kwh'), lit = ser('litres');
+  const labels = (x) => (x ? x.buckets.map((b) => bucketWord(b, x.period)) : []);
+  const kind = s.histKind || 'all', who = s.histWho || 'all';
+  const entries = (s.flatLog && s.flatLog.fid === fid ? s.flatLog.entries : []).filter((e) => (kind === 'all' || HIST_KINDS[kind][1].test(e.what)) && (who === 'all' || whoOf(e) === who));
+  const chart = (id, icon, title, sub, inner, legend) => `<section class="card" aria-labelledby="${id}"><div class="card__head">${icoSq(icon)}<h3 id="${id}">${title}<small>${sub}</small></h3></div><div class="card__body chart">${!rep ? '<p class="kit-note">Loading…</p>' : inner}<div class="legend">${legend}</div></div></section>`;
+  const whoPill = { tenant: 'gold', staff: 'ok', auto: 'info' };
+  return `<div class="kit-row"><div class="chips" role="group" aria-label="What">${Object.entries(HIST_KINDS).map(([k, [label]]) => `<button type="button" class="chip${k === kind ? ' is-on' : ''}" data-act="hist-kind" data-k="${k}" aria-pressed="${k === kind}">${label}</button>`).join('')}</div>
+      <div class="view-by kit-push" role="group" aria-label="Period">${[[1, 'Today'], [7, '7 days'], [30, '30 days']].map(([d, label]) => `<button type="button" class="${d === days ? 'is-on' : ''}" data-act="hist-days" data-d="${d}" aria-pressed="${d === days}">${label}</button>`).join('')}</div>
+      <a class="btn btn--secondary btn--sm" href="/api/log.csv?flat=${encodeURIComponent(fid)}" download>${ico('upload')}Download CSV</a></div>
+    <div class="grid3 grid3--charts">
+      ${chart('h-temp', 'thermo', 'Temperature', 'The room against the floor’s average occupied flat', temp ? lineChart('h-temp', [{ data: temp.mine, title: 'Temperature' }, { data: temp.avg }], '°', labels(temp)) : '<p class="kit-note">No temperature readings.</p>', '<span><i class="k1"></i>This flat</span><span><i class="k2"></i>Floor average</span>')}
+      ${chart('h-kwh', 'bolt', 'Electricity', 'kWh against the floor’s average occupied flat', kwh ? barChart('h-kwh', kwh.mine, kwh.avg, labels(kwh), '', 'Electricity in kWh') : '<p class="kit-note">No electricity meter.</p>', kwh ? `<span><i class="k1"></i>This flat · ${sum(kwh.mine).toFixed(1)} kWh</span><span><i class="k2"></i>Floor average · ${sum(kwh.avg).toFixed(1)}</span>` : '')}
+      ${chart('h-water', 'drop', 'Water', 'Litres against the floor’s average occupied flat', lit ? barChart('h-water', lit.mine, lit.avg, labels(lit), '', 'Water in litres') : '<p class="kit-note">No water meter.</p>', lit ? `<span><i class="k1"></i>This flat · ${Math.round(sum(lit.mine))} litres</span><span><i class="k2"></i>Floor average · ${Math.round(sum(lit.avg))}</span>` : '')}
     </div>
-    ${flatAlerts}
-    ${maintenanceCard(fid, st)}
-    ${awayCard(fid, st)}
-    <div class="cards">
-      ${!devs.length ? '<section class="card"><h2>Devices</h2><p class="note">No devices yet. Put the flat\'s devices in its area in its floor\'s Home Assistant: they show here by themselves.</p></section>' : ''}
-      ${!w ? '' : `<section class="card" aria-labelledby="c-water"><h2 id="c-water">Water</h2>
-        ${!w.latched ? '' : w.valve == null
-          ? `<p class="note note--red">${w.leak ? 'The sensor under the shower is wet. This flat has no water valve: turn the water off at its stopcock.' : 'The sensor is dry now. Clear the alert once the flat has been checked.'}</p>`
-          : `<p class="note note--red">${w.leak ? 'The sensor under the shower is wet. Dry it before turning the water back on.' : 'Off after a leak. The sensor is dry now.'}</p>`}
-        <dl class="facts">${w.valve == null ? '' : `<dt>Valve</dt><dd>${esc({ open: 'On', closed: 'Off', opening: 'Turning on…', closing: 'Turning off…' }[w.valve] || 'Not responding')}</dd>`}
-          ${w.sensor ? `<dt>Leak sensor</dt><dd>${w.leak ? 'Wet' : 'Dry'}${w.sensor_battery != null ? ` · battery ${Math.round(w.sensor_battery)}%` : ''}</dd>` : ''}
-          ${w.meter ? `<dt>Flow</dt><dd>${w.flow == null ? '–' : `${w.flow} L/min`}</dd>` : ''}</dl>
-        ${can('water') && w.valve == null && w.latched ? `<div class="actions"><button type="button" class="btn btn--gold${pend('water')}" data-act="leak-clear">Clear the leak alert</button></div>` : ''}
-        ${!can('water') || w.valve == null ? '' : `<div class="actions">${waterOff
-          ? `<button type="button" class="btn btn--gold${pend('water')}" data-act="water-on">Turn the water back on</button>`
-          : `<button type="button" class="btn btn--red${pend('water')}" data-act="water-off">Turn the water off</button>`}</div>`}
-      </section>`}
-      ${!h ? '' : `<section class="card" aria-labelledby="c-heat"><h2 id="c-heat">Heating</h2>
-        <dl class="facts"><dt>Now</dt><dd>${esc(deg(h.current))}</dd><dt>Keeping it at</dt><dd>${esc(deg(h.target))}${h.heating ? ' · heating' : ''}</dd>
-          <dt>Tenant can choose</dt><dd>${h.override && h.override.target != null ? 'No: set by you' : `${esc(deg(h.min))} to ${esc(deg(h.max))}`}</dd>
-          ${h.online ? '' : '<dt>Heating</dt><dd>Not responding</dd>'}
-          ${(h.heaters || []).map((x) => `<dt>${esc(x.name)}</dt><dd class="heater-row">${!x.online ? 'Not responding' : x.mode === 'off' ? 'Off' : `Set to ${esc(deg(x.set))}${x.reads != null ? ` · reads ${esc(deg(x.reads))}` : ''}`}${
-            x.online && x.by_room ? `<span class="muted small"> · worked from the room's reading${x.set != null && h.target != null && x.set < h.target ? ': waits there until the room needs heat' : ''}</span>` : ''}</dd>`).join('')}</dl>
-        ${!can('control') ? '' : `<div class="actions">
-          <button type="button" class="btn${pend('heat')}" data-act="heat-fixed">Set a temperature</button>
-          <button type="button" class="btn${pend('heat')}" data-act="heat-max">Set a maximum</button>
-          ${h.override ? `<button type="button" class="btn${pend('heat')}" data-act="heat-clear">Give control back</button>` : ''}
-        </div>`}
-      </section>`}
-      ${!st.towel_rail ? '' : towelCard(fid, st)}
-      ${!v ? '' : `<section class="card" aria-labelledby="c-air"><h2 id="c-air">Ventilation</h2>
-        <dl class="facts"><dt>Running</dt><dd>${v.online ? esc(MODES[v.mode] || v.mode || '–') : 'Not responding'}${v.purge_until ? ` · purging until ${esc(time(new Date(v.purge_until * 1000)))}` : v.boost_until ? ` · boost until ${esc(time(new Date(v.boost_until * 1000)))}` : ''}</dd>
-          <dt>Set by</dt><dd>${v.override ? 'You' : v.purge_until ? 'A purge you started' : st.occupied ? 'The tenant' : 'The building'}</dd>
-          ${v.bypass ? `<dt>Summer bypass</dt><dd class="bypass-row">${v.bypass.open == null ? 'Not responding' : v.bypass.open ? 'Open' : 'Closed'}<span class="muted small"> · ${esc(BYPASS_SET[v.bypass.set] || '')}</span></dd>` : ''}</dl>
-        ${!can('control') ? '' : `<div class="actions">
-          <button type="button" class="btn${pend('air')}" data-act="air-set">Set the ventilation</button>
-          ${(v.modes || []).includes('purge') ? (v.purge_until ? `<button type="button" class="btn${pend('air')}" data-act="air-purge-stop">Stop the purge</button>`
-            : `<button type="button" class="btn${pend('air')}" data-act="air-purge">Purge for ${esc(v.purge_minutes || 20)} minutes</button>`) : ''}
-          ${v.bypass ? `<button type="button" class="btn${pend('air')}" data-act="air-bypass">Set the summer bypass</button>` : ''}
-          ${v.override ? `<button type="button" class="btn${pend('air')}" data-act="air-clear">Give control back</button>` : ''}
-        </div>`}
-      </section>`}
-      ${!(st.lights || []).length ? '' : `<section class="card" aria-labelledby="c-lights"><h2 id="c-lights">Lights</h2>
-        <div class="toggles">${st.lights.map((l) => `<button type="button" class="toggle${pend(`light:${l.circuit}`)}" data-act="light" data-circuit="${l.circuit}" aria-pressed="${l.on ? 'true' : 'false'}"${can('control') ? '' : ' disabled'}>
-          <span>${esc(l.name)}</span><span class="toggle__state">${l.on === null ? 'Not responding' : l.on ? 'On' : 'Off'}</span></button>`).join('')}</div>
-        ${can('control') && st.lights.length > 1 ? `<button type="button" class="btn${pend('lights')}" data-act="lights-off">All off</button>` : ''}
-      </section>`}
-      <section class="card" aria-labelledby="c-screen"><h2 id="c-screen">Screen</h2>
-        <p class="note">${st.screen ? 'Set up. It keeps working when nobody lives here, so staff can use it, and carries on with the next tenancy.' : 'Not set up yet. A screen that isn\'t set up shows a code: type it in here.'}</p>
-        ${!can('screens') ? '' : `<div class="actions">
-          <button type="button" class="btn${st.screen ? '' : ' btn--gold'}${pend('screen')}" data-act="screen-pair">${st.screen ? 'Set up a replacement' : 'Set up its screen'}</button>
-          ${st.screen ? `<button type="button" class="btn btn--red${pend('screen')}" data-act="screen-stop">Stop this screen</button>` : ''}
-        </div>`}
-      </section>
-      ${tenantAppCard(tenancy)}
-      ${(() => {
-        // Only the readings and meters this flat has
-        const rows = [];
-        if ('temperature' in env) rows.push(`<dt>Temperature</dt><dd>${esc(deg(env.temperature))}</dd>`);
-        if ('humidity' in env) rows.push(`<dt>Humidity</dt><dd>${env.humidity == null ? '–' : `${Math.round(env.humidity)}%`}</dd>`);
-        if ('co2' in env) rows.push(`<dt>CO₂</dt><dd>${env.co2 == null ? '–' : `${Math.round(env.co2)} ppm`}</dd>`);
-        if ('presence' in env && !st.occupied) rows.push(`<dt>Someone in</dt><dd>${env.presence ? 'Yes' : 'No'}</dd>`);
-        if ('whole_flat' in p) rows.push(`<dt>Whole flat</dt><dd>${esc(watts(p.whole_flat))}</dd>`);
-        if ('sockets' in p) rows.push(`<dt>Sockets</dt><dd>${esc(watts(p.sockets))}</dd>`);
-        for (const [k, val] of Object.entries(p.appliances || {})) rows.push(`<dt>${esc(k.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()))}</dt><dd>${esc(watts(val))}</dd>`);
-        return rows.length ? `<section class="card" aria-labelledby="c-env"><h2 id="c-env">Inside and power</h2><dl class="facts">${rows.join('')}</dl></section>` : '';
-      })()}
-      ${flatJobsCard(fid)}
-      <section class="card" aria-labelledby="c-log"><h2 id="c-log">Recent</h2><ul class="loglist" id="flat-log">${
-        s.flatLog && s.flatLog.fid === fid ? (s.flatLog.entries.slice(0, 12).map(logLine).join('') || '<li>Nothing yet.</li>') : '<li>Loading…</li>'}</ul></section>
-    </div>`;
-  if (!s.flatLog || s.flatLog.fid !== fid) loadFlatLog(fid);
+    <section class="card card--scroll hist-log" aria-labelledby="h-log"><div class="card__head">${icoSq('history')}<h3 id="h-log">Everything that happened<small>Newest first · ${entries.length} shown</small></h3>
+      <div class="chips" role="group" aria-label="Who">${Object.entries(HIST_WHO).map(([k, label]) => `<button type="button" class="chip${k === who ? ' is-on' : ''}" data-act="hist-who" data-w="${k}" aria-pressed="${k === who}">${label}</button>`).join('')}</div></div>
+      <div class="card__scroll"><table class="table"><thead><tr><th>When</th><th>What, and why</th><th>Who</th></tr></thead><tbody>${entries.slice(0, 200).map((e) => `<tr><td class="nowrap">${esc(when(e.at))}</td><td><b>${esc(e.what)}</b>${e.reason ? `<div class="t-small">“${esc(e.reason)}”</div>` : ''}</td><td><span class="pill pill--${whoPill[whoOf(e)]}">${esc(HIST_WHO[whoOf(e)])}</span><div class="t-small">${esc(e.by)}</div></td></tr>`).join('') || '<tr><td colspan="3">Nothing matches.</td></tr>'}</tbody></table></div></section>`;
 }
 
 // Fetched once per visit to a flat; live updates keep it current after that
@@ -1023,8 +1495,7 @@ async function loadFlatLog(fid) {
   const r = await api('GET', `/api/log?flat=${encodeURIComponent(fid)}`);
   if (!r.ok || !s.flatLog || s.flatLog.fid !== fid) return;
   s.flatLog.entries = r.entries;
-  const el = $('flat-log');
-  if (el) el.innerHTML = r.entries.length ? r.entries.slice(0, 12).map(logLine).join('') : '<li>Nothing yet.</li>';
+  if (route().page === 'flat' && route().id === fid) soon();
 }
 
 function logLine(e) {
@@ -1078,20 +1549,62 @@ function tenantAppCard(t) {
     </div></section>`;
 }
 
+// The Tenancies page (docs/ui-kit/tenancies.html)
+const ENDING_DAYS = 30;  // "Ending soon": a current tenancy ending within this many days
 function tenanciesPage() {
   $('title').textContent = 'Tenancies';
+  const today = todayISO();
+  const soonDay = new Date(Date.now() + ENDING_DAYS * 86400000).toISOString().slice(0, 10);
+  const all = (s.b.tenancies || []).slice().sort((a, b) => a.flat.localeCompare(b.flat, undefined, { numeric: true }) || a.start.localeCompare(b.start));
+  const current = all.filter((t) => t.start <= today && t.end >= today);
+  const starting = all.filter((t) => t.start > today);
+  const ending = current.filter((t) => t.end <= soonDay);
+  const needs = all.filter((t) => t.end >= today && ['no_email', 'failed'].includes((appStatus(t) || {}).invite));
+  const flats = Object.keys(s.b.flats).length;
+  const occupied = new Set(current.map((t) => t.flat)).size;
+  const pct = (a, b2) => (b2 ? Math.round(a / b2 * 100) : 0);
+  const range = (ts, key) => { const d = [...new Set(ts.map((t) => t[key]))].sort(); return !d.length ? '' : d.length === 1 ? `On ${dateText(d[0])}` : `${dateText(d[0])} to ${dateText(d[d.length - 1])}`; };
+  const stat = (label, icon, tone, value, unit, meter, left, right, extra = '') => `<div class="stat${extra}">
+      <div class="stat__top">${esc(label)}${icoSq(icon, tone)}</div>
+      <div class="stat__value">${esc(value)}<small>${esc(unit)}</small></div>
+      <div class="meter${meter[1] ? ` meter--${meter[1]}` : ''}"><i data-pct="${meter[0]}"></i></div>
+      <div class="stat__sub"><span>${esc(left)}</span><span>${esc(right)}</span></div></div>`;
+  const word = (n) => (n === 1 ? 'tenancy' : 'tenancies');
+  const figures = `<div class="figures">
+    ${stat('Current', 'key', '', occupied, `/ ${flats} flats`, [pct(occupied, flats), 'ok'], `${flats - occupied} empty`, `${pct(occupied, flats)}%`, ' stat--dark')}
+    ${stat('Starting soon', 'calendar', '', starting.length, word(starting.length), [pct(starting.length, flats), ''], starting.length ? `Move-in ${range(starting, 'start').replace(/^On /, '')}` : 'None to come', '')}
+    ${stat('Ending soon', 'clock', 'amber', ending.length, word(ending.length), [pct(ending.length, flats), 'look'], ending.length ? range(ending, 'end') : `None in ${ENDING_DAYS} days`, '')}
+    ${stat("Can't be invited", 'phone', 'red', needs.length, word(needs.length), [pct(needs.length, flats), 'bad'], needs.length ? 'No email, or it couldn\'t send' : 'Every tenancy can be', needs.slice(0, 3).map((t) => `Flat ${t.flat}`).join(', '), needs.length ? ' stat--urgent' : '')}
+  </div>`;
+  const filters = [['all', 'All', all], ['current', 'Current', current], ['starting', 'Starting soon', starting], ['ending', 'Ending soon', ending], ['needs', 'Needs you', needs]];
+  if (!filters.some(([k]) => k === s.tview)) s.tview = 'all';
   const q = (s.tfilter || '').trim().toLowerCase();
-  const list = (s.b.tenancies || []).filter((t) => !q || t.flat.includes(q) || t.ref.toLowerCase().includes(q))
-    .sort((a, b) => a.flat.localeCompare(b.flat, undefined, { numeric: true }) || a.start.localeCompare(b.start));
-  $('page').innerHTML = `<p class="lede">A flat is occupied while a tenancy covers today; its screen and the tenant's access follow.</p>
-    ${importCard()}
-    <div class="toolbar toolbar--head"><button type="button" class="btn" data-act="t-moveout">Move flats out</button><button type="button" class="btn" data-act="t-import">${ico('upload')}Import from a spreadsheet</button><button type="button" class="btn btn--gold" data-act="tenancy-add">${ico('plus')}Add a tenancy</button></div>
-    <div class="toolbar"><label><span class="sr">Find</span> <input id="tfilter" type="search" placeholder="Find a flat or reference" value="${esc(s.tfilter || '')}" aria-label="Find a flat or reference"></label></div>
-    ${list.length ? `<table class="table"><thead><tr><th>Flat</th><th>Reference</th><th>From</th><th>To</th><th></th><th>App</th><th></th></tr></thead><tbody>
-      ${list.map((t) => `<tr><td><a href="#/flat/${encodeURIComponent(t.flat)}">${esc(t.flat)}</a></td><td>${esc(t.ref)}</td><td>${esc(dateText(t.start))}</td><td>${esc(dateText(t.end))}</td>
-        <td>${esc(tenancyStatus(t))}</td><td>${esc(appShort(t))}</td><td><button type="button" class="link" data-act="tenancy-edit" data-id="${esc(t.id)}" aria-label="Change tenancy ${esc(t.ref)}">Change</button></td></tr>`).join('')}
-    </tbody></table>` : '<div class="card empty"><strong>No tenancies found</strong></div>'}
-    ${turnoverCard()}`;
+  const list = filters.find(([k]) => k === s.tview)[2].filter((t) => !q || t.flat.includes(q) || t.ref.toLowerCase().includes(q));
+  const chips = `<div class="chips" role="group" aria-label="Show">${filters.map(([k, l, ts]) => `<button type="button" class="chip${s.tview === k ? ' is-on' : ''}" data-act="t-view" data-v="${k}" aria-pressed="${s.tview === k}">${l} <b>${ts.length}</b></button>`).join('')}</div>`;
+  const pill = (t) => { const st = tenancyStatus(t); const end = st === 'Current' && t.end <= soonDay; return `<span class="pill pill--${end ? 'look' : st === 'Current' ? 'ok' : st === 'Ended' ? 'off' : 'info'}">${end ? 'Ends soon' : st}</span>`; };
+  const app = (t) => { const a = appStatus(t); return a && ['no_email', 'failed'].includes(a.invite) && t.end >= today ? `<span class="up">${esc(appShort(t))}${a.invite === 'no_email' ? ': add one' : ''}</span>` : esc(appShort(t)); };
+  const table = `<section class="card" aria-labelledby="t-all"><div class="card__head">${icoSq('key')}<h3 id="t-all">Every tenancy<small>Sorted by flat · ${list.length} shown</small></h3><a class="btn btn--secondary btn--sm" href="/api/tenancies.csv" download>${ico('upload')}Download</a></div>
+    <div class="card__body">${list.length ? `<div class="table-wrap tn-wrap"><table class="table tn"><thead><tr><th>Flat</th><th>Reference</th><th>From</th><th>To</th><th class="st">Status</th><th class="appcol">Students' app</th><th class="acts"><span class="sr">Change</span></th></tr></thead><tbody>
+      ${list.map((t) => `<tr><td><a href="#/flat/${encodeURIComponent(t.flat)}/tenancy">Flat ${esc(t.flat)}</a></td><td><b>${esc(t.ref)}</b></td><td>${esc(dateText(t.start))}</td><td>${esc(dateText(t.end))}</td>
+        <td class="st">${pill(t)}</td><td class="appcol">${app(t)}</td><td class="acts"><button type="button" class="btn btn--quiet btn--sm" data-act="tenancy-edit" data-id="${esc(t.id)}" aria-label="Change tenancy ${esc(t.ref)}">Change</button></td></tr>`).join('')}
+    </tbody></table></div>` : `<div class="empty"><strong>No tenancies found</strong><span>${q ? 'Nothing matches that.' : 'Add one, or import a spreadsheet.'}</span></div>`}</div></section>`;
+  const signedIn = current.filter((t) => (appStatus(t) || {}).phones).length;
+  const invited = current.filter((t) => { const a = appStatus(t) || {}; return !a.phones && a.invite === 'sent'; }).length;
+  const cards = `<div class="grid3 t-cards">
+    <section class="card" aria-labelledby="t-c-imp"><div class="card__head">${icoSq('upload')}<h3 id="t-c-imp">Import from a spreadsheet<small>Checked row by row before anything is saved</small></h3></div>
+      <div class="card__body"><p class="kit-note">Flat, reference, start, end and email in any order. You see what will be added, what's already here and what can't be, then choose.</p>
+      <div class="card__actions"><div class="kit-row"><button type="button" class="btn btn--secondary btn--sm" data-act="t-import">Choose a file</button><a class="btn btn--quiet btn--sm" href="/api/tenancies-template.csv" download>Download a template</a></div></div></div></section>
+    <section class="card" aria-labelledby="t-c-out"><div class="card__head">${icoSq('calendar')}<h3 id="t-c-out">Move flats out<small>The end of a term in one go</small></h3></div>
+      <div class="card__body"><p class="kit-note">Ends the chosen tenancies the day before, ${s.b.turnover && s.b.turnover.clean_job ? 'raises a move-out job for each, ' : ''}and the floors set the flats to empty by themselves.</p>
+      <div class="card__actions"><div class="kit-row"><button type="button" class="btn btn--secondary btn--sm" data-act="t-moveout">Choose flats</button></div></div></div></section>
+    <section class="card" aria-labelledby="t-c-app"><div class="card__head">${icoSq('phone')}<h3 id="t-c-app">Students' app invites<small>Sent by themselves when a tenancy starts</small></h3></div>
+      <div class="card__body"><dl class="facts"><dt>Signed in</dt><dd>${signedIn} of ${current.length}</dd><dt>Invited, not signed in</dt><dd>${invited}</dd><dt>Can't be invited</dt><dd>${needs.length}</dd></dl>
+      <div class="card__actions"><div class="kit-row"><button type="button" class="btn btn--secondary btn--sm" data-act="t-view" data-v="needs">See who needs you</button></div></div></div></section>
+  </div>`;
+  const head = `<div class="toolbar--head"><button type="button" class="btn btn--secondary" data-act="t-moveout">Move flats out</button><button type="button" class="btn btn--secondary" data-act="t-import">${ico('upload')}Import from a spreadsheet</button><button type="button" class="btn btn--gold" data-act="tenancy-add">${ico('plus')}Add a tenancy</button></div>`;
+  $('page').innerHTML = `${head}<p class="lede page-sub">A flat is occupied while a tenancy covers today; its screen and the tenant's access follow.</p>
+    ${importCard()}${figures}<div class="kit-row t-tools">${chips}<label class="input input--find kit-push">${ico('search')}<input id="tfilter" type="search" placeholder="Find a flat or reference" value="${esc(s.tfilter || '')}" aria-label="Find a flat or reference"></label></div>
+    ${table}${cards}${turnoverCard()}`;
   $('tfilter').oninput = (e) => { s.tfilter = e.target.value; soon(); };
 }
 
@@ -1101,28 +1614,27 @@ function importCard() {
   const p = s.importPreview;
   if (!p) return '';
   const rows = [...p.rows].sort((a, b) => (a.result === 'problem' ? 0 : 1) - (b.result === 'problem' ? 0 : 1) || a.line - b.line);
-  return `<section class="card import-card" aria-labelledby="t-imp"><h2 id="t-imp">Import from ${esc(p.name)}</h2>
-    <p class="lede">${p.counts.add} to add${p.counts.here ? ` · ${p.counts.here} already here` : ''}${p.counts.problem ? ` · <strong class="red">${p.counts.problem} with a problem</strong> (fix them in the spreadsheet and import it again, or add them by hand)` : ''}</p>
+  return `<section class="card import-card" aria-labelledby="t-imp"><div class="card__head">${icoSq('upload')}<h3 id="t-imp">Import from ${esc(p.name)}<small>Nothing is saved until you choose</small></h3></div><div class="card__body">
+    <p class="kit-note">${p.counts.add} to add${p.counts.here ? ` · ${p.counts.here} already here` : ''}${p.counts.problem ? ` · <strong class="red">${p.counts.problem} with a problem</strong> (fix them in the spreadsheet and import it again, or add them by hand)` : ''}</p>
     <div class="table-wrap import-rows"><table class="table"><thead><tr><th>Row</th><th>Flat</th><th>Reference</th><th>From</th><th>To</th><th>What happens</th></tr></thead><tbody>
       ${rows.map((r) => { const [label, tone] = IMPORT_TONE[r.result]; return `<tr class="${r.result === 'problem' ? 'is-problem' : ''}"><td>${r.line}</td><td>${esc(r.flat)}</td><td>${esc(r.ref)}</td><td>${esc(r.start ? dateText(r.start) : '–')}</td><td>${esc(r.end ? dateText(r.end) : '–')}</td>
-        <td><span class="chip${tone ? ` chip--${tone}` : ''}">${label}</span>${r.why && r.result === 'problem' ? ` <span class="import-why">${esc(r.why)}</span>` : ''}</td></tr>`; }).join('')}
+        <td><span class="pill pill--${tone === 'red' ? 'urgent' : tone === 'gold' ? 'gold' : 'off'}">${label}</span>${r.why && r.result === 'problem' ? ` <span class="t-small import-why">${esc(r.why)}</span>` : ''}</td></tr>`; }).join('')}
     </tbody></table></div>
-    <div class="actions">${p.counts.add ? `<button type="button" class="btn btn--gold" data-act="t-import-go">Add ${p.counts.add} tenanc${p.counts.add === 1 ? 'y' : 'ies'}</button>` : ''}<button type="button" class="btn" data-act="t-import-cancel">${p.counts.add ? 'Cancel' : 'Close'}</button></div>
-  </section>`;
+    <div class="card__actions"><div class="kit-row">${p.counts.add ? `<button type="button" class="btn btn--primary" data-act="t-import-go">Add ${p.counts.add} tenanc${p.counts.add === 1 ? 'y' : 'ies'}</button>` : ''}<button type="button" class="btn btn--secondary" data-act="t-import-cancel">${p.counts.add ? 'Cancel' : 'Close'}</button></div></div>
+  </div></section>`;
 }
 
 function turnoverCard() {
   if (!can('settings') || !s.b.turnover || !s.b.turnover.clean_title) return '';
   const t = s.b.turnover;
   const pr = { P1: 'Urgent', P2: 'High', P3: 'Normal', P4: 'Low' };
-  return `<section class="card settings-card" aria-labelledby="t-set"><h2 id="t-set">When flats move out</h2>
-    <p class="note">Moving out ends each flat's tenancy, so the flat goes to its empty-flat settings and the tenant's access stops. It can also raise a job for each flat.</p>
+  return `<section class="card settings-card" aria-labelledby="t-set"><div class="card__head">${icoSq('sliders')}<h3 id="t-set">When flats move out<small>Moving out ends each flat's tenancy, so the flat goes to its empty-flat settings and the tenant's access stops. It can also raise a job for each flat.</small></h3></div><div class="card__body">
     <label class="setting" for="tv-on"><span class="setting__label">Raise a job for each flat</span><input id="tv-on" type="checkbox"${t.clean_job ? ' checked' : ''}></label>
     <label class="setting" for="tv-title"><span class="setting__label">The job</span><input id="tv-title" type="text" maxlength="100" value="${esc(t.clean_title)}"></label>
     <label class="setting" for="tv-detail"><span class="setting__label">What it involves</span><textarea id="tv-detail" rows="2" maxlength="1000">${esc(t.clean_detail)}</textarea></label>
     <label class="setting" for="tv-pr"><span class="setting__label">How urgent</span><select id="tv-pr">${Object.entries(pr).map(([k, v]) => `<option value="${k}"${k === t.clean_priority ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
     <label class="setting" for="tv-days"><span class="setting__label">Due this many days after the move-out</span><span class="unit"><input id="tv-days" type="number" min="0" max="60" step="1" value="${t.clean_days}"><span>days</span></span></label>
-    <div class="actions"><button type="button" class="btn btn--gold" data-act="t-turnover-save">Save</button></div></section>`;
+    <div class="card__actions"><div class="kit-row"><button type="button" class="btn btn--secondary" data-act="t-turnover-save">Save</button></div></div></div></section>`;
 }
 
 async function moveOutDialog() {
@@ -1173,7 +1685,8 @@ async function importDialog() {
   $('t-imp').scrollIntoView({ block: 'start' });
 }
 
-async function tenanciesClick(act) {
+async function tenanciesClick(act, el) {
+  if (act === 't-view') { s.tview = el.dataset.v; render(); return true; }
   if (act === 't-moveout') await moveOutDialog();
   else if (act === 't-import') await importDialog();
   else if (act === 't-import-cancel') { s.importPreview = null; render(); }
@@ -1201,16 +1714,41 @@ function messagesPage() {
     api('GET', '/api/messages').then((r) => { if (route().page !== 'messages') return; if (r.ok) { s.msgs = r; render(); } else $('page').innerHTML = `<div class="card empty"><strong>Messages can't be opened</strong>${esc(r.error || '')}</div>`; });
     return;
   }
+  // The Messages page (docs/ui-kit/messages.html): the messages on the left, sending one on the right
   const groups = [['showing', 'Showing now'], ['scheduled', 'Starting later'], ['ended', 'Ended']];
-  const row = (m) => `<li class="msg${m.level === 'important' ? ' msg--important' : ''}" data-msg="${esc(m.id)}">
-      <div class="msg__top"><strong>${esc(toWords(m.to))}</strong>${m.level === 'important' ? '<span class="chip chip--gold">Important</span>' : ''}
-        <span class="msg__when">${m.status === 'ended' ? `Ended ${esc(when(m.ended || m.until))}${m.ended_by ? ` by ${esc(m.ended_by)}` : ''}` : m.status === 'scheduled' ? `From ${esc(when(m.from))} until ${esc(when(m.until))}` : `Until ${esc(when(m.until))}`}</span></div>
-      <p class="msg__text">${esc(m.text)}</p>
-      <div class="msg__foot"><span class="who">Sent by ${esc(m.by)} · ${esc(when(m.at))}</span>${m.status !== 'ended' ? `<button type="button" class="btn btn--quiet-red" data-act="msg-end" aria-label="Take down the message to ${esc(toWords(m.to))}">Take it down</button>` : ''}</div></li>`;
-  $('page').innerHTML = `<p class="lede">Messages show on the flats' screens until their end time; a tenant taps one to read it all. Important ones stay up until they end.</p>
-    <div class="toolbar toolbar--head"><button type="button" class="btn btn--gold" data-act="msg-new">${ico('plus')}Send a message</button></div>
-    ${groups.map(([k, label]) => { const l = s.msgs.messages.filter((m) => m.status === k).slice(0, k === 'ended' ? 20 : undefined); return k !== 'ended' || l.length ? `<section class="card" aria-labelledby="m-${k}"><h2 id="m-${k}">${label}${l.length ? ` <span class="count">${l.length}</span>` : ''}</h2>
-      ${l.length ? `<ul class="msgs">${l.map(row).join('')}</ul>` : `<p class="note">${k === 'showing' ? 'No messages on the screens right now.' : 'None.'}</p>`}</section>` : ''; }).join('')}`;
+  const tab = groups.some(([k]) => k === s.msgTab) ? s.msgTab : 'showing';
+  const count = (k) => s.msgs.messages.filter((m) => m.status === k).length;
+  const flatsFor = (to) => (to === 'building' ? Object.keys(s.b.flats).length : to.startsWith('floor:') ? ((s.b.floors.find((f) => f.id === to.slice(6)) || {}).flats || []).length : 1);
+  const list = s.msgs.messages.filter((m) => m.status === tab).slice(0, tab === 'ended' ? 30 : undefined);
+  const row = (m) => `<div class="msgrow msg${m.level === 'important' ? ' msg--important' : ''}" data-msg="${esc(m.id)}"><span class="pill pill--${m.level === 'important' ? 'gold' : 'info'}">${m.level === 'important' ? 'Important' : 'Information'}</span>
+      <div><b>${esc(toWords(m.to))}</b><p>${esc(m.text)}</p><small>${m.status === 'ended' ? `Ended ${esc(when(m.ended || m.until))}${m.ended_by ? ` by ${esc(m.ended_by)}` : ''}` : m.status === 'scheduled' ? `From ${esc(when(m.from))} until ${esc(when(m.until))}` : `Until ${esc(when(m.until))}`} · sent by ${esc(m.by)}</small></div>
+      <div class="msgrow__end"><span class="t-small">To ${flatsFor(m.to)} flat${flatsFor(m.to) === 1 ? '' : 's'}</span>${m.status !== 'ended' && can('messages') ? `<button type="button" class="btn btn--quiet btn--sm btn--quiet-red" data-act="msg-end" aria-label="Take down the message to ${esc(toWords(m.to))}">Take it down</button>` : ''}</div></div>`;
+  const left = `<section class="card card--scroll msgs-card" aria-labelledby="m-list"><div class="card__head">${icoSq('message')}<h3 id="m-list">Messages<small>On the screens now, later and before</small></h3></div>
+    <div class="card__body msgs-tabs"><div class="tabs" role="tablist" aria-label="Messages">${groups.map(([k, l]) => `<button type="button" role="tab" class="${k === tab ? 'is-on' : ''}" data-act="msg-tab" data-tab="${k}" aria-selected="${k === tab}">${l} · ${count(k)}</button>`).join('')}</div></div>
+    <div class="card__scroll"><div class="msgs">${list.map(row).join('') || `<div class="empty"><span>${tab === 'showing' ? 'No messages on the screens right now.' : 'None.'}</span></div>`}</div></div></section>`;
+  const f = s.msgDraft || (s.msgDraft = { to: 'building', level: 'info', text: '', from: '', until: localInput(now().getTime() / 1000 + 86400) });
+  const opts = whereOptions().map((o) => ({ value: o.value, label: o.value === 'building' ? 'Every flat in the building' : o.value.startsWith('floor:') ? `Every flat on floor ${o.value.slice(6)}` : o.label }));
+  if (!opts.some((o) => o.value === f.to)) f.to = opts[0] ? opts[0].value : '';
+  const right = can('messages') ? `<section class="card msg-send" aria-labelledby="m-send"><div class="card__head">${icoSq('plus')}<h3 id="m-send">Send a message<small>To one flat, a floor or the whole building</small></h3></div>
+    <div class="card__body compose">
+      <label class="field"><span>To</span><select id="msg-to" data-draft="to">${opts.map((o) => `<option value="${esc(o.value)}"${o.value === f.to ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}</select></label>
+      <div class="field"><span id="msg-level-l">How it shows</span><div class="view-by" role="group" aria-labelledby="msg-level-l">${[['info', 'Information: goes once read'], ['important', 'Important: stays until it ends']].map(([k, l]) => `<button type="button" class="${f.level === k ? 'is-on' : ''}" data-act="msg-level" data-level="${k}" aria-pressed="${f.level === k}">${l}</button>`).join('')}</div></div>
+      <label class="field"><span>Message</span><textarea id="msg-text" class="input" rows="3" maxlength="400" data-draft="text" placeholder="Plain words, as the tenants will read them">${esc(f.text)}</textarea><small id="msg-count">${f.text.length} of 400 letters</small></label>
+      <div class="two"><label class="field"><span>From (leave empty: now)</span><input id="msg-from" type="datetime-local" data-draft="from" value="${esc(f.from)}"></label><label class="field"><span>Until</span><input id="msg-until" type="datetime-local" data-draft="until" value="${esc(f.until)}"></label></div>
+      <div class="field"><span>How it looks on a flat's screen</span>
+        <div class="preview" aria-hidden="true"><div class="preview__bar"><span>Flat ${esc(f.to.startsWith('flat:') ? f.to.slice(5) : (Object.keys(s.b.flats).sort((a2, b2) => a2.localeCompare(b2, undefined, { numeric: true }))[0] || '1.01'))}</span><span>${esc(time(now()))}</span></div>
+          <div class="preview__banner">${ico('message')}<div><b>From the building${f.level === 'important' ? ' · important' : ''}</b><span id="msg-preview">${esc(f.text || 'Your message')}</span></div></div>
+          <div class="preview__tiles"><i></i><i></i><i></i><i></i></div></div></div>
+      <div class="card__actions"><div class="kit-row"><button type="button" class="btn btn--primary" data-act="msg-send">Send to ${flatsFor(f.to)} flat${flatsFor(f.to) === 1 ? '' : 's'}</button><button type="button" class="btn btn--quiet" data-act="msg-clear">Clear</button></div></div>
+    </div></section>` : '';
+  $('page').innerHTML = `<p class="lede page-sub">Messages show on the flats' screens until their end time; a tenant taps one to read it all. Important ones stay up until they end. Each is logged with who sent it.</p><div class="split-msg${right ? '' : ' split-msg--one'}">${left}${right}</div>`;
+  for (const el of document.querySelectorAll('[data-draft]')) {
+    el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', () => {
+      f[el.dataset.draft] = el.value;
+      if (el.dataset.draft === 'text') { $('msg-count').textContent = `${el.value.length} of 400 letters`; $('msg-preview').textContent = el.value || 'Your message'; }
+      if (el.dataset.draft === 'to') render();
+    });
+  }
 }
 
 function localInput(sec) {
@@ -1219,13 +1757,13 @@ function localInput(sec) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-async function messageDialog() {
+async function messageDialog(to) {
   const opts = whereOptions().map((o) => ({ value: o.value, label: o.value === 'building' ? 'Every flat in the building' : o.value.startsWith('floor:') ? `Every flat on floor ${o.value.slice(6)}` : o.label }));
   const nowSec = now().getTime() / 1000;
   const v = await ask({
     title: 'Send a message to the screens',
     fields: [
-      { name: 'to', label: 'Who it\'s for', options: opts, value: opts[0].value },
+      { name: 'to', label: 'Who it\'s for', options: opts, value: opts.some((o) => o.value === to) ? to : opts[0].value },
       { name: 'level', label: 'How it shows', options: [{ value: 'info', label: 'Information (goes once read)' }, { value: 'important', label: 'Important (stays until it ends)' }], value: 'info' },
       { name: 'text', label: 'The message (up to 400 characters)', textarea: true, rows: 4 },
       { name: 'from', label: 'Show from (leave empty: now)', type: 'datetime-local', value: '' },
@@ -1244,7 +1782,24 @@ async function messageDialog() {
 }
 
 async function messagesClick(act, el) {
-  if (act === 'msg-new') await messageDialog();
+  if (act === 'msg-tab') { s.msgTab = el.dataset.tab; render(); return true; }
+  if (act === 'msg-level') { s.msgDraft.level = el.dataset.level; render(); return true; }
+  if (act === 'msg-clear') { s.msgDraft = null; render(); return true; }
+  if (act === 'msg-send') {
+    const f = s.msgDraft;
+    const text = f.text.trim();
+    if (!text) { toast('Write the message.'); $('msg-text').focus(); return true; }
+    if (!f.until) { toast('Say until when.'); return true; }
+    const r = await api('POST', '/api/messages', { to: f.to, level: f.level, text, from: f.from, until: f.until });
+    if (!r.ok) { toast(r.error || "That couldn't be sent."); return true; }
+    s.msgs = r;
+    s.msgDraft = null;
+    s.msgTab = r.message.status === 'showing' ? 'showing' : 'scheduled';
+    toast(r.message.status === 'showing' ? `Sent: on the screens of ${toWords(r.message.to).toLowerCase()} now.` : `Saved: it shows from ${when(r.message.from)}.`);
+    render();
+    return true;
+  }
+  if (act === 'msg-new') await messageDialog(el.dataset.to);
   else if (act === 'msg-end') {
     const id = el.closest('[data-msg]').dataset.msg;
     const r = await api('POST', `/api/messages/${id}/end`);
@@ -1267,22 +1822,39 @@ async function logPage() {
     if (r.ok) { s.log = r.entries; s.logMatched = r.matched; s.logLoaded = true; }
   }
   if (route().page !== 'log') return;
+  // The Log page (docs/ui-kit/log.html): figures for today, who and when as chips, a table of everything
   const f = s.logf || {};
   const focus = document.activeElement && document.activeElement.id;
-  $('page').innerHTML = `<p class="lede">Everything facilities, Luxeia and the system did, newest first.</p>
-    <div class="card log-filters">
-      <label class="field"><span>Words</span><input id="lf-q" type="search" value="${esc(f.q || '')}" placeholder="water, boost, a reference…"></label>
-      <label class="field"><span>Floor</span><select id="lf-floor"><option value="">Every floor</option>${s.b.floors.map((x) => `<option value="${esc(x.id)}"${f.floor === x.id ? ' selected' : ''}>Floor ${esc(x.id)}</option>`).join('')}</select></label>
-      <label class="field"><span>Flat</span><input id="lf-flat" type="search" value="${esc(f.flat || '')}" placeholder="3.04"></label>
-      <label class="field"><span>Who</span><select id="lf-who">${[['', 'Everyone'], ['people', 'Staff and Luxeia'], ['system', 'The system'], ['tenants', 'Tenants']].map(([k, v]) => `<option value="${k}"${(f.who || '') === k ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
-      <label class="field"><span>When</span><select id="lf-days">${[['', 'Any time'], ['1', 'Last 24 hours'], ['7', 'Last 7 days'], ['30', 'Last 30 days']].map(([k, v]) => `<option value="${k}"${(f.days || '') === k ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
-      <div class="log-filters__end"><a class="btn" href="/api/log.csv?${esc(logQuery())}" download>Download these (CSV)</a>${Object.values(f).some(Boolean) ? '<button type="button" class="btn" data-act="log-clear">Clear</button>' : ''}</div>
-    </div>
-    <p class="note">${s.logMatched > 500 ? `The newest 500 of ${s.logMatched}` : `${s.logMatched || s.log.length} entr${(s.logMatched || s.log.length) === 1 ? 'y' : 'ies'}`}${Object.values(f).some(Boolean) ? ' matching' : ''}.</p>
-    <div class="card"><ul class="loglist loglist--all">${s.log.slice(0, 500).map(logLine).join('') || '<li>Nothing matches.</li>'}</ul></div>`;
+  const SYS = /^(system|tenancies|tenancy|the site controller)$/i;
+  const kindOf = (e) => (SYS.test(e.by || '') || !e.by ? 'auto' : /^flat /i.test(e.by) ? 'tenant' : /luxeia/i.test(e.by) ? 'luxeia' : 'staff');
+  const WHO_PILL = { auto: ['info', 'Automatic'], tenant: ['gold', 'Tenant'], luxeia: ['off', 'Luxeia'], staff: ['ok', 'Facilities'] };
+  const start = new Date(now()); start.setHours(0, 0, 0, 0);
+  const today = s.log.filter((e) => e.at * 1000 >= start.getTime());
+  const by = (k) => today.filter((e) => kindOf(e) === k);
+  const names = (es) => { const c = {}; for (const e of es) c[e.by] = (c[e.by] || 0) + 1; return Object.entries(c).sort((x, y) => y[1] - x[1]).slice(0, 2).map(([n, v]) => `${n.replace(/ \(.*\)$/, '')} ${v}`).join(' · '); };
+  const pct = (a2) => (today.length ? Math.round(a2 / today.length * 100) : 0);
+  const stat = (label, icon, value, unit, p, left) => `<div class="stat"><div class="stat__top">${esc(label)}${icoSq(icon)}</div><div class="stat__value">${esc(value)}${unit ? `<small>${esc(unit)}</small>` : ''}</div><div class="meter"><i data-pct="${p}"></i></div><div class="stat__sub"><span>${esc(left)}</span><span></span></div></div>`;
+  const putBack = by('auto').filter((e) => /put back/i.test(e.what)).length;
+  const filtered = Object.values(f).some(Boolean);
+  const figures = filtered ? '' : `<div class="figures">
+    ${stat('Today', 'history', today.length, today.length === 1 ? 'entry' : 'entries', 100, s.logMatched > 500 ? 'The newest 500 shown' : 'Newest first below')}
+    ${stat('By facilities', 'users', by('staff').length + by('luxeia').length, '', pct(by('staff').length + by('luxeia').length), names([...by('staff'), ...by('luxeia')]) || 'Nobody yet today')}
+    ${stat('By tenants', 'key', by('tenant').length, '', pct(by('tenant').length), by('tenant').length ? 'From screens and the app' : 'Nothing yet today')}
+    ${stat('By the building', 'refresh', by('auto').length, '', pct(by('auto').length), putBack ? `${putBack} put back by hand` : 'Its own changes, with why')}
+  </div>`;
+  const chips = `<div class="chips" role="group" aria-label="Who">${[['', 'Everyone'], ['people', 'Facilities and Luxeia'], ['tenants', 'Tenants'], ['system', 'Automatic']].map(([k, l]) => `<button type="button" class="chip${(f.who || '') === k ? ' is-on' : ''}" data-act="log-who" data-who="${k}" aria-pressed="${(f.who || '') === k}">${l}</button>`).join('')}</div>`;
+  const days = `<div class="view-by" role="group" aria-label="When">${[['1', 'Today'], ['7', '7 days'], ['30', '30 days'], ['', 'Any time']].map(([k, l]) => `<button type="button" class="${(f.days || '') === k ? 'is-on' : ''}" data-act="log-days" data-days="${k}" aria-pressed="${(f.days || '') === k}">${l}</button>`).join('')}</div>`;
+  const floors = s.b.floors.length > 1 ? `<div class="view-by" role="group" aria-label="Floor">${[['', 'Every floor'], ...s.b.floors.map((x) => [x.id, x.id])].map(([k, l]) => `<button type="button" class="${(f.floor || '') === k ? 'is-on' : ''}" data-act="log-floor" data-floor="${esc(k)}" aria-pressed="${(f.floor || '') === k}"${k ? ` aria-label="Floor ${esc(k)}"` : ''}>${esc(l)}</button>`).join('')}</div>` : '';
+  const shown = s.log.slice(0, 500);
+  const rows = shown.map((e) => { const [tone, word] = WHO_PILL[kindOf(e)]; return `<tr><td class="when">${esc(when(e.at))}</td><td class="where">${e.flat ? `<a href="#/flat/${encodeURIComponent(e.flat)}">Flat ${esc(e.flat)}</a>` : ''}</td><td><b>${esc(e.what)}</b>${e.reason ? `<div class="t-small">“${esc(e.reason)}”</div>` : ''}</td><td class="by"><span class="pill pill--${tone}">${word}</span><div class="t-small">${esc(e.by || 'system')}</div></td></tr>`; }).join('');
+  const head = `<div class="toolbar--head"><a class="btn btn--secondary" href="/api/log.csv?${esc(logQuery())}" download>${ico('upload')}Download CSV</a></div>`;
+  $('page').innerHTML = `${head}<p class="lede page-sub">Every action by facilities, Luxeia, tenants and the building itself, with the reason given. Nothing is ever removed.</p>${figures}
+    <div class="kit-row log-filters">${chips}<label class="input input--find kit-push">${ico('search')}<input id="lf-q" type="search" value="${esc(f.q || f.flat || '')}" placeholder="Find a flat, word or person" aria-label="Find a flat, word or person"></label>${days}${filtered ? '<button type="button" class="btn btn--quiet btn--sm" data-act="log-clear">Clear</button>' : ''}</div>
+    <section class="card card--scroll log-card" aria-labelledby="lg-h"><div class="card__head">${icoSq('history')}<h3 id="lg-h">Everything that happened<small>Newest first · ${s.logMatched > 500 ? `the newest 500 of ${s.logMatched}` : `${s.logMatched || shown.length} entr${(s.logMatched || shown.length) === 1 ? 'y' : 'ies'}`}${filtered ? ' matching' : ''}</small></h3>${floors}</div>
+      <div class="card__scroll log-scroll"><table class="table logtable"><thead><tr><th class="when">When</th><th class="where">Where</th><th>What, and why</th><th class="by">Who</th></tr></thead><tbody>${rows || '<tr><td colspan="4">Nothing matches.</td></tr>'}</tbody></table></div></section>`;
   const set = (k, v) => { s.logf = { ...(s.logf || {}), [k]: v }; s.logLoaded = false; clearTimeout(s.logTimer); s.logTimer = setTimeout(() => render(), 250); };
-  for (const [id, k] of [['lf-q', 'q'], ['lf-flat', 'flat']]) $(id).oninput = (e) => set(k, e.target.value.trim());
-  for (const [id, k] of [['lf-floor', 'floor'], ['lf-who', 'who'], ['lf-days', 'days']]) $(id).onchange = (e) => set(k, e.target.value);
+  $('lf-q').oninput = (e) => { const v = e.target.value.trim(); const flat = /^\d+[.-]?\d*$/.test(v) && v.length >= 3; s.logf = { ...(s.logf || {}), q: flat ? '' : v, flat: flat ? v : '' }; s.logLoaded = false; clearTimeout(s.logTimer); s.logTimer = setTimeout(() => render(), 250); };
+  s.logSet = set;
   if (focus && $(focus)) { const el = $(focus); el.focus(); if (el.setSelectionRange && el.type === 'search') el.setSelectionRange(el.value.length, el.value.length); }
 }
 
@@ -1427,28 +1999,54 @@ async function settingsPage() {
   sectionsAside($('page'));
 }
 
-// A long page of cards (Settings) gets its sections listed down the side, as Luxeia's other tools do
+// Settings (docs/ui-kit/settings.html): its sections down the side, one shown at a time (#/settings/<section>),
+// each card with the kit's heading; Find a setting narrows the sections to those that mention it
 function sectionsAside(page) {
   const lede = page.querySelector(':scope > .lede');
-  const body = document.createElement('div');
-  body.className = 'settings-main';
-  for (const el of [...page.children]) if (el !== lede) body.appendChild(el);
-  const heads = [...body.querySelectorAll('.settings-card > h2[id]')];
-  const aside = document.createElement('nav');
-  aside.className = 'settings-nav';
-  aside.setAttribute('aria-label', 'Sections of this page');
-  aside.innerHTML = `<p class="settings-nav__head">On this page</p>${heads.map((h) => `<a href="#/settings" data-to="${esc(h.id)}">${esc(h.textContent.trim())}</a>`).join('')}`;
-  aside.addEventListener('click', (e) => {
-    const a = e.target.closest('[data-to]');
-    if (!a) return;
-    e.preventDefault();
-    const h = document.getElementById(a.dataset.to);
-    if (h) h.closest('section').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
-  });
+  const bar = page.querySelector(':scope > .actions');
+  const cards = [...page.querySelectorAll(':scope > .settings-card')].filter((c) => c.querySelector(':scope > h2[id]'));
+  const ICON = (t) => (/phone|alert/i.test(t) ? 'bell' : /lockdown|security|access/i.test(t) ? 'shield' : /update/i.test(t) ? 'refresh' : /job/i.test(t) ? 'wrench' : /heat|towel/i.test(t) ? 'thermo'
+    : /ventilation|air/i.test(t) ? 'wind' : /empty|polic/i.test(t) ? 'home' : /screen/i.test(t) ? 'monitor' : /report|price/i.test(t) ? 'chart' : /flat/i.test(t) ? 'key' : 'sliders');
+  for (const c of cards) {
+    const h = c.querySelector(':scope > h2[id]');
+    const n = c.querySelectorAll('label.setting').length;
+    const changed = [...c.querySelectorAll('.setting__default')].filter((x) => x.textContent.trim() !== 'Default').length;
+    c.dataset.building = n && /^g-/.test(h.id) && !['g-jobs', 'g-updates'].includes(h.id) ? '1' : '';
+    c.dataset.count = String(n || c.querySelectorAll('tr[data-rule], tr[data-esc], tr[data-auto]').length || '');
+    const head = document.createElement('div');
+    head.className = 'card__head';
+    head.innerHTML = `<span class="ico-sq" aria-hidden="true"><svg class="ico" aria-hidden="true"><use href="#i-${ICON(h.textContent)}"/></svg></span>`;
+    h.classList.add('set-title');
+    if (n) { const sm = document.createElement('small'); sm.textContent = `${n} setting${n === 1 ? '' : 's'}${changed ? ` · ${changed} changed from ${changed === 1 ? 'its' : 'their'} default` : ''}`; h.appendChild(sm); }
+    c.insertBefore(head, h); head.appendChild(h);
+    const body = document.createElement('div');
+    body.className = 'card__body';
+    while (head.nextSibling) body.appendChild(head.nextSibling);
+    c.appendChild(body);
+    c.classList.add('set-card');
+  }
+  const ids = cards.map((c) => c.querySelector('h2[id]').id);
+  const want = route().id && ids.includes(route().id) ? route().id : ids.includes(s.setSec) ? s.setSec : ids[0];
+  s.setSec = want;
+  const main = document.createElement('div');
+  main.className = 'settings-main';
+  for (const c of cards) { c.hidden = c.querySelector('h2[id]').id !== want; main.appendChild(c); }
+  if (bar) { bar.classList.add('card__actions', 'set-bar'); const chosen = cards.find((c) => !c.hidden); bar.hidden = !(chosen && chosen.dataset.building); if (chosen && chosen.dataset.building) chosen.querySelector('.card__body').appendChild(bar); }
+  const nav = document.createElement('nav');
+  nav.className = 'card sec-nav settings-nav';
+  nav.setAttribute('aria-label', 'Sections of the settings');
+  nav.innerHTML = `<label class="input input--find set-find"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg><input id="set-find" type="search" placeholder="Find a setting" aria-label="Find a setting" value="${esc(s.setFind || '')}"></label>
+    ${cards.map((c) => { const h = c.querySelector('h2[id]'); const name = h.firstChild.textContent.trim(); return `<a href="#/settings/${esc(encodeURIComponent(h.id))}" data-sec="${esc(h.id)}" class="${h.id === want ? 'is-on' : ''}"${h.id === want ? ' aria-current="page"' : ''}>${esc(name)}${c.dataset.count ? `<span>${esc(c.dataset.count)}</span>` : ''}</a>`; }).join('')}`;
   const wrap = document.createElement('div');
-  wrap.className = 'settings-layout';
-  wrap.append(aside, body);
-  page.appendChild(wrap);
+  wrap.className = 'settings-layout set-layout';
+  wrap.append(nav, main);
+  page.replaceChildren(...(lede ? [lede] : []), wrap);
+  const find = () => {
+    const q = (s.setFind || '').trim().toLowerCase();
+    for (const c of cards) { const a = nav.querySelector(`[data-sec="${c.querySelector('h2[id]').id}"]`); a.hidden = !!q && !c.textContent.toLowerCase().includes(q); }
+  };
+  $('set-find').oninput = (e) => { s.setFind = e.target.value; find(); };
+  find();
 }
 
 // --- jobs (docs/staff-and-jobs.md) ---------------------------------------------------
@@ -1467,8 +2065,8 @@ function canWork(j) { return j.assignee === s.me.email && can('jobs.work') && !C
 function jobForAlert(a) {
   if (!s.j || !a.flat) return '';
   const j = s.j.jobs.find((x) => x.alert_key === a.key && !CLOSED.has(x.status));
-  if (j) return `<a class="btn" href="${jobLink(j)}">Job ${esc(j.id)}</a>`;
-  return can('jobs.manage') ? `<button type="button" class="btn" data-act="job-from-alert" data-key="${esc(a.key)}">Make a job</button>` : '';
+  if (j) return `<a class="btn btn--secondary" href="${jobLink(j)}">Job ${esc(j.id)}</a>`;
+  return can('jobs.manage') ? `<button type="button" class="btn btn--secondary" data-act="job-from-alert" data-key="${esc(a.key)}">Make a job</button>` : '';
 }
 
 function flatJobsCard(fid) {
@@ -1480,68 +2078,125 @@ function flatJobsCard(fid) {
     ${can('jobs.manage') ? `<div class="actions"><button type="button" class="btn" data-act="job-new" data-where="flat:${esc(fid)}">Raise a job</button></div>` : ''}</section>`;
 }
 
+// The Jobs page (docs/ui-kit/jobs-list.html, jobs-board.html): a list with the chosen job beside it, or a
+// board of its stages. #/job/<id> opens it with that job chosen (phone links, the alerts' Job buttons).
+const JOB_STEP = { open: 0, assigned: 0, in_progress: 1, waiting: 2, done: 3 };
+const PR_PILL = { P1: 'urgent', P2: 'look', P3: 'info', P4: 'off' };
+function jobPill(j) { return `<span class="pill pill--${PR_PILL[j.priority] || 'off'}" title="${esc(s.j.priorities[j.priority] || '')}">${esc(j.priority)}</span>`; }
+function jobState(j) {
+  if (overdue(j)) return ['urgent', 'Overdue'];
+  return { open: ['off', 'To do'], assigned: ['off', 'To do'], in_progress: ['gold', 'In progress'], waiting: ['info', 'Waiting'], done: ['ok', 'Done'], cancelled: ['off', 'Cancelled'] }[j.status] || ['off', j.status];
+}
+function dayWord(sec) {
+  const d = new Date(sec * 1000), t = now();
+  const key = (x) => new Intl.DateTimeFormat('en-CA', { timeZone: tz() }).format(x);
+  if (key(d) === key(t)) return `today ${time(d)}`;
+  if (key(d) === key(new Date(t.getTime() + 86400000))) return 'tomorrow';
+  if (key(d) === key(new Date(t.getTime() - 86400000))) return 'yesterday';
+  return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: tz() }).format(d);
+}
+function jobDue(j) {
+  if (j.status === 'done') return `Done ${dayWord(j.closed)}`;
+  if (j.status === 'cancelled') return `Cancelled ${dayWord(j.closed)}`;
+  return overdue(j) ? `Was due ${dayWord(j.due)}` : `Due ${dayWord(j.due)}`;
+}
+function daysText(sec) { const d = Math.max(0, sec) / 86400; return d < 1 ? `${Math.max(1, Math.round(d * 24))} h` : `${Math.round(d)} day${Math.round(d) === 1 ? '' : 's'}`; }
+
+function jobPage(id) { s.jsel = id; s.jview = 'list'; jobsPage(); }
+
 function jobsPage() {
   $('title').textContent = 'Jobs';
-  if (!s.j) { $('page').innerHTML = '<p class="lede">Loading…</p>'; loadJobs().then(() => route().page === 'jobs' && render()); return; }
+  if (!s.j) { $('page').innerHTML = '<p class="lede">Loading…</p>'; loadJobs().then(() => ['jobs', 'job'].includes(route().page) && render()); return; }
   const all = s.j.jobs;
-  const mine = all.filter((j) => j.assignee === s.me.email && !CLOSED.has(j.status));
+  const seeAll = can('view') || can('jobs.manage');
   const open = all.filter((j) => !CLOSED.has(j.status));
+  const mine = open.filter((j) => j.assignee === s.me.email);
+  const notGiven = open.filter((j) => !j.assignee);
   const late = open.filter(overdue);
-  const done = all.filter((j) => CLOSED.has(j.status));
-  const filters = [['yours', 'Yours', mine], ...(can('view') || can('jobs.manage') ? [['open', 'All open', open], ['overdue', 'Overdue', late]] : []), ['done', 'Done', done.filter((j) => can('view') || j.assignee === s.me.email)]];
-  if (!s.jfilter || !filters.some(([k]) => k === s.jfilter)) s.jfilter = mine.length || filters.length === 2 ? 'yours' : 'open';
+  const done = all.filter((j) => CLOSED.has(j.status) && (seeAll || j.assignee === s.me.email));
+  const filters = [...(seeAll ? [['open', 'Open', open]] : []), ['mine', 'Mine', mine], ...(seeAll ? [['unassigned', 'Not given', notGiven]] : []), ['done', 'Done', done]];
+  if (!filters.some(([k]) => k === s.jfilter)) s.jfilter = seeAll ? 'open' : 'mine';
   const q = (s.jq || '').trim().toLowerCase();
-  let list = filters.find(([k]) => k === s.jfilter)[2];
-  if (q) list = list.filter((j) => `${j.id} ${j.title} ${j.flat} ${j.assignee_name}`.toLowerCase().includes(q));
-  list = [...list].sort(s.jfilter === 'done' ? (a, b) => b.closed - a.closed : (a, b) => a.priority.localeCompare(b.priority) || a.due - b.due);
-  $('page').innerHTML = `<p class="lede">${mine.length ? `${mine.length} job${mine.length === 1 ? '' : 's'} for you` : 'No jobs for you right now'}${can('view') ? ` · ${open.length} open in all${late.length ? ` · <strong class="red">${late.length} overdue</strong>` : ''}` : ''}</p>
-    <div class="toolbar">
-      <div class="seg" role="group" aria-label="Show">${filters.map(([k, label, l]) => `<button type="button" class="seg__btn" data-act="jobs-filter" data-f="${k}" aria-pressed="${s.jfilter === k}">${label} <span class="count">${l.length}</span></button>`).join('')}</div>
-      <span class="toolbar__end"><label><span class="sr">Find a job</span><input id="jq" type="search" placeholder="Find a job, flat or person" value="${esc(s.jq || '')}" aria-label="Find a job, flat or person"></label>
-      ${can('jobs.manage') ? '<button type="button" class="btn btn--gold" data-act="job-new">Raise a job</button>' : ''}</span>
-    </div>
-    ${list.length ? `<div class="jobs">${list.map((j) => `<a class="job${overdue(j) ? ' job--late' : ''} job--${j.priority}" href="${jobLink(j)}">
-        <span class="job__top">${prChip(j)}<span class="job__id">${esc(j.id)}</span><span class="job__status">${esc(s.j.statuses[j.status])}</span></span>
-        <span class="job__title">${esc(j.title)}</span>
-        <span class="job__meta">${esc(jobWhere(j))} · ${esc(j.assignee_name || 'Not given out')} · <span class="${overdue(j) ? 'red' : ''}">${esc(dueText(j))}</span></span>
-      </a>`).join('')}</div>`
-    : `<div class="card empty"><strong>${s.jfilter === 'yours' ? 'Nothing for you' : s.jfilter === 'overdue' ? 'Nothing overdue' : 'No jobs here'}</strong>${s.jfilter === 'yours' ? 'Jobs given to you show here.' : ''}</div>`}`;
+  const match = (j) => !q || `${j.id} ${j.title} ${j.flat} ${j.floor} ${j.assignee_name}`.toLowerCase().includes(q);
+  const view = s.jview === 'board' ? 'board' : 'list';
+  const weekAgo = now().getTime() / 1000 - 7 * 86400;
+  const doneWeek = done.filter((j) => j.status === 'done' && j.closed >= weekAgo);
+  const onTime = doneWeek.filter((j) => j.closed <= j.due).length;
+  const avg = doneWeek.length ? doneWeek.reduce((t, j) => t + (j.closed - j.created), 0) / doneWeek.length : 0;
+  const waiting = open.filter((j) => j.status === 'waiting').sort((x, y) => (x.status_at || x.created) - (y.status_at || y.created));
+  const firstLate = [...late].sort((x, y) => x.due - y.due)[0];
+  const stat = (label, icon, tone, value, unit, left, right, extra = '') => `<div class="stat${extra}">
+      <div class="stat__top">${esc(label)}${icoSq(icon, tone)}</div>
+      <div class="stat__value">${esc(value)}<small>${esc(unit)}</small></div>
+      <div class="stat__sub"><span>${esc(left)}</span><span>${esc(right)}</span></div></div>`;
+  const nJobs = (n) => (n === 1 ? 'job' : 'jobs');
+  const figures = seeAll ? `<div class="figures">
+    ${stat('Open', 'wrench', '', open.length, nJobs(open.length), `${notGiven.length} not given to anyone`, `${open.filter((j) => j.priority === 'P1').length} urgent`)}
+    ${stat('Overdue', 'clock', 'red', late.length, nJobs(late.length), firstLate ? `${firstLate.title}${firstLate.flat ? `, ${firstLate.flat}` : ''}` : 'Nothing overdue', firstLate ? daysText(now().getTime() / 1000 - firstLate.due) : '', late.length ? ' stat--urgent' : '')}
+    ${stat('Waiting', 'pause', 'amber', waiting.length, nJobs(waiting.length), waiting[0] ? waiting[0].title : 'Nothing waiting', waiting[0] ? `Since ${dayWord(waiting[0].status_at || waiting[0].created)}` : '')}
+    ${stat('Done this week', 'check', 'green', doneWeek.length, nJobs(doneWeek.length), doneWeek.length ? `On time ${onTime} of ${doneWeek.length}` : 'None yet', doneWeek.length ? `Average ${daysText(avg)}` : '')}
+  </div>` : '';
+  const chips = `<div class="chips" role="group" aria-label="Show">${filters.map(([k, label, l]) => `<button type="button" class="chip${s.jfilter === k ? ' is-on' : ''}" data-act="jobs-filter" data-f="${k}" aria-pressed="${s.jfilter === k}">${label} <b>${l.length}</b></button>`).join('')}</div>`;
+  const tools = `<div class="kit-row jobs-tools">${chips}<label class="input input--find kit-push">${ico('search')}<input id="jq" type="search" placeholder="Find a job" value="${esc(s.jq || '')}" aria-label="Find a job, flat or person"></label>
+    <div class="view-by" role="group" aria-label="Show as">${[['list', 'List'], ['board', 'Board']].map(([k, l]) => `<button type="button" class="${k === view ? 'is-on' : ''}" data-act="jobs-view" data-v="${k}" aria-pressed="${k === view}">${l}</button>`).join('')}</div></div>`;
+  const head = `<div class="toolbar--head"><a class="btn btn--secondary" href="/api/jobs.csv" download>${ico('upload')}Download</a>${can('jobs.manage') ? `<button type="button" class="btn btn--gold" data-act="job-new">${ico('plus')}Raise a job</button>` : ''}</div>`;
+  const sub = `<p class="lede page-sub">${esc([`${open.length} open`, ...(late.length ? [`${late.length} overdue`] : []), `${doneWeek.length} done this week`].join(' · '))}</p>`;
+  let body;
+  if (view === 'board') {
+    const lanes = [['To do', (j) => ['open', 'assigned'].includes(j.status)], ['In progress', (j) => j.status === 'in_progress'], ['Waiting', (j) => j.status === 'waiting'], ['Done', (j) => j.status === 'done' && j.closed >= weekAgo]];
+    const pool = (s.jfilter === 'mine' ? all.filter((j) => j.assignee === s.me.email) : s.jfilter === 'unassigned' ? all.filter((j) => !j.assignee) : all).filter(match).filter((j) => seeAll || j.assignee === s.me.email);
+    body = `<div class="board">${lanes.map(([name, test]) => {
+      const js = pool.filter(test).sort(name === 'Done' ? (x, y) => y.closed - x.closed : (x, y) => x.priority.localeCompare(y.priority) || x.due - y.due);
+      return `<section class="lane" aria-label="${esc(name)}"><div class="lane__head"><b>${esc(name)}</b><span class="count count--gold">${js.length}</span></div><div class="lane__body">${js.map((j) => `<a class="jcard${overdue(j) ? ' jcard--late' : ''}" href="${jobLink(j)}"><span class="jcard__top">${jobPill(j)}<span class="t-small">${esc(j.id)}</span></span><b>${esc(j.title)}</b><span class="t-small">${esc(jobWhere(j))}</span>
+        <span class="jcard__foot"><span class="avatar" aria-hidden="true">${esc(j.assignee_name ? initials(j.assignee_name) : '–')}</span><span class="t-small">${esc(j.assignee_name || 'Not given out')}</span><span class="t-small kit-push${overdue(j) ? ' up' : ''}">${esc(jobDue(j))}</span></span></a>`).join('') || '<p class="kit-note lane__empty">None</p>'}</div></section>`;
+    }).join('')}</div>`;
+  } else {
+    let list = filters.find(([k]) => k === s.jfilter)[2].filter(match);
+    list = [...list].sort(s.jfilter === 'done' ? (x, y) => y.closed - x.closed : (x, y) => x.priority.localeCompare(y.priority) || x.due - y.due);
+    const chosen = all.find((j) => j.id === s.jsel);
+    const sel = route().page === 'job' ? chosen : chosen && list.includes(chosen) ? chosen : list[0];
+    s.jsel = sel ? sel.id : '';
+    const heading = { open: ['Open jobs', "Most urgent first, then by when they're due"], mine: ['Your jobs', 'Given to you'], unassigned: ['Not given to anyone', 'Give each to someone'], done: ['Done', 'Newest first'] }[s.jfilter];
+    const rows = list.map((j) => { const [k, w] = jobState(j); return `<button type="button" class="row row--job row--pick${overdue(j) ? ' row--late' : ''}${j === sel ? ' is-selected' : ''}" data-act="job-pick" data-id="${esc(j.id)}" aria-pressed="${j === sel}">${jobPill(j)}<span class="row__main"><b>${esc(j.title)}</b><small>${esc(`${j.id} · ${jobWhere(j)} · ${j.assignee_name || 'Not given out'}`)}</small></span><span class="pill pill--${k} pill--plain">${esc(w)}</span><span class="t-small due">${esc(jobDue(j))}</span></button>`; }).join('');
+    const listCard = `<section class="card card--scroll jobs-list" aria-labelledby="j-list"><div class="card__head">${icoSq('wrench')}<h3 id="j-list">${esc(heading[0])}<small>${esc(heading[1])}</small></h3></div>
+      <div class="card__scroll"><div class="list">${rows || `<div class="empty"><strong>${s.jfilter === 'mine' ? 'Nothing for you' : 'No jobs here'}</strong><span>${s.jfilter === 'mine' ? 'Jobs given to you show here.' : q ? 'Nothing matches that.' : ''}</span></div>`}</div></div></section>`;
+    body = `<div class="split split--jobs">${listCard}${sel ? jobDetail(sel) : `<section class="card card--detail is-empty" aria-labelledby="j-sel"><div class="card__head">${icoSq('wrench')}<h3 id="j-sel">No job chosen<small>Choose one on the left</small></h3></div><div class="card__body"><div class="empty"><span>${route().page === 'job' ? "That job isn't one of yours. It may have been given to someone else." : 'Nothing to show.'}</span></div></div></section>`}</div>`;
+  }
+  $('page').innerHTML = `${head}${sub}${figures}${tools}${body}`;
   $('jq').oninput = (e) => { s.jq = e.target.value; soon(); };
 }
 
-function jobPage(id) {
-  if (!s.j) { $('page').innerHTML = '<p class="lede">Loading…</p>'; loadJobs().then(() => route().page === 'job' && render()); return; }
-  const j = s.j.jobs.find((x) => x.id === id);
-  $('title').textContent = id;
-  if (!j) { $('page').innerHTML = '<div class="card empty"><strong>That job isn\'t one of yours</strong>It may have been given to someone else.</div>'; return; }
+function jobDetail(j) {
   const manage = can('jobs.manage');
   const work = canWork(j);
   const closed = CLOSED.has(j.status);
-  const flatLink = j.flat && s.b.flats[j.flat] !== undefined ? `<a href="#/flat/${encodeURIComponent(j.flat)}">Flat ${esc(j.flat)}</a>` : esc(jobWhere(j));
+  const flatLink = j.flat && s.b.flats[j.flat] !== undefined ? `<a href="#/flat/${encodeURIComponent(j.flat)}">Flat ${esc(j.flat)}</a> · Floor ${esc(floorOf(j.flat) || j.floor)}` : esc(jobWhere(j));
+  const step = JOB_STEP[j.status];
+  const steps = ['To do', 'In progress', 'Waiting', 'Done'].map((l, i) => `<span class="${step === i ? 'is-on' : step != null && i < step && !(i === 2 && j.status === 'done') ? 'is-done' : ''}">${l}</span>`).join('');
   const acts = [];
-  if (work && j.status !== 'in_progress') acts.push('<button type="button" class="btn btn--gold btn--big" data-act="job-start">Start</button>');
-  if (work && j.status !== 'waiting') acts.push('<button type="button" class="btn btn--big" data-act="job-wait">Waiting</button>');
-  if (work || (manage && !closed)) acts.push('<button type="button" class="btn btn--big" data-act="job-done">Done</button>');
-  if (manage && !closed) acts.push('<button type="button" class="btn" data-act="job-give">Give to…</button>');
-  if (manage) acts.push('<button type="button" class="btn" data-act="job-edit">Change</button>');
-  if (manage && !closed) acts.push('<button type="button" class="btn btn--quiet-red" data-act="job-cancel">Cancel the job</button>');
-  if (manage && closed) acts.push('<button type="button" class="btn" data-act="job-reopen">Open it again</button>');
+  const primaryDone = j.status === 'in_progress' || (!work && manage);
+  if (work && j.status !== 'in_progress') acts.push('<button type="button" class="btn btn--primary" data-act="job-start">Start</button>');
+  if (work || (manage && !closed)) acts.push(`<button type="button" class="btn ${primaryDone && !acts.length ? 'btn--primary' : 'btn--secondary'}" data-act="job-done">Done</button>`);
+  if (work && j.status !== 'waiting') acts.push('<button type="button" class="btn btn--secondary" data-act="job-wait">Waiting</button>');
+  if (manage && !closed) acts.push('<button type="button" class="btn btn--secondary" data-act="job-give">Give to…</button>');
+  if (manage) acts.push('<button type="button" class="btn btn--quiet" data-act="job-edit">Change</button>');
+  if (manage && closed) acts.push('<button type="button" class="btn btn--secondary" data-act="job-reopen">Open it again</button>');
+  if (manage && !closed) acts.push('<button type="button" class="btn btn--quiet btn--quiet-red kit-push" data-act="job-cancel">Cancel the job</button>');
   const mayNote = manage || (j.assignee === s.me.email && can('jobs.work'));
-  $('page').innerHTML = `
-    <div class="card job-card">
-      <div class="chips">${prChip(j)}<span class="chip${closed ? '' : ' chip--gold'}">${esc(s.j.statuses[j.status])}</span><span class="chip${overdue(j) ? ' chip--red' : ''}">${esc(dueText(j))}</span></div>
-      <h2 class="job-card__title">${esc(j.title)}</h2>
-      ${j.detail ? `<p class="job-card__detail">${esc(j.detail)}</p>` : ''}
+  const notes = [...j.notes].reverse().map((n) => `<div class="act"><time>${esc(dayWord(n.at).replace(/^today /, ''))}</time><div><b>${esc(n.text)}</b><span>${esc(n.by)}</span></div></div>`).join('');
+  const raised = `${dayWord(j.created).replace(/^today /, 'Today ')} by ${j.by} · from ${(s.j.sources[j.source] || j.source).toLowerCase()}`;
+  return `<section class="card card--detail job-detail" aria-labelledby="j-sel"><div class="card__head">${icoSq('wrench', j.priority === 'P1' ? 'red' : '')}<h3 id="j-sel">${esc(j.title)}<small>${esc(j.id)} · ${esc(s.j.statuses[j.status])}</small></h3>${jobPill(j)}</div>
+    <div class="card__body detail">
+      ${j.status === 'cancelled' ? '' : `<div class="jobsteps" aria-label="Where it's got to">${steps}</div>`}
+      ${j.detail ? `<p class="job-detail__text">${esc(j.detail)}</p>` : ''}
       <dl class="facts"><dt>Where</dt><dd>${flatLink}</dd><dt>Given to</dt><dd>${esc(j.assignee_name || 'Nobody yet')}</dd>
-        <dt>Raised</dt><dd>${esc(when(j.created))} by ${esc(j.by)} · ${esc(s.j.sources[j.source] || j.source)}</dd>
+        <dt>Due</dt><dd class="${overdue(j) ? 'up' : ''}">${esc(jobDue(j))}</dd><dt>Raised</dt><dd>${esc(raised)}</dd>
         ${j.closed ? `<dt>${j.status === 'done' ? 'Done' : 'Cancelled'}</dt><dd>${esc(when(j.closed))} by ${esc(j.closed_by)}</dd>` : ''}</dl>
-      ${acts.length ? `<div class="actions job-actions">${acts.join('')}</div>` : ''}
-    </div>
-    <section class="card" aria-labelledby="j-notes"><h2 id="j-notes">Notes</h2>
-      ${j.notes.length ? `<ul class="loglist">${[...j.notes].reverse().map((n) => `<li><time>${esc(when(n.at))}</time><span></span><span>${esc(n.text)} <span class="who">· ${esc(n.by)}</span></span></li>`).join('')}</ul>` : '<p class="note">No notes yet.</p>'}
-      ${mayNote ? `<label class="field"><span>Add a note</span><textarea id="job-note" rows="3" maxlength="2000" placeholder="What you found, what you did, what's needed"></textarea></label>
-        <div class="actions"><button type="button" class="btn" data-act="job-note">Add the note</button></div>` : ''}
-    </section>`;
+      <div><span class="t-label">Notes</span>${notes ? `<div class="activity">${notes}</div>` : '<p class="kit-note">No notes yet.</p>'}</div>
+      ${mayNote ? `<label class="field"><span>Add a note</span><textarea id="job-note" class="input" rows="2" maxlength="2000" placeholder="What you found, what you did, what's needed"></textarea></label>
+        <div class="kit-row"><button type="button" class="btn btn--secondary btn--sm" data-act="job-note">Add the note</button></div>` : ''}
+      ${acts.length ? `<div class="card__actions"><div class="kit-row job-actions">${acts.join('')}</div></div>` : ''}
+    </div></section>`;
 }
 
 function whereOptions() {
@@ -1624,54 +2279,62 @@ function maintenancePage() {
   const low = m.batteries.filter((b) => b.low);
   const flushJob = (fid) => s.j && s.j.jobs.find((j) => j.flush && j.flat === fid && !CLOSED.has(j.status));
   const checkJob = (c) => s.j && s.j.jobs.find((j) => j.check_id === c.id && !CLOSED.has(j.status));
-  const tile = (label, value, sub, tone) => `<div class="tile${tone ? ` tile--${tone}` : ''}"><span class="tile__label">${esc(label)}</span><strong class="tile__value">${value}</strong><span class="tile__sub">${sub}</span></div>`;
+  const pct = (x, of) => (of ? Math.round(x / of * 100) : 0);
+  const lateDays = checks.filter((c) => c.status === 'overdue' && c.last).map((c) => Math.round((now().getTime() - new Date(`${c.due}T12:00:00`).getTime()) / 86400000));
+  const soonJobs = checks.filter((c) => c.status === 'soon' && checkJob(c)).length;
+  const stat = (label, icon, tone, value, unit, meter, left, right, extra = '') => `<div class="stat${extra}">
+      <div class="stat__top">${esc(label)}${icoSq(icon, tone)}</div>
+      <div class="stat__value">${esc(value)}<small>${esc(unit)}</small></div>
+      <div class="meter${meter[1] ? ` meter--${meter[1]}` : ''}"><i data-pct="${meter[0]}"></i></div>
+      <div class="stat__sub"><span>${esc(left)}</span><span>${esc(right)}</span></div></div>`;
+  const word = (x, one, many) => (x === 1 ? one : many);
+  const lowest = m.batteries[0];
+  const figures = `<div class="figures figures--5">
+    ${stat('Overdue', 'clock', 'red', n('overdue'), word(n('overdue'), 'check', 'checks'), [pct(n('overdue'), checks.length), 'bad'], `${statLate} statutory`, lateDays.length ? `${Math.max(...lateDays)} day${Math.max(...lateDays) === 1 ? '' : 's'} late` : '', n('overdue') ? ' stat--urgent' : '')}
+    ${stat('Due soon', 'calendar', 'amber', n('soon'), word(n('soon'), 'check', 'checks'), [pct(n('soon'), checks.length), 'look'], `Within ${m.settings.remind_days} days`, soonJobs ? `${soonJobs} job${soonJobs === 1 ? '' : 's'} raised` : '')}
+    ${stat('Not recorded yet', 'help', '', n('never'), word(n('never'), 'check', 'checks'), [pct(n('never'), checks.length), ''], 'Give the date last done', '')}
+    ${stat('Outlets to flush', 'drop', 'amber', m.flush.length, word(m.flush.length, 'flat', 'flats'), [pct(m.flush.length, Object.keys(s.b.flats).length), 'look'], `No water for ${m.settings.stagnation_days} days`, `${m.flush.filter((x) => flushJob(x.flat)).length} jobs`)}
+    ${stat('Batteries low', 'bolt', low.length ? 'amber' : 'green', low.length, `of ${m.batteries.length}`, [m.batteries.length ? pct(m.batteries.length - low.length, m.batteries.length) : 0, low.length ? 'look' : 'ok'], 'Leak sensors', lowest ? `Lowest ${lowest.battery}%` : 'None reporting')}
+  </div>`;
+  const tab = ['register', 'flush', 'batteries'].includes(s.mtab) ? s.mtab : 'register';
   s.mfilter = s.mfilter || 'all';
-  const shown = checks.filter((c) => s.mfilter === 'all' || (s.mfilter === 'todo' ? c.status !== 'ok' : c.statutory));
-  $('page').innerHTML = `<p class="lede">${statLate ? `<strong class="red">${statLate} statutory check${statLate === 1 ? '' : 's'} overdue</strong> · ` : ''}${checks.length} checks in the register · reminders ${m.settings.remind_days} days before</p>
-    <div class="tiles">
-      ${tile('Overdue', n('overdue'), statLate ? `${statLate} statutory` : 'past their date', n('overdue') ? 'bad' : '')}
-      ${tile('Due soon', n('soon'), `within ${m.settings.remind_days} days`, n('soon') ? 'warn' : '')}
-      ${tile('Not recorded yet', n('never'), 'give the date last done', '')}
-      ${tile('Outlets to flush', m.flush.length, `no water for ${m.settings.stagnation_days} days`, m.flush.length ? 'warn' : '')}
-      ${tile('Batteries low', low.length, m.batteries.length ? `of ${m.batteries.length} leak sensors` : 'none reporting yet', low.some((b) => b.critical) ? 'bad' : low.length ? 'warn' : '')}
-    </div>
-    <section class="card" aria-labelledby="m-reg"><h2 id="m-reg">The register</h2>
-      <p class="note">Every recurring check, when it's next due and who looks after it. A check's job is raised by itself ${m.settings.remind_days} days before it's due; finishing the job records it here. These are a starting point: change them to match the building's own risk assessments.</p>
-      <div class="toolbar">
-        <div class="seg" role="group" aria-label="Show">${[['all', 'All', checks.length], ['todo', 'Needs doing', checks.filter((c) => c.status !== 'ok').length], ['statutory', 'Statutory', checks.filter((c) => c.statutory).length]]
-          .map(([k, label, c]) => `<button type="button" class="seg__btn" data-act="mt-filter" data-f="${k}" aria-pressed="${s.mfilter === k}">${label} <span class="count">${c}</span></button>`).join('')}</div>
-        <span class="toolbar__end"><a class="btn" href="/api/maintenance.csv" download>Download the register (CSV)</a>${manage ? '<button type="button" class="btn btn--gold" data-act="mt-add">Add a check</button>' : ''}</span>
-      </div>
-      ${shown.length ? `<div class="table-wrap"><table class="table register"><thead><tr><th>Check</th><th>Where</th><th>How often</th><th>Last done</th><th>Next due</th><th>Status</th><th><span class="sr">Actions</span></th></tr></thead><tbody>
-        ${shown.map((c) => { const [label, tone] = CHECK_STATUS[c.status]; const job = checkJob(c); return `<tr data-check="${esc(c.id)}">
-          <td class="register__task"><strong>${esc(c.task)}</strong>${c.statutory ? ' <span class="chip">Statutory</span>' : ''}${c.scope ? `<span class="register__scope">${esc(c.scope)}</span>` : ''}${c.owner_name ? `<span class="register__scope">Looked after by ${esc(c.owner_name)}</span>` : ''}</td>
-          <td><span class="m-label" aria-hidden="true">Where: </span>${esc(checkWhere(c))}</td>
-          <td><span class="m-label" aria-hidden="true">How often: </span>${esc(everyText(c.every))}</td>
-          <td><span class="m-label" aria-hidden="true">Last done: </span>${c.last ? esc(dateText(c.last)) : '–'}</td>
-          <td><span class="m-label" aria-hidden="true">Next due: </span>${c.last ? esc(dateText(c.due)) : '–'}</td>
-          <td><span class="chip${tone ? ` chip--${tone}` : ''}">${label}</span>${job ? ` <a href="${jobLink(job)}">${esc(job.id)}</a>` : ''}</td>
-          <td class="register__acts">${manage ? `<button type="button" class="btn" data-act="mt-record" aria-label="Record ${esc(c.task)} as done">Record it</button><button type="button" class="btn" data-act="mt-edit" aria-label="Change ${esc(c.task)}">Change</button>` : ''}<button type="button" class="btn" data-act="mt-history" aria-label="History of ${esc(c.task)}">History${c.count ? ` (${c.count})` : ''}</button>${manage ? `<button type="button" class="btn btn--quiet-red" data-act="mt-remove" aria-label="Remove ${esc(c.task)}">Remove</button>` : ''}</td>
-        </tr>`; }).join('')}</tbody></table></div>` : '<div class="empty"><strong>Nothing here</strong>Every check is up to date.</div>'}
-    </section>
-    <section class="card" aria-labelledby="m-flush"><h2 id="m-flush">Outlets to flush</h2>
-      <p class="note">Flats where the water meter has seen no water drawn for ${m.settings.stagnation_days} days or more: water standing in the pipes is a legionella risk. ${m.settings.flush_jobs ? 'Each gets a job, which closes itself once water is drawn.' : 'Jobs for these are switched off in the settings below.'}</p>
-      ${m.flush.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Flat</th><th>Last water drawn</th><th>The flat</th><th>Job</th></tr></thead><tbody>
-        ${m.flush.map((x) => { const j = flushJob(x.flat); return `<tr><td><a href="#/flat/${encodeURIComponent(x.flat)}">Flat ${esc(x.flat)}</a></td><td><span class="m-label" aria-hidden="true">Last water drawn: </span>${esc(when(x.last_flow))} (${x.days} days)</td><td>${x.occupied ? 'Occupied' : 'Empty'}</td><td>${j ? `<a href="${jobLink(j)}">${esc(j.id)}</a>` : '–'}</td></tr>`; }).join('')}
-      </tbody></table></div>` : '<p class="note"><strong>None.</strong> Water has been drawn in every flat recently.</p>'}
-    </section>
-    <section class="card" aria-labelledby="m-bat"><h2 id="m-bat">Leak sensor batteries</h2>
-      ${m.batteries.length ? `<p class="note">Lowest first. ${low.length ? `${low.length} low: change ${low.length === 1 ? 'it' : 'them'} before the sensor stops reporting.` : 'None are low.'}</p>
-        <ul class="batteries">${m.batteries.slice(0, s.mbatAll ? undefined : 8).map((b) => `<li class="${b.critical ? 'red' : b.low ? 'amber' : ''}"><a href="#/flat/${encodeURIComponent(b.flat)}">Flat ${esc(b.flat)}</a><span class="battery" role="img" aria-label="${b.battery}%"><span class="battery__fill" data-pct="${b.battery}"></span></span><span>${b.battery}%</span></li>`).join('')}</ul>
-        ${m.batteries.length > 8 ? `<div class="actions"><button type="button" class="btn" data-act="mt-batteries">${s.mbatAll ? 'Show the lowest only' : `Show all ${m.batteries.length}`}</button></div>` : ''}`
-      : '<p class="note">No leak sensors are reporting their batteries yet.</p>'}
-    </section>
-    ${can('settings') ? `<section class="card settings-card" aria-labelledby="m-set"><h2 id="m-set">Maintenance settings</h2>
+  const tabs = `<div class="tabs" role="tablist" aria-label="Maintenance">${[['register', `Register · ${checks.length}`], ['flush', `Outlets to flush · ${m.flush.length}`], ['batteries', `Batteries · ${m.batteries.length}`]].map(([k, l]) => `<button type="button" role="tab" class="${k === tab ? 'is-on' : ''}" data-act="mt-tab" data-tab="${k}" aria-selected="${k === tab}">${esc(l)}</button>`).join('')}</div>`;
+  const chips = tab === 'register' ? `<div class="chips kit-push" role="group" aria-label="Show">${[['all', 'All', checks.length], ['todo', 'Needs doing', checks.filter((c) => c.status !== 'ok').length], ['statutory', 'Statutory', checks.filter((c) => c.statutory).length]]
+    .map(([k, label, c]) => `<button type="button" class="chip${s.mfilter === k ? ' is-on' : ''}" data-act="mt-filter" data-f="${k}" aria-pressed="${s.mfilter === k}">${label} <b>${c}</b></button>`).join('')}</div>` : '';
+  const pill = { overdue: 'urgent', soon: 'look', never: 'off', ok: 'ok' };
+  let card;
+  if (tab === 'register') {
+    const shown = checks.filter((c) => s.mfilter === 'all' || (s.mfilter === 'todo' ? c.status !== 'ok' : c.statutory));
+    card = `<section class="card" aria-labelledby="m-reg"><div class="card__head">${icoSq('calendar')}<h3 id="m-reg">The register<small>A check's job is raised by itself ${m.settings.remind_days} days before it's due; finishing the job records it here</small></h3></div>
+      <div class="card__body">${shown.length ? `<div class="table-wrap"><table class="table reg register"><thead><tr><th>Check</th><th>Where</th><th>How often</th><th>Last done</th><th>Next due</th><th class="status">Status</th><th class="acts"><span class="sr">Actions</span></th></tr></thead><tbody>
+        ${shown.map((c) => { const job = checkJob(c); const small = [c.statutory ? 'Statutory' : '', c.scope, c.owner_name ? `Looked after by ${c.owner_name}` : ''].filter(Boolean).join(' · '); return `<tr data-check="${esc(c.id)}">
+          <td><b>${esc(c.task)}</b>${small ? `<span class="t-small">${esc(small)}</span>` : ''}<span class="reg__links"><button type="button" class="linkbtn" data-act="mt-history" aria-label="History of ${esc(c.task)}">History${c.count ? ` (${c.count})` : ''}</button>${manage ? `<button type="button" class="linkbtn linkbtn--red" data-act="mt-remove" aria-label="Remove ${esc(c.task)}">Remove</button>` : ''}</span></td>
+          <td>${esc(checkWhere(c))}</td><td>${esc(everyText(c.every))}</td>
+          <td>${c.last ? esc(dateText(c.last)) : '–'}</td><td>${c.last ? esc(dateText(c.due)) : '–'}</td>
+          <td class="status"><span class="pill pill--${pill[c.status]}">${CHECK_STATUS[c.status][0]}</span>${job ? `<a class="t-small joblink" href="${jobLink(job)}">${esc(job.id)}</a>` : ''}</td>
+          <td class="acts">${manage ? `<button type="button" class="btn btn--secondary btn--sm" data-act="mt-record" aria-label="Record ${esc(c.task)} as done">Record it</button><button type="button" class="btn btn--quiet btn--sm" data-act="mt-edit" aria-label="Change ${esc(c.task)}">Change</button>` : ''}</td>
+        </tr>`; }).join('')}</tbody></table></div>` : '<div class="empty"><strong>Nothing here</strong><span>Every check is up to date.</span></div>'}</div></section>`;
+  } else if (tab === 'flush') {
+    card = `<section class="card" aria-labelledby="m-flush"><div class="card__head">${icoSq('drop')}<h3 id="m-flush">Outlets to flush<small>No water drawn for ${m.settings.stagnation_days} days or more: water standing in the pipes is a legionella risk. ${m.settings.flush_jobs ? 'Each gets a job, which closes itself once water is drawn.' : 'Jobs for these are switched off.'}</small></h3></div>
+      <div class="card__body">${m.flush.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Flat</th><th>Last water drawn</th><th>The flat</th><th class="status">Job</th></tr></thead><tbody>
+        ${m.flush.map((x) => { const j = flushJob(x.flat); return `<tr><td><a href="#/flat/${encodeURIComponent(x.flat)}">Flat ${esc(x.flat)}</a></td><td>${esc(when(x.last_flow))} (${x.days} days)</td><td>${x.occupied ? 'Occupied' : 'Empty'}</td><td class="status">${j ? `<a class="joblink" href="${jobLink(j)}">${esc(j.id)}</a>` : '–'}</td></tr>`; }).join('')}
+      </tbody></table></div>` : '<div class="empty"><strong>None</strong><span>Water has been drawn in every flat recently.</span></div>'}</div></section>`;
+  } else {
+    const shownB = m.batteries.slice(0, s.mbatAll ? undefined : 12);
+    card = `<section class="card" aria-labelledby="m-bat"><div class="card__head">${icoSq('bolt')}<h3 id="m-bat">Leak sensor batteries<small>Lowest first. ${low.length ? `${low.length} low: change ${low.length === 1 ? 'it' : 'them'} before the sensor stops reporting.` : 'None are low.'}</small></h3>${m.batteries.length > 12 ? `<button type="button" class="btn btn--quiet btn--sm" data-act="mt-batteries">${s.mbatAll ? 'Show the lowest only' : `Show all ${m.batteries.length}`}</button>` : ''}</div>
+      <div class="card__body">${m.batteries.length ? `<div class="list batteries">${shownB.map((b) => `<div class="row row--battery"><span class="pill pill--${b.critical ? 'urgent' : b.low ? 'look' : 'ok'}">${b.critical ? 'Change now' : b.low ? 'Low' : 'Fine'}</span><span class="row__main"><a href="#/flat/${encodeURIComponent(b.flat)}"><b>Flat ${esc(b.flat)}</b></a></span><span class="meter${b.critical ? '' : b.low ? ' meter--look' : ' meter--ok'} battery" role="img" aria-label="${b.battery}%"><i data-pct="${b.battery}"></i></span><b class="row__value">${b.battery}%</b></div>`).join('')}</div>`
+        : '<div class="empty"><span>No leak sensors are reporting their batteries yet.</span></div>'}</div></section>`;
+  }
+  const head = `<div class="toolbar--head"><a class="btn btn--secondary" href="/api/maintenance.csv" download>${ico('upload')}Download the register</a>${manage ? `<button type="button" class="btn btn--gold" data-act="mt-add">${ico('plus')}Add a check</button>` : ''}</div>`;
+  const sub = [statLate ? `${statLate} statutory check${statLate === 1 ? '' : 's'} overdue` : '', `${checks.length} checks in the register`, `reminders ${m.settings.remind_days} days before`].filter(Boolean).join(' · ');
+  $('page').innerHTML = `${head}<p class="lede page-sub">${esc(sub)}</p>${figures}<div class="kit-row mt-tools">${tabs}${chips}</div>${card}
+    <div class="banner">${ico('help')}<div><b>A starting point, not a rulebook</b>These are a suggested UK register. Change any line to match the building's own risk assessments, or add your own. Fire tests are recorded here only: fire safety is wired and run separately.</div></div>
+    ${can('settings') ? `<section class="card settings-card" aria-labelledby="m-set"><div class="card__head">${icoSq('sliders')}<h3 id="m-set">Maintenance settings<small>When jobs are raised by themselves</small></h3></div><div class="card__body">
       <label class="setting" for="mt-remind"><span class="setting__label">Raise a check's job this many days before it's due</span><span class="unit"><input id="mt-remind" type="number" min="0" max="90" step="1" value="${m.settings.remind_days}"><span>days</span></span></label>
       <label class="setting" for="mt-auto"><span class="setting__label">Raise jobs for checks coming due</span><input id="mt-auto" type="checkbox"${m.settings.auto_jobs ? ' checked' : ''}></label>
       <label class="setting" for="mt-stag"><span class="setting__label">Flush a flat's outlets after no water for</span><span class="unit"><input id="mt-stag" type="number" min="0.5" max="60" step="0.5" value="${m.settings.stagnation_days}"><span>days</span></span></label>
       <label class="setting" for="mt-flush"><span class="setting__label">Raise a job for each flat to flush</span><input id="mt-flush" type="checkbox"${m.settings.flush_jobs ? ' checked' : ''}></label>
-      <div class="actions"><button type="button" class="btn btn--gold" data-act="mt-settings">Save maintenance settings</button></div></section>` : ''}`;
-  for (const f of document.querySelectorAll('.battery__fill')) f.style.width = `${Math.max(0, Math.min(100, Number(f.dataset.pct)))}%`;
+      <div class="card__actions"><div class="kit-row"><button type="button" class="btn btn--secondary" data-act="mt-settings">Save maintenance settings</button></div></div></div></section>` : ''}`;
 }
 
 async function checkDialog(c) {
@@ -1703,6 +2366,7 @@ async function checkDialog(c) {
 async function maintenanceClick(act, el) {
   const row = el.closest('[data-check]');
   const c = row && s.m && s.m.checks.find((x) => x.id === row.dataset.check);
+  if (act === 'mt-tab') { s.mtab = el.dataset.tab; render(); return true; }
   if (act === 'mt-filter') { s.mfilter = el.dataset.f; render(); }
   else if (act === 'mt-batteries') { s.mbatAll = !s.mbatAll; render(); }
   else if (act === 'mt-add') await checkDialog(null);
@@ -1756,26 +2420,42 @@ async function staffPage() {
     s.staff = r;
   }
   if (route().page !== 'staff') return;
+  // The Staff page (docs/ui-kit/staff.html): figures, everyone, then what each role can do
   const st = s.staff;
   const owner = s.me.role === 'owner';
   const groups = [...new Set(st.rights.map((r) => r.group))];
-  $('page').innerHTML = `<p class="lede">Everyone has their own account. What they can do comes from their role; their floors limit where. Contractors only see the flats of the jobs they're given, between their dates.</p>
-    <div class="toolbar toolbar--head"><button type="button" class="btn btn--gold" data-act="staff-add">${ico('plus')}Add someone</button></div>
-    <div class="table-wrap"><table class="table staff-table"><thead><tr><th scope="col">Name</th><th scope="col">Role</th><th scope="col">Floors</th><th scope="col">Access</th><th scope="col">Last signed in</th><th scope="col"><span class="sr">Change</span></th></tr></thead><tbody>
+  const active = st.people.filter((p) => p.status === 'active');
+  const week = now().getTime() / 1000 - 7 * 86400;
+  const recent = active.filter((p) => p.last && p.last >= week).length;
+  const phones = Object.keys(st.phones || {}).length;
+  const contractors = active.filter((p) => p.role === 'contractor');
+  const companies = new Set(contractors.map((p) => p.company || p.name)).size;
+  const off = st.people.filter((p) => p.status !== 'active');
+  const openJobs = s.j ? s.j.jobs.filter((j) => !CLOSED.has(j.status) && contractors.some((c) => c.email === j.assignee)).length : null;
+  const stat = (label, icon, tone, value, unit, meter, left, extra = '') => `<div class="stat${extra}"><div class="stat__top">${esc(label)}${icoSq(icon, tone)}</div><div class="stat__value">${esc(value)}<small>${esc(unit)}</small></div><div class="meter${meter[1] ? ` meter--${meter[1]}` : ''}"><i data-pct="${meter[0]}"></i></div><div class="stat__sub"><span>${esc(left)}</span><span></span></div></div>`;
+  const figures = `<div class="figures">
+    ${stat('Staff', 'users', '', active.length, active.length === 1 ? 'person' : 'people', [100, 'ok'], `${recent} signed in this week`, ' stat--dark')}
+    ${stat('Phones for alerts', 'phone', phones ? 'green' : 'amber', phones, phones === 1 ? 'phone' : 'phones', [phones ? 100 : 0, phones ? 'ok' : 'look'], phones ? 'Signed in to the facilities NUC' : 'Set up in Settings › Phone alerts')}
+    ${stat('Contractors', 'wrench', '', companies, companies === 1 ? 'company' : 'companies', [active.length ? Math.round(contractors.length / active.length * 100) : 0, ''], openJobs == null ? `${contractors.length} account${contractors.length === 1 ? '' : 's'}` : `${openJobs} open job${openJobs === 1 ? '' : 's'}`)}
+    ${stat('Switched off or ended', 'lock', off.length ? 'amber' : 'green', off.length, off.length === 1 ? 'account' : 'accounts', [st.people.length ? Math.round(off.length / st.people.length * 100) : 0, 'look'], off.length ? 'They can\'t sign in' : 'Everyone can sign in')}
+  </div>`;
+  const rolePill = (p) => `<span class="pill pill--${p.role === 'owner' ? 'off' : p.role === 'manager' ? 'gold' : p.role === 'contractor' ? 'info' : 'ok'}">${esc(p.role_label)}</span>`;
+  const people = `<section class="card" aria-labelledby="st-all"><div class="card__head">${icoSq('users')}<h3 id="st-all">Everyone<small>Roles and floors are enforced by the building, not just hidden; contractors see only their jobs' flats, between their dates</small></h3></div>
+    <div class="card__body"><div class="table-wrap"><table class="table st staff-table"><thead><tr><th scope="col">Name</th><th scope="col" class="role">Role</th><th scope="col">Floors</th><th scope="col">Access</th><th scope="col">Last signed in</th><th scope="col" class="acts"><span class="sr">Change</span></th></tr></thead><tbody>
       ${st.people.map((p) => `<tr class="${p.status !== 'active' ? 'is-off' : ''}">
-        <td><div class="person"><span class="avatar avatar--sm" aria-hidden="true">${esc(initials(p.name))}</span><div><span class="person__name">${esc(p.name)}</span>${p.company ? ` · ${esc(p.company)}` : ''}<span class="person__sub">${esc(p.email)}</span></div></div></td>
-        <td>${esc(p.role_label)}</td><td>${esc(scopeText(p.scope))}</td>
-        <td>${esc(accessText(p))}${p.access && p.status === 'active' ? `<div class="muted small">${esc(p.access)}</div>` : ''}</td>
+        <td><div class="who"><span class="avatar" aria-hidden="true">${esc(initials(p.name))}</span><div><b>${esc(p.name)}${p.company ? ` · ${esc(p.company)}` : ''}</b><small>${esc(p.email)}</small></div></div></td>
+        <td class="role">${rolePill(p)}</td><td>${esc(scopeText(p.scope))}</td>
+        <td>${esc(accessText(p))}${p.access && p.status === 'active' ? `<div class="t-small">${esc(p.access)}</div>` : ''}</td>
         <td>${p.last ? esc(when(p.last)) : 'Never'}</td>
-        <td>${canChange(p) ? `<button type="button" class="link" data-act="staff-edit" data-email="${esc(p.email)}" aria-label="Change ${esc(p.name)}'s account">Change</button>` : p.email === s.me.email ? '<span class="muted small">You</span>' : ''}</td></tr>`).join('')}
+        <td class="acts">${canChange(p) ? `<button type="button" class="btn btn--quiet btn--sm" data-act="staff-edit" data-email="${esc(p.email)}" aria-label="Change ${esc(p.name)}'s account">Change</button>` : p.email === s.me.email ? '<span class="t-small">You</span>' : ''}</td></tr>`).join('')}
+    </tbody></table></div></div></section>`;
+  const roles = `<section class="card roles-card" aria-labelledby="s-roles"><div class="card__head">${icoSq('key')}<h3 id="s-roles">What each role can do<small>${owner ? 'Tick what each role can do. Luxeia\'s own role always has everything.' : 'Only Luxeia can change these.'}</small></h3></div>
+    <div class="card__body"><div class="table-wrap"><table class="table rights matrix"><thead><tr><th scope="col">Can</th>${st.roles.map((r) => `<th scope="col">${esc(r.label)}</th>`).join('')}</tr></thead><tbody>
+      ${groups.map((g) => `<tr class="matrix__group"><th colspan="${st.roles.length + 1}" scope="colgroup">${esc(g)}</th></tr>${st.rights.filter((x) => x.group === g).map((x) => `<tr><td>${esc(x.label)}</td>${st.roles.map((r) => `<td class="matrix__cell">${owner && !r.fixed ? `<input type="checkbox" data-role="${r.key}" data-right="${x.key}" aria-label="${esc(r.label)}: ${esc(x.label)}"${r.rights.includes(x.key) ? ' checked' : ''}>` : `<input type="checkbox" class="sr" data-role="${r.key}" data-right="${x.key}" aria-label="${esc(r.label)}: ${esc(x.label)}"${r.rights.includes(x.key) ? ' checked' : ''} disabled><span class="${r.rights.includes(x.key) ? 'yes' : 'no'}" aria-hidden="true">${r.rights.includes(x.key) ? '✓' : '—'}</span>`}</td>`).join('')}</tr>`).join('')}`).join('')}
     </tbody></table></div>
-    <section class="card settings-card roles-card" aria-labelledby="s-roles"><h2 id="s-roles">What each role can do</h2>
-      <p class="note">${owner ? 'Tick what each role can do. Luxeia\'s own role always has everything.' : 'Only Luxeia can change these.'}</p>
-      <div class="table-wrap"><table class="table matrix"><thead><tr><th scope="col">Can</th>${st.roles.map((r) => `<th scope="col">${esc(r.label)}</th>`).join('')}</tr></thead><tbody>
-        ${groups.map((g) => `<tr class="matrix__group"><th colspan="${st.roles.length + 1}" scope="colgroup">${esc(g)}</th></tr>${st.rights.filter((x) => x.group === g).map((x) => `<tr><td>${esc(x.label)}</td>${st.roles.map((r) => `<td class="matrix__cell"><input type="checkbox" data-role="${r.key}" data-right="${x.key}" aria-label="${esc(r.label)}: ${esc(x.label)}"${r.rights.includes(x.key) ? ' checked' : ''}${!owner || r.fixed ? ' disabled' : ''}></td>`).join('')}</tr>`).join('')}`).join('')}
-      </tbody></table></div>
-      ${owner ? '<div class="actions"><button type="button" class="btn btn--gold" data-act="roles-save">Save what each role can do</button></div>' : ''}
-    </section>`;
+    ${owner ? '<div class="card__actions"><div class="kit-row"><button type="button" class="btn btn--secondary" data-act="roles-save">Save what each role can do</button></div></div>' : ''}</div></section>`;
+  const head = `<div class="toolbar--head"><button type="button" class="btn btn--gold" data-act="staff-add">${ico('plus')}Add someone</button></div>`;
+  $('page').innerHTML = `${head}<p class="lede page-sub">Who can use the facilities app, what they can do, and which floors they see.</p>${figures}${people}${roles}`;
 }
 
 function floorsField(scope) {
@@ -1872,9 +2552,16 @@ function jobsSettingsCard() {
 }
 
 async function jobsClick(act, el) {
-  const id = route().id;
+  const id = route().page === 'job' ? route().id : s.jsel;
   const j = s.j && s.j.jobs.find((x) => x.id === id);
-  if (act === 'jobs-filter') { s.jfilter = el.dataset.f; render(); return true; }
+  if (act === 'jobs-filter') { s.jfilter = el.dataset.f; if (route().page === 'job') location.hash = '#/jobs'; else render(); return true; }
+  if (act === 'jobs-view') { s.jview = el.dataset.v; if (route().page === 'job') location.hash = '#/jobs'; else render(); return true; }
+  if (act === 'job-pick') {
+    s.jsel = el.dataset.id;
+    if (route().page === 'job') location.hash = `#/job/${encodeURIComponent(el.dataset.id)}`; else render();
+    if (matchMedia('(max-width: 1000px)').matches) setTimeout(() => { const d = document.querySelector('.job-detail'); if (d) d.scrollIntoView({ block: 'start' }); }, 80);
+    return true;
+  }
   if (act === 'job-new') { await jobDialog(null, { where: el.dataset.where }); return true; }
   if (act === 'job-from-alert') {
     const a = s.b.alerts.find((x) => x.key === el.dataset.key);
@@ -1946,14 +2633,37 @@ document.addEventListener('click', async (e) => {
   if (act.startsWith('report-') && reportsClick(act, el)) return;
   if (await jobsClick(act, el)) return;
   if (act.startsWith('mt-') && await maintenanceClick(act, el)) return;
-  if (act.startsWith('t-') && await tenanciesClick(act)) return;
+  if (act.startsWith('t-') && await tenanciesClick(act, el)) return;
   if (act.startsWith('msg-') && await messagesClick(act, el)) return;
   if (act.startsWith('cm-') && await commissionClick(act, el)) return;
   if (act.startsWith('pol-') && act !== 'pol-toggle' && await policiesClick(act, el)) return;
+  if (act === 'al-pick') { s.alertSel = el.dataset.key; render();
+    if (matchMedia('(max-width: 1000px)').matches) { const d = document.querySelector('.alert-detail'); if (d) d.scrollIntoView({ block: 'start' }); }
+    return; }
+  if (act === 'al-level') { s.alertLevel = el.dataset.level; render(); return; }
+  if (act === 'al-floor') { s.alertFloor = el.dataset.floor; render(); return; }
+  if (act === 'dev-pick') { s.devPick = { ...(s.devPick || {}), [route().id]: el.dataset.mac }; render();
+    // On a phone the detail is below the list: take them to it
+    if (matchMedia('(max-width: 1000px)').matches) { const d = document.querySelector('.card--detail'); if (d) d.scrollIntoView({ block: 'start' }); }
+    return; }
+  if (act === 'dev-tab') { s.devTab = el.dataset.f; render(); return; }
+  if (act === 'hist-kind') { s.histKind = el.dataset.k; render(); return; }
+  if (act === 'hist-who') { s.histWho = el.dataset.w; render(); return; }
+  if (act === 'hist-days') { s.histDays = Number(el.dataset.d); render(); return; }
+  if (act === 'plan-floor') { s.plan_floor = el.dataset.floor; render(); return; }
+  if (act === 'live-by') { s.live_by = el.dataset.by; render(); return; }
   if (act === 'dev-filter') { s.devf = el.dataset.f; render(); return; }
+  if (act === 'dev-floor') { s.devFloor = el.dataset.floor; render(); return; }
+  if (act === 'devp-pick') { s.devSel = el.dataset.key; render();
+    if (matchMedia('(max-width: 1000px)').matches) { const d = document.querySelector('.dev-detail'); if (d) d.scrollIntoView({ block: 'start' }); }
+    return; }
   if (act === 'sup-send') { await supportSend(); return; }
   if (act === 'sup-retry') { await supportSend(el.dataset.id); return; }
   if (act === 'log-clear') { s.logf = {}; s.logLoaded = false; render(); return; }
+  if (act === 'log-who' || act === 'log-days' || act === 'log-floor') {
+    const k = { 'log-who': 'who', 'log-days': 'days', 'log-floor': 'floor' }[act];
+    s.logf = { ...(s.logf || {}), [k]: el.dataset[k] }; s.logLoaded = false; render(); return;
+  }
   if (await alertsClick(act, el)) return;
   if (act === 'floor-mm') {
     const f = s.b.floors.find((x) => x.id === el.dataset.floor);
@@ -2135,6 +2845,14 @@ document.addEventListener('click', async (e) => {
     // A rapid air change (heat, odours, fumes) for a while: it stops by itself
     const r = await command(fid, 'ventilation.purge', { minutes: st.ventilation.purge_minutes || 20 }, `${fid}:air`);
     if (r.ok) toast(`Purging flat ${fid}'s air for ${st.ventilation.purge_minutes || 20} minutes. It stops by itself.`);
+  } else if (act === 'away-start') {
+    const v = await ask({ title: `Going away for flat ${fid}`, ok: 'Start going away', fields: [
+      { html: '<p class="note">The building keeps the heating low and the towel rail and lights off, and warms the flat the day before they\'re back. The tenant can end it from their screen.</p>' },
+      { name: 'back', label: 'Back on', type: 'date', value: '' }],
+      check: (x) => (!x.back ? 'Give the day they\'re back.' : x.back <= todayISO() ? 'Give a day after today.' : '') });
+    if (!v) return;
+    const r = await command(fid, 'away.start', { back: v.back, reason: 'Started from the facilities app' }, `${fid}:away`);
+    if (r.ok) toast(`Flat ${fid} is away until ${dateText(v.back)}.`);
   } else if (act === 'away-end') {
     const r = await command(fid, 'away.end', { reason: 'Ended from the facilities app' }, `${fid}:away`);
     if (r.ok) toast(`Going away ended for flat ${fid}: its usual settings are back.`);
@@ -2153,7 +2871,7 @@ document.addEventListener('click', async (e) => {
     const t = act === 'tenancy-edit' ? s.b.tenancies.find((x) => x.id === el.dataset.id) : null;
     const flats = s.b.floors.flatMap((f) => f.flats);
     const fields = [
-      { name: 'flat', label: 'Flat', options: flats.map((f) => ({ value: f, label: `Flat ${f}` })), value: t ? t.flat : flats[0] },
+      { name: 'flat', label: 'Flat', options: flats.map((f) => ({ value: f, label: `Flat ${f}` })), value: t ? t.flat : (el.dataset.flat || flats[0]) },
       { name: 'ref', label: "Reference (Incresco's, not the tenant's name)", value: t ? t.ref : '' },
       { name: 'start', label: 'From', type: 'date', value: t ? t.start : todayISO() },
       { name: 'end', label: 'To', type: 'date', value: t ? t.end : '' },
@@ -2212,7 +2930,7 @@ function signedIn(me) {
   $('signin').hidden = true;
   $('first').hidden = true;
   $('shell').hidden = false;
-  if (!location.hash) location.replace(can('view') ? '#/alerts' : '#/jobs');
+  if (!location.hash) location.replace(can('view') ? '#/flats' : '#/jobs');
   connect();
   render();
   if (me.must_change) changePassword(true);
@@ -2265,7 +2983,7 @@ $('find').addEventListener('submit', (e) => {
   e.preventDefault();
   const q = $('find-q').value.trim();
   if (!q || !s.b) return;
-  const flat = Object.keys(s.b.flats).concat(...s.b.floors.map((f) => f.flats)).find((f) => f.toLowerCase() === q.toLowerCase().replace(/^flat\s*/, ''));
+  const flat = Object.keys(s.b.flats).concat(...s.b.floors.map((f) => f.flats)).find((f) => { const w = q.toLowerCase().replace(/^flat\s*/, ''); return f.toLowerCase() === w || f.replace(/[.-]/g, '') === w; });
   const num = (q.match(/^(?:job[-\s]*)?(\d{1,6})$/i) || [])[1];
   const job = s.j && num ? s.j.jobs.find((j) => Number(j.id.replace(/\D/g, '')) === Number(num)) : null;
   if (flat) location.hash = `#/flat/${encodeURIComponent(flat)}`;

@@ -152,6 +152,7 @@ class Notifier:
         self.rules = rules_with_defaults(rules)
         self.options = {**DEFAULT_OPTIONS, **(options or {})}
         self.active: dict[str, dict] = {}  # alert key → {"alert", "since", "sent": {phone: at}, "on_it": name|None}
+        self.cleared: list[dict] = []  # recent alerts that went away: {"at", "told", "on_it"} (the Alerts page's figure)
 
     def recipients(self, rule: dict, phones: list[str]) -> list[str]:
         return list(phones) if "all" in rule["phones"] else [p for p in rule["phones"] if p in phones]
@@ -165,6 +166,8 @@ class Notifier:
         for key in list(self.active):
             if key not in current:
                 st = self.active.pop(key)
+                self.cleared = [*self.cleared[-499:], {"at": now, "told": bool(st["sent"]), "on_it": bool(st["on_it"]),
+                                                          "floor": str(st["alert"].get("floor") or "")}]
                 if st["sent"] and self.options["when_resolved"] != "nothing":
                     for phone in st["sent"]:
                         if self.options["when_resolved"] == "remove":
@@ -192,6 +195,7 @@ class Notifier:
                 last = st["sent"].get(phone)
                 if last is None or (rule["repeat"] and now - last >= rule["repeat"] * 60):
                     st["sent"][phone] = now
+                    st.setdefault("told", now)
                     out.append(self._message(phone, st, title_of(a), a.get("do", ""), critical=rule["critical"], ask=True,
                                              reminder=last is not None))
         return out
@@ -239,6 +243,29 @@ class Notifier:
         if not self.options["tell_others_when_on_it"]:
             return []
         return [self._message(p, st, title_of(st["alert"]), f"{who} is dealing with it.", critical=False, ask=False) for p in st["sent"]]
+
+    def fixed_by_itself(self, since: float, floors: set[str] | None = None) -> dict:
+        """Alerts that went away with nobody on them, since a time (the start of today), on the floors
+        given (all if None): how many, how many before any phone was told, and the last. Kept since
+        the controller started."""
+        mine = [c for c in self.cleared if c["at"] >= since and not c["on_it"] and (floors is None or c.get("floor") in floors)]
+        return {"count": len(mine), "untold": sum(1 for c in mine if not c["told"]), "last": mine[-1]["at"] if mine else None}
+
+    def plan(self, key: str, alert: dict) -> dict:
+        """What has happened and what will, for the Alerts page's "Who's been told": when phones were
+        first told, how many, and when more phones, Luxeia and acting by itself come if nobody is on
+        it (from when it was raised, or stopped being snoozed or muted). Nothing about which phones."""
+        rule = self.rules.get(alert.get("id"), OFF)
+        st = self.active.get(key) or {}
+        start = max(st.get("raised", st.get("since") or alert.get("since") or 0), st.get("esc_from", 0))
+        out = {"send": bool(rule.get("send")), "told": st.get("told"), "phones": len(st.get("sent") or {}),
+               "delay": rule.get("delay", 0), "repeat": rule.get("repeat", 0)}
+        for f in ("escalate", "luxeia", "auto"):
+            mins = rule.get(f) or 0
+            if f == "auto" and (alert.get("id") not in AUTO_ACTIONS or not alert.get("flat")):
+                mins = 0
+            out[f] = start + mins * 60 if mins and start else None
+        return out
 
     def view(self) -> list[dict]:
         return [{"key": k, "on_it": st["on_it"], "sent_to": sorted(st["sent"]), **{f: st.get(f) for f in ("escalated", "luxeia", "auto") if st.get(f)}}

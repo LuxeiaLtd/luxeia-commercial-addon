@@ -15,6 +15,14 @@ const hrs = (v) => (v == null ? '–' : `${nf(v, v < 10 && v % 1 ? 1 : 0)} h`);
 const deg = (v) => (v == null ? '–' : `${nf(v, 1)}°`);
 const mins = (m) => (m == null ? '–' : m < 1 ? 'under a minute' : m < 90 ? `${nf(m)} min` : `${nf(m / 60, 1)} h`);
 
+// The page's icons and the kit's icon square (as app.js draws them)
+const ico = (name) => `<svg class="ico" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+const icoSq = (name, tone = '') => `<span class="ico-sq${tone ? ` ico-sq--${tone}` : ''}" aria-hidden="true">${ico(name)}</span>`;
+const ICONS = [[/electric|kwh|baseload|appliance|went on|use/i, 'bolt'], [/water|litre|leak/i, 'drop'], [/cost|£|money|avoidable/i, 'pound'], [/carbon/i, 'wind'],
+  [/occup|let|empty|flat-days/i, 'key'], [/alert|“i|acted|action/i, 'bell'], [/comfort|temperature|warm|cold|damp|humid|co₂|air/i, 'thermo'],
+  [/heating|radiator/i, 'thermo'], [/floor/i, 'layers'], [/stands out|found/i, 'alert'], [/flat/i, 'home']];
+const iconFor = (title) => (ICONS.find(([re]) => re.test(title)) || [null, 'chart'])[1];
+
 const TABS = [
   ['overview', 'Overview'], ['energy', 'Electricity'], ['water', 'Water'], ['comfort', 'Comfort'],
   ['occupancy', 'Heating and occupancy'], ['operations', 'Alerts and actions'],
@@ -88,29 +96,29 @@ function draw() {
   const preset = PRESETS.find(([p]) => { const [x, y] = presetRange(p, ctx.today()); return x === a && y === b; });
   const q = `from=${a}&to=${b}`;
   const head = `<div class="reports-bar">
-      <div class="seg" role="group" aria-label="Which days">
-        ${PRESETS.map(([p, label]) => `<button type="button" class="seg__btn" data-act="report-preset" data-preset="${p}" aria-pressed="${preset && preset[0] === p}">${label}</button>`).join('')}
+      <div class="view-by" role="group" aria-label="Which days">
+        ${PRESETS.map(([p, label]) => `<button type="button" class="seg__btn${preset && preset[0] === p ? ' is-on' : ''}" data-act="report-preset" data-preset="${p}" aria-pressed="${preset && preset[0] === p}">${label}</button>`).join('')}
       </div>
       <form class="reports-custom" id="report-custom">
         <label><span class="sr">From</span><input type="date" name="from" value="${a}" max="${ctx.today()}" aria-label="From"></label>
         <span aria-hidden="true">to</span>
         <label><span class="sr">To</span><input type="date" name="to" value="${b}" max="${ctx.today()}" aria-label="To"></label>
-        <button type="submit" class="btn">Show</button>
+        <button type="submit" class="btn btn--secondary btn--sm">Show</button>
       </form>
       <div class="reports-out">
-        <details class="menu"><summary class="btn">Download</summary>
+        <details class="menu"><summary class="btn btn--secondary">${ico('upload')}Download every figure</summary>
           <div class="menu__list">
             <a href="/api/reports/flats.csv?${q}" download aria-label="Download every flat as a spreadsheet">Every flat (spreadsheet)</a>
             <a href="/api/reports/periods.csv?${q}" download aria-label="Download every flat by ${r.data && r.data.range.period === 'hour' ? 'hour' : 'day'} as a spreadsheet">Every flat, ${r.data && r.data.range.period === 'hour' ? 'hour' : 'day'} by ${r.data && r.data.range.period === 'hour' ? 'hour' : 'day'} (spreadsheet)</a>
             <a href="/api/reports/alerts.csv?${q}" download aria-label="Download every alert as a spreadsheet">Every alert (spreadsheet)</a>
           </div>
         </details>
-        <button type="button" class="btn" data-act="report-print">Print or save as PDF</button>
+        <button type="button" class="btn btn--secondary" data-act="report-print">Print or save as PDF</button>
       </div>
     </div>
-    <p class="lede reports-range"><strong>${esc(rangeText(a, b))}</strong>${r.data ? ` · ${esc(ctx.buildingName())}${r.data.range.period === 'hour' ? ' · by the hour' : ''}` : ''}</p>
+    <p class="lede page-sub reports-range"><strong>${esc(rangeText(a, b))}</strong>${r.data ? ` · ${esc(ctx.buildingName())}${r.data.range.period === 'hour' ? ' · by the hour' : ''}` : ''}</p>
     <div class="tabs" role="tablist" aria-label="Report">
-      ${TABS.map(([k, label]) => `<button type="button" role="tab" id="tab-${k}" class="tab" aria-selected="${r.tab === k}" aria-controls="report-body" data-act="report-tab" data-tab="${k}">${label}</button>`).join('')}
+      ${TABS.map(([k, label]) => `<button type="button" role="tab" id="tab-${k}" class="tab${r.tab === k ? ' is-on' : ''}" aria-selected="${r.tab === k}" aria-controls="report-body" data-act="report-tab" data-tab="${k}">${label}</button>`).join('')}
     </div>`;
   let body;
   if (r.loading) body = '<div class="card empty" role="status"><strong>Working out the report…</strong>Every floor is adding up its figures. A long period can take a few seconds.</div>';
@@ -123,7 +131,8 @@ function draw() {
 
 // --- pieces ------------------------------------------------------------------------
 function tile(label, value, sub = '', tone = '') {
-  return `<div class="tile${tone ? ` tile--${tone}` : ''}"><span class="tile__label">${esc(label)}</span><strong class="tile__value">${value}</strong>${sub ? `<span class="tile__sub">${sub}</span>` : ''}</div>`;
+  const t = { bad: 'red', warn: 'amber', good: 'green' }[tone] || '';
+  return `<div class="stat tile${tone === 'bad' ? ' stat--urgent' : ''}"><div class="stat__top"><span class="rp-label">${esc(label)}</span>${icoSq(iconFor(label), t)}</div><strong class="stat__value tile__value">${value}</strong>${sub ? `<div class="stat__sub tile__sub"><span>${sub}</span></div>` : ''}</div>`;
 }
 function change(v, upIsBad = true) {
   if (v == null) return 'no earlier figures to compare';
@@ -141,11 +150,12 @@ function flagChips(row, kinds) {
 function findings(d) {
   return `<ul class="findings">${d.findings.map((f) => {
     const [label, cls] = LEVELS[f.level] || LEVELS.info;
-    return `<li class="finding ${cls}"><span class="finding__level">${label}</span><span>${esc(f.text)}${f.flats ? ` ${f.flats.slice(0, 4).map((x) => `<a href="#/flat/${encodeURIComponent(x)}">Open ${esc(x)}</a>`).join(' ')}` : ''}</span></li>`;
+    const pill = { bad: 'urgent', warn: 'look', good: 'ok', info: 'info' }[f.level] || 'info';
+    return `<li class="rp-find finding ${cls}"><span class="pill pill--${pill} finding__level">${label}</span><span>${esc(f.text)}${f.flats ? ` ${f.flats.slice(0, 4).map((x) => `<a href="#/flat/${encodeURIComponent(x)}">Open ${esc(x)}</a>`).join(' ')}` : ''}</span></li>`;
   }).join('')}</ul>`;
 }
 function card(title, inner, extra = '') {
-  return `<section class="card report-card${extra}"><h2>${esc(title)}</h2>${inner}</section>`;
+  return `<section class="card report-card${extra}"><div class="card__head">${icoSq(iconFor(title), /stands out/i.test(title) ? 'amber' : '')}<h3>${esc(title)}</h3></div><div class="card__body">${inner}</div></section>`;
 }
 
 // A sortable table. cols: [label, key, format, {num}]
@@ -168,7 +178,7 @@ function table(id, rows, cols, defaultSort) {
       return `<th scope="col" class="${o.num ? 'num' : ''}" aria-sort="${aria}"><button type="button" class="th-sort" data-act="report-sort" data-table="${id}" data-col="${i}">${esc(label)}${cur ? (dir === 'desc' ? ' ↓' : ' ↑') : ''}</button></th>`;
     }).join('')}</tr></thead>
     <tbody>${(all ? sorted : sorted.slice(0, SHOWN)).map((row) => `<tr>${cols.map(([label, k, f, o = {}]) => `<td class="${o.num ? 'num' : ''}" data-label="${esc(label)}">${f ? f(row) : esc(row[k])}</td>`).join('')}</tr>`).join('')}</tbody>
-  </table></div>${all ? '' : `<p class="more"><button type="button" class="btn" data-act="report-more" data-table="${id}">Show all ${rows.length}</button> <span class="muted">Showing the first ${SHOWN}, ${typeof key === 'function' ? 'most to look at first' : `${esc(cols.find((c) => c[1] === key)?.[0] || '')}${dir === 'desc' ? ' highest first' : ' lowest first'}`}. Sort by any column.</span></p>`}`;
+  </table></div>${all ? '' : `<p class="more"><button type="button" class="btn btn--secondary btn--sm" data-act="report-more" data-table="${id}">Show all ${rows.length}</button> <span class="muted">Showing the first ${SHOWN}, ${typeof key === 'function' ? 'most to look at first' : `${esc(cols.find((c) => c[1] === key)?.[0] || '')}${dir === 'desc' ? ' highest first' : ' lowest first'}`}. Sort by any column.</span></p>`}`;
 }
 
 // --- charts --------------------------------------------------------------------------
@@ -299,7 +309,7 @@ function energySeries(d) {
 function overview(d, ctx) {
   const t = d.totals, o = d.occupancy, ops = d.operations;
   return `${missing(d)}
-    <div class="tiles">
+    <div class="tiles rp-figures">
       ${tile('Electricity', kwh(t.kwh), change(t.energy_change))}
       ${tile('Water', litres(t.litres), change(t.water_change))}
       ${tile('Cost', money(t.cost_total), `${money(t.cost)} electricity · ${money(t.water_cost)} water`)}
@@ -318,7 +328,7 @@ function energy(d, ctx) {
   const t = d.totals;
   const apps = Object.entries(t.appliances || {});
   return `${missing(d)}
-    <div class="tiles">
+    <div class="tiles rp-figures">
       ${tile('Electricity used', kwh(t.kwh), change(t.energy_change))}
       ${tile('Cost', money(t.cost), `at ${nf(d.settings.electricity_price, 2)}p a kWh`)}
       ${tile('Carbon', kg(t.carbon_kg), `CO₂e at ${d.settings.electricity_carbon} kg a kWh`)}
@@ -356,7 +366,7 @@ const WATER_LOOK = (x) => -(x.flags.filter((f) => f.kind.startsWith('water')).re
 function water(d, ctx) {
   const t = d.totals;
   return `${missing(d)}
-    <div class="tiles">
+    <div class="tiles rp-figures">
       ${tile('Water used', litres(t.litres), change(t.water_change))}
       ${tile('Cost', money(t.water_cost), `at £${nf(d.settings.water_price, 2)} a m³ with sewerage`)}
       ${tile('Carbon', kg(t.water_carbon_kg), 'CO₂e, supply and treatment')}
@@ -384,7 +394,7 @@ function water(d, ctx) {
 function comfort(d, ctx) {
   const t = d.totals, s = d.settings, l = d.limits;
   return `${missing(d)}
-    <div class="tiles">
+    <div class="tiles rp-figures">
       ${tile('Average temperature', deg(t.temp_mean), 'across every flat')}
       ${tile('Cold hours', hrs(t.cold_hours), `below ${l.too_cold}° while occupied`, t.cold_hours ? 'bad' : '')}
       ${tile('Overheating hours', hrs(t.hot_hours), `above ${s.overheat}° while occupied`, t.hot_hours ? 'warn' : '')}
@@ -412,7 +422,7 @@ function comfort(d, ctx) {
 function occupancy(d, ctx) {
   const t = d.totals, o = d.occupancy;
   return `${missing(d)}
-    <div class="tiles">
+    <div class="tiles rp-figures">
       ${tile('Occupancy', pct(o.rate), `${nf(o.occupied_days)} of ${nf(o.flat_days)} flat-days let`)}
       ${tile('Tenancies', `${nf(o.starts)} started`, `${nf(o.ends)} ended`)}
       ${tile('Empty all period', nf(o.empty_all_period.length), o.empty_all_period.length ? `flats ${o.empty_all_period.map(esc).join(', ')}` : 'every flat let')}
@@ -438,7 +448,7 @@ function occupancy(d, ctx) {
 function operations(d, ctx) {
   const ops = d.operations;
   return `${missing(d)}
-    <div class="tiles">
+    <div class="tiles rp-figures">
       ${tile('Alerts', nf(ops.alerts), `${nf(ops.red)} needed someone at once`, ops.red ? 'bad' : '')}
       ${tile('Time to “I’m on it”', mins(ops.ack_median_min), ops.acked ? `median of ${nf(ops.acked)}; 9 in 10 within ${mins(ops.ack_p90_min)}` : 'nobody tapped it yet')}
       ${tile('Leaks', nf(ops.leaks), 'water turned off by the system', ops.leaks ? 'bad' : '')}

@@ -205,6 +205,22 @@ def device_type(device: dict, ents: list[dict], states: dict, heating: str = "cl
     return t
 
 
+def _towel_rail(name: str, ents: list[dict], states: dict) -> bool:
+    """A heater that warms a towel rail: called one in Home Assistant, or its range starts above
+    anything a room is kept at (Studio 07's: 30 to 70°; no room heater's range starts above 25°)."""
+    if re.search(r"towel", name, re.I):
+        return True
+    for e in ents:
+        eid = str(e.get("entity_id") or "")
+        if eid.startswith("climate."):
+            try:
+                if float(((states.get(eid) or {}).get("attributes") or {}).get("min_temp")) > 25:
+                    return True
+            except (TypeError, ValueError):
+                pass
+    return False
+
+
 def _ip(device: dict) -> str:
     m = re.match(r"https?://\[?([0-9A-Fa-f:.]+)\]?", str(device.get("configuration_url") or ""))
     return m.group(1) if m else ""
@@ -329,6 +345,8 @@ def find(floor: str, areas: list[dict], devices: list[dict], entities: list[dict
             extra = {"ha_id": d["id"], "model": str(d.get("model") or ""), "ha_name": name}
             if role == "appliance":
                 extra["appliance"] = _appliance(d, fid, found.areas[fid], list(template.get("appliances") or []))
+            if role == "heating" and _towel_rail(name, ents, states):
+                extra["label"] = "Towel rail"   # named for what it is, not "Radiator" (docs/flat-rules.md › Towel rails)
             if t == "shelly_pro_4pm":
                 names = _light_names(ents, d, lights)
                 hidden = spare_channels(ents, d)

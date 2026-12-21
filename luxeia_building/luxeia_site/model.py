@@ -180,6 +180,8 @@ class Device:
         }.get(self.role)
         if self.role == "appliance":
             label = str(self.extra.get("appliance", "Appliance")).replace("_", " ").capitalize()
+        if self.extra.get("label"):  # a second device of a kind, named for what it is ("Towel rail")
+            label = str(self.extra["label"])
         return f"{self.flat} {label}"
 
 
@@ -369,7 +371,8 @@ def building_from_dict(building: dict, template: dict | None, flats: list | None
         for role in ("lights", "ventilation", "leak", "water", "heating", "environment"):
             if cfg["heating"] == "relay" and role == "heating":
                 role = "heating_relay"
-            n = sum(1 for d in devices if d.role == role)
+            # Kinds a flat can have several of (heaters, towel rails, lights) aren't limited, as in areas.py
+            n = sum(1 for d in devices if d.role == role and not DEVICE_TYPES[d.type].get("many"))
             if n > 1:
                 problems.append(f"flats.yaml: {where} has {n} {role} devices; one is expected")
         appliances = [d.extra.get("appliance") for d in devices if d.role == "appliance"]

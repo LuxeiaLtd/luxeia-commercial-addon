@@ -157,7 +157,7 @@ class Jobs:
         job = {"id": f"JOB-{self.seq:04d}", "title": clean["title"], "detail": clean.get("detail", ""), "flat": clean["flat"],
                "floor": clean["floor"], "priority": clean["priority"], "source": clean["source"], "created": now, "by": by,
                "due": clean.get("due") or self._due_from(clean["priority"], now), "assignee": clean.get("assignee", ""),
-               "status": "assigned" if clean.get("assignee") else "open", "notes": [], "closed": 0, "closed_by": "", **extra}
+               "status": "assigned" if clean.get("assignee") else "open", "status_at": now, "notes": [], "closed": 0, "closed_by": "", **extra}
         self.jobs.append(job)
         self.save()
         return job, ""
@@ -181,6 +181,7 @@ class Jobs:
             if job["status"] == "assigned" and not clean["assignee"] and "status" not in clean:
                 clean["status"] = "open"
         if "status" in clean and clean["status"] != job["status"]:
+            clean["status_at"] = self.clock()  # "waiting since" on the Jobs page
             if asked_status:
                 said.append(STATUSES[clean["status"]].lower())
             if clean["status"] in CLOSED:

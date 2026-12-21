@@ -561,6 +561,10 @@ class Site:
     def today(self) -> date:
         return datetime.fromtimestamp(self.clock(), ZoneInfo(self.building.timezone)).date()
 
+    def start_of_today(self) -> float:
+        d = self.today()
+        return datetime(d.year, d.month, d.day, tzinfo=ZoneInfo(self.building.timezone)).timestamp()
+
     def occupancy(self) -> dict[str, bool]:
         return tn.occupancy(self.tenancies, self.flat_ids, self.today())
 
@@ -750,6 +754,8 @@ class Site:
                 firsts.setdefault(a["title"], []).append(names.get(a["phone"], a["phone"]))
         for title, who in firsts.items():
             self.note(f"Phone alert sent to {', '.join(who)}: {title}", "system")
+        if firsts:
+            self._tell("alerts", self.notifier.view())  # the Alerts page's "Who's been told"
 
     # --- escalation, snoozing and muting (docs/alarms.md) --------------------------------
     async def escalation_step(self, step: dict) -> None:
@@ -1127,6 +1133,7 @@ class Site:
             for f in ("escalated", "luxeia", "auto"):
                 if st and st.get(f):
                     a[f] = st[f]
+            a["plan"] = self.notifier.plan(a["key"], a)
         self.mark_quiet(alerts)
         return {
             "building": {"name": self.building.name, "key": self.building.key, "timezone": self.building.timezone},

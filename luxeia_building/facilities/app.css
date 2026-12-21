@@ -27,6 +27,12 @@
   --shadow-pop: 0 12px 40px rgba(40, 32, 16, 0.16);
   --radius: 16px; --radius-sm: 10px;
   --row-hover: #FBF9F5;
+  /* From the UI kit (docs/ui-kit): information blue, the "off" grey, a green edge, the floor plan */
+  --green-border: rgba(63, 122, 88, 0.35);
+  --blue: #2F6BB0; --blue-tint: rgba(47, 107, 176, 0.09);
+  --off: #8A857B; --off-tint: rgba(138, 133, 123, 0.12);
+  --plan-floor: #F7F4EE; --plan-wall: #CFC6B5; --plan-room: #FFFFFF;
+  --radius-xs: 7px;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -43,6 +49,10 @@
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
     --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.5);
     --row-hover: #232323;
+    --green-border: rgba(124, 195, 155, 0.4);
+    --blue: #7FB0EA; --blue-tint: rgba(127, 176, 234, 0.13);
+    --off: #8F8B83; --off-tint: rgba(255, 255, 255, 0.07);
+    --plan-floor: #1A1A1A; --plan-wall: #4A4740; --plan-room: #232323;
   }
 }
 

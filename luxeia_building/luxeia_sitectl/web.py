@@ -428,6 +428,7 @@ def building_for(site: Site, who: dict) -> dict:
     snap["turnover"] = site.turnover if "tenancies" in who["rights"] else {}
     snap["mutes"] = [m for m in site.quiet["mutes"] if m["flat"] in flats]
     snap["alert_names"] = ALERT_NAMES
+    snap["fixed_today"] = site.notifier.fixed_by_itself(site.start_of_today(), set(floors)) if "view" in who["rights"] else None
     st = site.settings()
     snap["policy_names"] = {p["id"]: p["name"] for p in (st.get("policies") or {}).get("custom") or []}
     snap["maintenance_mode"] = st.get("maintenance_mode") or {"hours": 4, "max_hours": 72}
@@ -515,6 +516,9 @@ async def sign_out_tenant(request: web.Request) -> web.Response:
 
 
 # --- importing tenancies and moving out (docs/tenancies.md) ----------------------------
+# The students' app's invite in words, as the facilities app says it (appShort in app.js)
+INVITE_WORDS = {"sent": "Invited, not signed in", "failed": "Invite couldn't send", "waiting": "Inviting",
+                "later": "Not started", "no_email": "No email", "no_address": "Not set up"}
 TEMPLATE = "Flat,Reference,Start,End,Email\r\n1.01,INC-2027-0001,29/01/2027,30/06/2027,\r\n"
 
 
@@ -522,6 +526,29 @@ async def tenancy_template(request: web.Request) -> web.Response:
     _need(request, "tenancies")
     return web.Response(body=("\ufeff" + TEMPLATE).encode("utf-8"), content_type="text/csv", charset="utf-8",
                         headers={"Content-Disposition": 'attachment; filename="tenancies-template.csv"'})
+
+
+async def tenancies_csv(request: web.Request) -> web.Response:
+    """The tenancies of the flats the person looks after, as a spreadsheet in the import's own columns
+    (so it can be changed and imported again), with each one's state and the students' app."""
+    from . import safecsv
+    import io
+
+    who = _need(request, "tenancies")
+    site = request.app[SITE]
+    flats = visible_flats(site, who)
+    today = site.today().isoformat()
+    buf = io.StringIO()
+    w = safecsv.writer(buf)
+    w.writerow(["Flat", "Reference", "Start", "End", "Email", "Status", "Students' app"])
+    for t in sorted((t for t in site.tenancies if t["flat"] in flats), key=lambda t: (t["flat"], t["start"])):
+        state = "Ended" if t["end"] < today else "Starts soon" if t["start"] > today else "Current"
+        app = site.tenant_app_status(t) or {}
+        phones = app.get("phones") or 0
+        w.writerow([t["flat"], t["ref"], t["start"], t["end"], t.get("email", ""), state,
+                    f"Signed in ({phones})" if phones else INVITE_WORDS.get(app.get("invite"), "")])
+    return web.Response(body=("\ufeff" + buf.getvalue()).encode("utf-8"), content_type="text/csv", charset="utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{site.building.key.replace("/", "-")}-tenancies.csv"'})
 
 
 async def import_tenancies(request: web.Request) -> web.Response:
@@ -1053,6 +1080,25 @@ async def get_devices(request: web.Request) -> web.Response:
                                          "battery": sum(1 for d in out if d.get("battery_low")), "update": sum(1 for d in out if d.get("update"))}})
 
 
+async def devices_csv(request: web.Request) -> web.Response:
+    """The Devices page's list as a spreadsheet: the flats the person looks after, each device's state."""
+    from . import safecsv
+    import io
+    import json as _json
+
+    site = request.app[SITE]
+    view = _json.loads((await get_devices(request)).body)
+    buf = io.StringIO()
+    w = safecsv.writer(buf)
+    w.writerow(["Flat", "Device", "What it is", "Model", "Firmware", "Newer firmware", "Battery", "Status"])
+    for d in view["devices"]:
+        status = "Not found" if d.get("missing") else "Answering" if d.get("online") else "Asleep between reports" if d.get("sleeps") else "Not answering"
+        w.writerow([d["flat"], d.get("name", ""), d.get("kind", ""), d.get("model", ""), d.get("firmware", ""),
+                    d.get("latest", "") if d.get("update") else "", "" if d.get("battery") is None else round(d["battery"]), status])
+    return web.Response(body=("\ufeff" + buf.getvalue()).encode("utf-8"), content_type="text/csv", charset="utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{site.building.key.replace("/", "-")}-devices.csv"'})
+
+
 # --- asking Luxeia for help (docs/support.md) ------------------------------------------
 async def get_support(request: web.Request) -> web.Response:
     who = _need(request, "support")
@@ -1544,6 +1590,32 @@ async def get_jobs(request: web.Request) -> web.Response:
     return web.json_response(_jobs_view(request, who))
 
 
+async def jobs_csv(request: web.Request) -> web.Response:
+    """Every job the person can see, open and done, as a spreadsheet (the Jobs page's Download)."""
+    from . import safecsv
+    import io
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    who = _need(request)
+    if not ({"view", "jobs.work", "jobs.manage"} & set(who["rights"])):
+        _refuse(403, CANT)
+    site = request.app[SITE]
+    tz = ZoneInfo(site.building.timezone)
+    day = lambda t: datetime.fromtimestamp(t, tz).strftime("%Y-%m-%d %H:%M") if t else ""
+    view = _jobs_view(request, who)
+    buf = io.StringIO()
+    w = safecsv.writer(buf)
+    w.writerow(["Job", "What", "Where", "Priority", "Status", "Given to", "Raised", "Raised by", "From", "Due", "Closed", "Closed by", "Notes"])
+    for j in sorted(view["jobs"], key=lambda x: x["created"]):
+        where = f"Flat {j['flat']}" if j.get("flat") else f"Floor {j['floor']}" if j.get("floor") else "The whole building"
+        w.writerow([j["id"], j["title"], where, jb.PRIORITIES.get(j["priority"], j["priority"]), jb.STATUSES.get(j["status"], j["status"]),
+                    j.get("assignee_name", ""), day(j["created"]), j.get("by", ""), jb.SOURCES.get(j.get("source"), ""), day(j["due"]),
+                    day(j.get("closed")), j.get("closed_by", ""), len(j.get("notes") or [])])
+    return web.Response(body=("\ufeff" + buf.getvalue()).encode("utf-8"), content_type="text/csv", charset="utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{site.building.key.replace("/", "-")}-jobs.csv"'})
+
+
 def _where_ok(request: web.Request, who: dict, where: str) -> None:
     site = request.app[SITE]
     if where.startswith("flat:"):
@@ -1952,6 +2024,7 @@ def make_app(site: Site, staff: Staff, app_dir: Path | None = None, first_code: 
     r.add_post("/api/tenancies/{id}/sign-out", sign_out_tenant)
     r.add_get("/api/log", audit)
     r.add_get("/api/log.csv", audit_csv)
+    r.add_get("/api/jobs.csv", jobs_csv)
     r.add_get("/api/commissioning", get_commissioning)
     r.add_get("/api/commissioning.csv", commissioning_csv)
     r.add_get("/api/commissioning/flat/{flat}", get_commission_flat)
@@ -1968,6 +2041,7 @@ def make_app(site: Site, staff: Staff, app_dir: Path | None = None, first_code: 
     r.add_post("/api/floors/{floor}/unblock", floor_unblock)
     r.add_get("/api/power", get_power)
     r.add_get("/api/devices", get_devices)
+    r.add_get("/api/devices.csv", devices_csv)
     r.add_get("/api/support", get_support)
     r.add_post("/api/support", send_support)
     r.add_get("/api/settings", get_settings)
@@ -1993,6 +2067,7 @@ def make_app(site: Site, staff: Staff, app_dir: Path | None = None, first_code: 
     r.add_delete("/api/staff/{email}", remove_staff)
     r.add_put("/api/roles/{role}", put_role)
     r.add_get("/api/tenancies-template.csv", tenancy_template)
+    r.add_get("/api/tenancies.csv", tenancies_csv)
     r.add_post("/api/tenancies-import", import_tenancies)
     r.add_post("/api/move-out", move_out)
     r.add_put("/api/turnover", put_turnover)
