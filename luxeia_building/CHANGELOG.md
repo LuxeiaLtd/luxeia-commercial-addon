@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.35.1
+
+- Fixed: floor controllers stopped as they started, saying "No module named 'yaml'", since
+  sign-in blocking came in (0.29.0): the add-on now installs it.
+
 ## 0.35.0
 
 - Every page of the facilities app is now in its new look (the approved UI kit): Tenancies, Messages,
