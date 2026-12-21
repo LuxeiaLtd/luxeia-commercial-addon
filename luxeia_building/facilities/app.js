@@ -127,6 +127,7 @@ function connect() {
       clearTimeout(s.reloadTimer);
       s.reloadTimer = setTimeout(load, 300);
     }
+    else if (m.type === 'model') { s.model3d = undefined; if (route().page === 'flats') render(); }
     else if (m.type === 'flats') { clearTimeout(s.reloadTimer); s.reloadTimer = setTimeout(load, 300); }  // flats found in, or gone from, a floor's Home Assistant
     else if (m.type === 'tenant_app') s.b.tenant_app = { ...(s.b.tenant_app || {}), [m.data.tenancy]: m.data.status };
     else if (m.type === 'settings') s.settingsChanged = true;
@@ -710,8 +711,22 @@ function flatsPage() {
         <div class="card__body">${p.void_flats.length ? `<div class="list">${p.void_flats.slice(0, 5).map((v) => `<div class="row row--3"><a href="#/flat/${encodeURIComponent(v.flat)}">Flat ${esc(v.flat)}</a><span></span><span class="row__value">${v.kwh.toFixed(2)} kWh</span></div>`).join('')}</div>` : '<p class="kit-note">None: no empty flat has used electricity today.</p>'}</div></section>
     </div>`;
   })();
-  $('page').innerHTML = `<p class="lede">${nOcc} occupied · ${occ.length - nOcc} empty${away ? ` · ${away} away` : ''} · ${up === floors.length ? 'every floor answering' : `${floors.length - up} floor${floors.length - up === 1 ? '' : 's'} not answering`}</p>
-    ${figures}<div class="overview">${building}${plan}${side}</div>${powerRow}`;
+  // The building's 3D model, when it has one (docs/building-3d.md): Plan or 3D, the choice in the address
+  if (can('view') && s.model3d === undefined && !s.modelLoading) {
+    s.modelLoading = true;
+    api('GET', '/api/building-model').then((r) => { s.modelLoading = false; s.model3d = r.ok ? r.model : null; if (route().page === 'flats') render(); });
+  }
+  const in3d = Boolean(s.model3d) && route().id === '3d';
+  const viewSwitch = s.model3d ? `<div class="view-by" role="group" aria-label="View"><a class="${in3d ? '' : 'is-on'}" href="#/flats" aria-current="${!in3d}">Plan</a><a class="${in3d ? 'is-on' : ''}" href="#/flats/3d" aria-current="${in3d}">3D</a></div>` : '';
+  const lede = `<p class="lede">${nOcc} occupied · ${occ.length - nOcc} empty${away ? ` · ${away} away` : ''} · ${up === floors.length ? 'every floor answering' : `${floors.length - up} floor${floors.length - up === 1 ? '' : 's'} not answering`}</p>`;
+  if (in3d) {
+    $('page').innerHTML = `${lede}${figures}<div class="overview">${levelsCard()}${plan3d(metric, spec, viewSwitch, legend)}${side}</div>${powerRow}`;
+    for (const el of document.querySelectorAll('.v2 .bar i')) el.style.width = `${Math.max(2, Math.min(100, Number(el.dataset.pct)))}%`;
+    show3d(spec);
+    return;
+  }
+  if (s.b3dView) { s.b3dView.destroy(); s.b3dView = null; }
+  $('page').innerHTML = `${lede}${figures}<div class="overview">${building}${plan.replace('<div class="floors"', `${viewSwitch}<div class="floors"`)}${side}</div>${powerRow}`;
   for (const el of document.querySelectorAll('.v2 .bar i')) el.style.width = `${Math.max(2, Math.min(100, Number(el.dataset.pct)))}%`;
   for (const el of document.querySelectorAll('.v2 .stack__slab')) el.style.gridTemplateColumns = `repeat(${el.dataset.n}, minmax(0, 1fr))`;
   const grid = document.querySelector('.v2 .plan__grid');
@@ -726,21 +741,7 @@ function wirePlanCard() {
   let hideT = null;
   const show = (a) => {
     clearTimeout(hideT);
-    const fid = a.dataset.flat;
-    const st = s.b.flats[fid];
-    const tone = flatTone(fid);
-    const env = (st && st.environment) || {};
-    const h = st && st.heating;
-    const w = st && st.water;
-    const pill = { urgent: 'urgent', look: 'look', void: 'off', away: 'gold', ok: 'ok', offline: 'off' }[tone];
-    const first = st && (st.alerts || [])[0];
-    card.innerHTML = `<div class="hovercard__head"><b>Flat ${esc(fid)}</b><span class="pill pill--${pill}">${esc(first ? (first.level === 'red' ? 'Urgent' : 'Needs a look') : TONE_WORDS[tone])}</span></div>
-      ${first ? `<p class="kit-note">${esc(first.text)}</p>` : ''}
-      <dl class="facts">${st ? `<dt>Tenancy</dt><dd>${st.occupied ? (st.away ? `Away until ${esc(dateText(st.away.back))}` : 'Occupied') : 'Empty'}</dd>` : ''}
-        ${env.temperature != null ? `<dt>Room</dt><dd>${esc(deg(env.temperature))}${env.humidity != null ? ` · ${Math.round(env.humidity)}%` : ''}</dd>` : ''}
-        ${h ? `<dt>Heating</dt><dd>Set ${esc(deg(h.target))}${h.heating ? ' · heating' : ''}</dd>` : ''}
-        ${w && w.valve ? `<dt>Water</dt><dd>${w.valve === 'closed' ? 'Off' : 'On'}</dd>` : ''}</dl>
-      <div class="kit-row"><a class="btn btn--primary btn--sm" href="#/flat/${encodeURIComponent(fid)}">Open flat</a>${can('jobs.manage') ? `<button type="button" class="btn btn--secondary btn--sm" data-act="job-new" data-where="flat:${esc(fid)}">Raise a job</button>` : ''}</div>`;
+    card.innerHTML = flatCardHtml(a.dataset.flat);
     const plan = card.parentElement.getBoundingClientRect();
     const r = a.getBoundingClientRect();
     card.hidden = false;
@@ -762,6 +763,97 @@ function wirePlanCard() {
   }
   card.addEventListener('mouseenter', () => clearTimeout(hideT));
   card.addEventListener('mouseleave', hide);
+}
+
+// --- the Building page in 3D (building3d.js, docs/building-3d.md) ------------------------
+const levelFlats = (l) => [...new Set(l.rooms.filter((r) => r.flat != null && (r.kind === 'studio' || r.kind === 'bunk')).map((r) => String(r.flat)))];
+const worstTone = (ids) => (ids.some((x) => flatTone(x) === 'urgent') ? 'urgent' : ids.some((x) => flatTone(x) === 'look') ? 'look' : 'ok');
+function levelsCard() {
+  const m = s.model3d;
+  const lv = m.levels.find((l) => l.id === s.b3dLevel);
+  const blocks = m.blocks.map((b) => {
+    const rows = m.levels.filter((l) => l.block === b.id).sort((x, y) => y.ffl - x.ffl).map((l) => {
+      const ids = levelFlats(l).filter((x) => s.b.flats[x] || s.b.occupancy[x] !== undefined);
+      const known = l.plan !== false;
+      const sub = !known ? '<span class="pill pill--off">Plan to come</span>' : l.deck ? `<span class="t-small">Flats ${ids.map(esc).join(', ')}</span>`
+        : `<span class="t-small">${ids.length} flat${ids.length === 1 ? '' : 's'} · ${ids.filter((x) => flatTone(x) === 'void').length} empty</span>`;
+      return `<button type="button" class="lvl${lv === l ? ' is-on' : ''}" data-act="b3d-level" data-level="${esc(l.id)}" aria-pressed="${lv === l}"><b>${esc(l.name)}</b>${sub}${known && ids.length ? `<span class="dot dot--${worstTone(ids)}"></span>` : ''}</button>`;
+    }).join('');
+    return `<div class="lvl-group">${esc(b.name || `Block ${b.id}`)}</div>${rows}`;
+  }).join('');
+  return `<div class="side-col levels-col"><div class="side-col__inner"><section class="card card--scroll" aria-labelledby="levels-h">
+    <div class="card__head">${icoSq('layers')}<h3 id="levels-h">Floors<small>Choose one to look inside</small></h3></div>
+    <div class="card__scroll"><button type="button" class="lvl lvl--all${lv ? '' : ' is-on'}" data-act="b3d-level" data-level="" aria-pressed="${!lv}"><b>Whole building</b><span class="t-small">${m.blocks.length > 1 ? `${m.blocks.length} blocks` : 'Every floor'}</span></button>${blocks}</div>
+  </section></div></div>`;
+}
+function plan3d(metric, spec, viewSwitch, legend) {
+  const m = s.model3d;
+  const lv = m.levels.find((l) => l.id === s.b3dLevel);
+  const same = lv ? m.levels.filter((l) => l !== lv && Math.abs(l.ffl - lv.ffl) < 0.01 && l.plan !== false && !l.deck) : [];
+  const blockName = (id) => { const b = m.blocks.find((x) => x.id === id); return (b && b.name) || `Block ${id}`; };
+  const title = lv ? `${m.blocks.length > 1 ? `${esc(blockName(lv.block))} · ` : ''}${esc(lv.name.toLowerCase().replace(/^./, (c) => c.toUpperCase()))}` : esc(m.name || 'The building');
+  const sub = lv ? `${levelFlats(lv).length} flats${same.length ? ` · level with ${esc(blockName(same[0].block))}'s ${esc(same[0].name.toLowerCase())}` : ''} · floors above lifted off`
+    : 'Drag to turn it · scroll to zoom · click a flat';
+  const toCome = m.levels.some((l) => l.plan === false);
+  return `<section class="card plan-card b3d-card" aria-labelledby="plan-h">
+    <div class="card__head">${icoSq('cube')}<h3 id="plan-h">${title}<small>${sub}</small></h3>${viewSwitch}</div>
+    <div class="card__body">
+      <div class="kit-row"><span class="t-label">Colour by</span><div class="view-by" role="group" aria-label="Colour by" id="live-by">${Object.entries(LIVE).map(([k, v]) => `<button type="button" data-act="live-by" data-by="${k}" class="${k === metric ? 'is-on' : ''}" aria-pressed="${k === metric}">${esc(v.label)}</button>`).join('')}</div></div>
+      <div class="plan b3d" id="b3d-slot" role="region" aria-label="The building in 3D: each flat's number is a button">
+        <div class="plan-tools"><button type="button" class="icon-btn" data-act="b3d-zoom" data-f="0.2" aria-label="Zoom in">${ico('plus')}</button><button type="button" class="icon-btn" data-act="b3d-zoom" data-f="-0.25" aria-label="Zoom out">${ico('minus')}</button><button type="button" class="icon-btn" data-act="b3d-home" aria-label="Back to the starting view">${ico('refresh')}</button></div>
+        <div class="hovercard b3d__card" id="b3d-card" hidden></div>
+        <p class="b3d__note" id="b3d-note" hidden></p>
+      </div>
+      <div class="plan-legend">${legend}${toCome ? '<span><i class="lg lg-ghost"></i>Plan to come</span>' : ''}</div>
+    </div></section>`;
+}
+// What the 3D view shows for a flat: its colour, its number and reading, and words for a screen reader
+function flat3d(fid, spec) {
+  const st = s.b.flats[fid];
+  if (!st && s.b.occupancy[fid] === undefined) return { colour: null, label: { tone: 'void', text: esc(fid), sub: '', aria: `Flat ${esc(fid)}` } };
+  const tone = flatTone(fid);
+  const sh = flatShown(fid, spec);
+  let colour;
+  if (!spec.bands) colour = { tone };
+  else { const v = st ? spec.value(st) : null; colour = { band: v == null ? null : band(spec, v), temp: spec === LIVE.temperature }; }
+  const sub = spec.bands ? sh.sub : tone === 'void' ? 'Empty' : st && st.environment && st.environment.temperature != null ? deg(st.environment.temperature) : '';
+  return { colour, label: { tone, text: esc(fid), sub: esc(sub), aria: `Flat ${fid}, ${TONE_WORDS[tone]}${sh.sub ? `, ${sh.sub}` : ''}` } };
+}
+async function show3d(spec) {
+  const slot = $('b3d-slot');
+  const dark = document.documentElement.dataset.theme === 'dark' || (document.documentElement.dataset.theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+  const key = `${s.model3d && JSON.stringify(s.model3d).length}:${s.b3dLevel}:${dark}`;
+  if (!s.b3dView || s.b3dKey !== key) {
+    if (s.b3dView) { s.b3dView.destroy(); s.b3dView = null; }
+    const mod = await import('./building3d.js');
+    if (!$('b3d-slot') || route().id !== '3d') return;
+    s.b3dView = mod.mount($('b3d-slot'), { model: s.model3d, dark, level: s.b3dLevel, onPick: (fid) => { s.b3dSel = s.b3dSel === fid ? '' : fid; render(); } });
+    s.b3dKey = key;
+    if (!s.b3dView) { const n = $('b3d-note'); n.hidden = false; n.textContent = "This computer can't draw in 3D. The floor plan shows the same: choose Plan."; return; }
+  } else if (slot && s.b3dView.el.parentElement !== slot) slot.prepend(s.b3dView.el);
+  const one = (fid) => flat3d(fid, spec);
+  s.b3dView.recolour((fid) => one(fid).colour, (fid) => one(fid).label, s.b3dSel);
+  const card = $('b3d-card');
+  if (card && s.b3dSel && (s.b.flats[s.b3dSel] || s.b.occupancy[s.b3dSel] !== undefined)) { card.innerHTML = flatCardHtml(s.b3dSel); card.hidden = false; }
+  window.__b3dDrawn = (window.__b3dDrawn || 0) + 1;
+}
+
+// A flat's card on the plan and in 3D: how it is, and Open flat
+function flatCardHtml(fid) {
+    const st = s.b.flats[fid];
+    const tone = flatTone(fid);
+    const env = (st && st.environment) || {};
+    const h = st && st.heating;
+    const w = st && st.water;
+    const pill = { urgent: 'urgent', look: 'look', void: 'off', away: 'gold', ok: 'ok', offline: 'off' }[tone];
+    const first = st && (st.alerts || [])[0];
+    return `<div class="hovercard__head"><b>Flat ${esc(fid)}</b><span class="pill pill--${pill}">${esc(first ? (first.level === 'red' ? 'Urgent' : 'Needs a look') : TONE_WORDS[tone])}</span></div>
+      ${first ? `<p class="kit-note">${esc(first.text)}</p>` : ''}
+      <dl class="facts">${st ? `<dt>Tenancy</dt><dd>${st.occupied ? (st.away ? `Away until ${esc(dateText(st.away.back))}` : 'Occupied') : 'Empty'}</dd>` : ''}
+        ${env.temperature != null ? `<dt>Room</dt><dd>${esc(deg(env.temperature))}${env.humidity != null ? ` · ${Math.round(env.humidity)}%` : ''}</dd>` : ''}
+        ${h ? `<dt>Heating</dt><dd>Set ${esc(deg(h.target))}${h.heating ? ' · heating' : ''}</dd>` : ''}
+        ${w && w.valve ? `<dt>Water</dt><dd>${w.valve === 'closed' ? 'Off' : 'On'}</dd>` : ''}</dl>
+      <div class="kit-row"><a class="btn btn--primary btn--sm" href="#/flat/${encodeURIComponent(fid)}">Open flat</a>${can('jobs.manage') ? `<button type="button" class="btn btn--secondary btn--sm" data-act="job-new" data-where="flat:${esc(fid)}">Raise a job</button>` : ''}</div>`;
 }
 
 // --- maintenance mode (docs/maintenance-mode.md) -------------------------------------------
@@ -2652,6 +2744,9 @@ document.addEventListener('click', async (e) => {
   if (act === 'hist-days') { s.histDays = Number(el.dataset.d); render(); return; }
   if (act === 'plan-floor') { s.plan_floor = el.dataset.floor; render(); return; }
   if (act === 'live-by') { s.live_by = el.dataset.by; render(); return; }
+  if (act === 'b3d-level') { s.b3dLevel = el.dataset.level; s.b3dSel = ''; render(); return; }
+  if (act === 'b3d-zoom') { if (s.b3dView) s.b3dView.zoom(Number(el.dataset.f)); return; }
+  if (act === 'b3d-home') { if (s.b3dView) s.b3dView.home(); return; }
   if (act === 'dev-filter') { s.devf = el.dataset.f; render(); return; }
   if (act === 'dev-floor') { s.devFloor = el.dataset.floor; render(); return; }
   if (act === 'devp-pick') { s.devSel = el.dataset.key; render();

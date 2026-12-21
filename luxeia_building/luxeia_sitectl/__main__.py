@@ -101,6 +101,11 @@ async def serve() -> int:
 
     site.remote = remote_from_env(os.environ)
     asyncio.create_task(site.guard.run())
+    # The building's 3D model for the facilities app's Building page (building_model.py)
+    from .building_model import BuildingModel
+
+    site.model3d = BuildingModel(data, site.watched, Path(os.environ.get("LUXEIA_CONFIG_DIR", "/config")) / "building-model.json")
+    asyncio.create_task(site.model3d.run(lambda: site._tell("model", {"version": site.model3d.version})))
     if site.watched:
         asyncio.create_task(site.watched.run())
         from luxeia_site.health import from_env as health_from_env

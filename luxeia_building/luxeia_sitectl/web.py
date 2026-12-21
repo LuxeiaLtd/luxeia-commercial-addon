@@ -1080,6 +1080,22 @@ async def get_devices(request: web.Request) -> web.Response:
                                          "battery": sum(1 for d in out if d.get("battery_low")), "update": sum(1 for d in out if d.get("update"))}})
 
 
+async def get_building_model(request: web.Request) -> web.Response:
+    """The building's 3D model for the Building page (building_model.py), or none yet."""
+    who = _need(request, "view")
+    site = request.app[SITE]
+    m = getattr(site, "model3d", None)
+    model = m.model if m else None
+    if model:
+        # Someone limited to some floors sees the shapes, but only their own flats' numbers
+        mine = visible_flats(site, who)
+        if set(site.flat_ids) - set(mine):
+            model = {**model, "levels": [{**lv, "rooms": [r if r.get("flat") is None or str(r["flat"]) in mine
+                                                           else {**{k: v for k, v in r.items() if k != "flat"}, "kind": "other"}
+                                                           for r in lv.get("rooms", [])]} for lv in model.get("levels", [])]}
+    return web.json_response({"model": model, "version": m.version if m else ""})
+
+
 async def devices_csv(request: web.Request) -> web.Response:
     """The Devices page's list as a spreadsheet: the flats the person looks after, each device's state."""
     from . import safecsv
@@ -2042,6 +2058,7 @@ def make_app(site: Site, staff: Staff, app_dir: Path | None = None, first_code: 
     r.add_get("/api/power", get_power)
     r.add_get("/api/devices", get_devices)
     r.add_get("/api/devices.csv", devices_csv)
+    r.add_get("/api/building-model", get_building_model)
     r.add_get("/api/support", get_support)
     r.add_post("/api/support", send_support)
     r.add_get("/api/settings", get_settings)

@@ -792,3 +792,44 @@
 /* the older pages' gold button, inside the new look: the kit's primary */
 .v2 .btn--gold, .v2 a.btn--gold { background: var(--accent); border-color: var(--accent); color: var(--text-on-accent); }
 .v2 .set-card .card__body > .btn { justify-self: start; }
+
+/* The Building page in 3D (building3d.js, docs/building-3d.md; approved mock-up docs/ui-kit/building-3d.html) */
+.v2 .b3d { padding: 0; height: 560px; overflow: hidden; background: radial-gradient(ellipse at 50% 30%, var(--surface-1), var(--plan-floor) 70%); }
+.v2 .b3d__stage { position: absolute; inset: 0; }
+.v2 .b3d__stage canvas { display: block; }
+.v2 .b3d__labels { position: absolute; inset: 0; pointer-events: none; }
+.v2 .b3d .plan-tools { z-index: 3; }
+.v2 .b3d__tag { pointer-events: auto; cursor: pointer; display: inline-flex; align-items: baseline; gap: 5px; padding: 3px 8px; border-radius: 999px; font: 700 12px var(--font); background: var(--surface-1); color: var(--text-primary); border: 1.5px solid var(--green-border); box-shadow: var(--shadow); white-space: nowrap; }
+.v2 .b3d__tag span { font-weight: 600; font-size: 11px; color: var(--text-secondary); }
+.v2 .b3d__tag--look { border-color: var(--amber); color: var(--amber); }
+.v2 .b3d__tag--urgent { border-color: var(--red-fill); background: var(--red-fill); color: #fff; }
+.v2 .b3d__tag--urgent span { color: #fff; }
+.v2 .b3d__tag--void, .v2 .b3d__tag--offline { border-color: var(--border-strong); }
+.v2 .b3d__tag--away { border-color: var(--blue); }
+.v2 .b3d__tag.is-sel { outline: 2px solid var(--accent); outline-offset: 2px; }
+.v2 .b3d__tag:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.v2 .b3d__level { font: 700 11px var(--font); color: var(--text-secondary); background: var(--surface-1); border: 1px solid var(--border-strong); border-radius: 6px; padding: 2px 6px; }
+.v2 .b3d__level.is-ghost { color: var(--text-muted); border-style: dashed; }
+.v2 .b3d__card { right: 14px; bottom: 14px; z-index: 3; }
+.v2 .b3d__note { position: absolute; inset: auto 14px 14px 14px; margin: 0; }
+.v2 .b3d-card .card__head { flex-wrap: wrap; }
+.v2 .b3d-card .card__head h3, .v2 .plan-card .card__head h3 { flex: 1; }
+.v2 .view-by a { padding: 6px 11px; border-radius: 8px; font-size: 12.5px; font-weight: 600; color: var(--text-secondary); text-decoration: none; }
+.v2 .view-by a.is-on { background: var(--surface-1); color: var(--text-primary); box-shadow: var(--shadow); }
+.v2 .lvl-group { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); margin: 14px 0 6px; }
+.v2 .lvl { display: grid; grid-template-columns: 1fr auto; column-gap: 8px; align-items: center; width: 100%; text-align: left; padding: 8px 10px; border-radius: 10px; border: 1px solid transparent; background: none; color: var(--text-primary); font: inherit; cursor: pointer; }
+.v2 .lvl b { font-size: 13.5px; }
+.v2 .lvl > :not(b):not(.dot) { grid-column: 1; font-size: 12px; justify-self: start; }
+.v2 .lvl .dot { grid-row: 1 / 3; grid-column: 2; }
+.v2 .lvl:hover { background: var(--row-hover); }
+.v2 .lvl.is-on { background: var(--accent-tint); border-color: var(--accent-border); }
+.v2 .levels-col .side-col__inner { grid-template-rows: 1fr; }
+.v2 .lg.lg-ghost { background: var(--surface-2); border: 1.5px dashed var(--border-strong); }
+@media (max-width: 1500px) {
+  .v2 .levels-col { grid-column: auto; height: auto; }
+  .v2 .levels-col .side-col__inner { grid-template-columns: none; grid-template-rows: 1fr; }
+}
+@media (max-width: 1000px) {
+  .v2 .b3d { height: 440px; padding: 0; }
+  .v2 .levels-col .side-col__inner { position: static; }
+}

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.36.0
+
+- The Building page can show the building in 3D (Plan or 3D at the top of its plan): every flat a solid
+  block in the plan's colours, or a floor looked into with every flat named and its reading; click a flat
+  for its card. The model is traced from the architect's plans and uploaded on the building's card on
+  Luxeia's admin page; the facilities controller fetches it and keeps a copy.
+
 ## 0.35.1
 
 - Fixed: floor controllers stopped as they started, saying "No module named 'yaml'", since
