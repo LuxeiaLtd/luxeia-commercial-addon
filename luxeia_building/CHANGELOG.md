@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.42.2
+
+- The facilities app no longer scrolls by itself, misses clicks or sends the cursor back to the start
+  of a text box: a flat's live update redrew the whole page several times a second. It now waits
+  while you click, scroll or type, and redraws at most every two seconds.
+- Control many flats' "heating set" (and the flat page's Set a temperature) now acts on flats in
+  maintenance mode, as a temperature set by hand. Before, it was only kept for when maintenance mode
+  ended, so nothing changed. Every other change already acted in maintenance mode.
+- A flat's heating, in maintenance mode, shows what its heaters are really set to (the Room figure
+  too), not the building's own setting. No "Now" line, and no line of its own for a flat's only heater.
+- Towel rails: switched on, always set to the building's temperature (55°), and never above its
+  highest (60°): one turned up at the rail is brought down at once. Both in Settings › Towel rails.
+- A tenant's first name is needed for a new tenancy (and in an import), for the screen's welcome.
+  An import's First name column was read but not saved: fixed.
+- The move-in welcome stays lined up on the left while its languages cycle.
+- Control many flats' round options have their dot in the middle.
+
+## 0.42.1
+
+- A flat's screen showed only its cards' outlines after an update: the Wall Display had kept the
+  previous screen's script for up to an hour and ran it with the new page. The screen's files are now
+  checked with the floor each time they're loaded, and a screen running an older screen reloads by
+  itself when its floor has a newer one. A screen stuck before this update needs restarting once.
+- The time said "0:32pm" at 12:32pm on some screens and phones: fixed on the flat's screen, the
+  students' app and the facilities app.
+
 ## 0.42.0
 
 - Maintenance mode wins over everything but the leak shut-off: in an empty flat too, the screen's

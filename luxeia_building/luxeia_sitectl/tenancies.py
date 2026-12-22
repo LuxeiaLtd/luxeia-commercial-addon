@@ -31,9 +31,12 @@ def check(t: dict, flats: set[str], others: list[dict]) -> tuple[dict | None, st
     email = str(t.get("email") or "").strip()[:120]
     if email and not EMAIL.match(email):
         return None, "That email address doesn't look right."
-    # The tenant's first name, only for the screen's move-in welcome ("Hello Aisha"); optional,
-    # forgotten with the email after the tenancy ends
+    # The tenant's first name, for the screen's move-in welcome ("Hello Aisha"): required (the owner,
+    # 22 December 2026: the welcome hasn't the same impact without it), except on a tenancy long over,
+    # whose name was forgotten with its email
     first = " ".join(str(t.get("first_name") or "").split())
+    if not first and (date.today() - end).days <= KEEP_EMAIL_DAYS:
+        return None, "Give the tenant's first name: their screen welcomes them by it."
     if len(first) > 30:
         return None, "A first name is at most 30 letters."
     if first and not re.fullmatch(r"[^\W\d_][\w' .-]*", first):
@@ -115,7 +118,7 @@ def read_sheet(text: str) -> tuple[list[dict], str]:
                 cols[field] = i
     missing = [f for f in ("flat", "ref", "start", "end") if f not in cols]
     if missing:
-        return [], ("The first row needs the columns Flat, Reference, Start and End (and Email if you have them). "
+        return [], ("The first row needs the columns Flat, Reference, Start, End and First name (and Email if you have them). "
                     f"Missing: {', '.join(m.capitalize() if m != 'ref' else 'Reference' for m in missing)}.")
     out = []
     for n, r in enumerate(rows[1:], start=2):
@@ -141,7 +144,7 @@ def check_import(rows: list[dict], flats: set[str], existing: list[dict]) -> lis
         flat = r["flat"]
         if flat not in flats and flat.lstrip("0") in flats:
             flat = flat.lstrip("0")
-        row = {k: r[k] for k in ("line", "ref", "start", "end", "email")} | {"flat": flat}
+        row = {k: r.get(k, "") for k in ("line", "ref", "start", "end", "email", "first_name")} | {"flat": flat}
         same = next((t for t in existing if t["ref"] == r["ref"] and t["flat"] == flat and t["start"] == r["start"] and t["end"] == r["end"]), None)
         if same:
             out.append({**row, "result": "here", "why": "Already here."})

@@ -36,6 +36,8 @@ SCHEMA: list[dict] = [
     {"path": "towel_rails.minutes", "group": "Towel rails", "label": "A tap on the screen runs a towel rail for", "kind": "number", "min": 10, "max": 240, "step": 5, "unit": "min"},
     {"path": "towel_rails.extend_minutes", "group": "Towel rails", "label": "Each “more time” adds", "kind": "number", "min": 5, "max": 120, "step": 5, "unit": "min"},
     {"path": "towel_rails.max_minutes", "group": "Towel rails", "label": "A towel rail's timer runs at most", "kind": "number", "min": 30, "max": 720, "step": 15, "unit": "min"},
+    {"path": "towel_rails.temperature", "group": "Towel rails", "label": "Switched on, a towel rail is set to", "kind": "number", "min": 30, "max": 70, "step": 1, "unit": "°"},
+    {"path": "towel_rails.max_temperature", "group": "Towel rails", "label": "A towel rail is never above (brought down at once)", "kind": "number", "min": 30, "max": 75, "step": 1, "unit": "°"},
     {"path": "away.heating", "group": "Going away", "label": "Heating while a tenant is away", "kind": "number", "min": 5, "max": 20, "step": 0.5, "unit": "°"},
     {"path": "away.warm_hours", "group": "Going away", "label": "The heating comes back this long before they're back", "kind": "number", "min": 0, "max": 72, "step": 1, "unit": "hours"},
     {"path": "away.controls_minutes", "group": "Going away", "label": "“Use the controls” while away lasts", "kind": "number", "min": 10, "max": 480, "step": 5, "unit": "min"},

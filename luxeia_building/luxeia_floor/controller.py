@@ -925,6 +925,25 @@ class Controller:
                     mode = "heat" if "heat" in ((st.get("attributes") or {}).get("hvac_modes") or ["heat"]) else ((st.get("attributes") or {}).get("hvac_modes") or ["heat"])[0]
                     await self._send((c + "#mode", mode), lambda c=c, m=mode: self.ha.call("climate", "set_hvac_mode", c, hvac_mode=m),
                                      fid, f"{name} switched on", rail_why)
+                # Towel rails have no child lock (the owner, 22 December 2026), so the building sets their
+                # temperature: on, the building's own (never whatever it was last set to)
+                if rail == "on":
+                    want = self._rail_temperature(c, "temperature")
+                    if want is not None and _num_or((st.get("attributes") or {}).get("temperature"), None) != want \
+                            and not self._hold(c + "#t", ("temperature", want), fid, name):
+                        await self._send((c, want), lambda c=c, w=want: self.ha.call("climate", "set_temperature", c, temperature=w),
+                                         fid, f"{name} set to {want:g}°", "the building's towel rail temperature (Settings › Towel rails)")
+        # …and never above the building's highest, whoever set it and wherever: no policy holds this back
+        if not rules.in_maintenance(rec):
+            for c in towel_rails(fe, self.states, self.settings):
+                if not available(self.states, c):
+                    continue
+                top = self._rail_temperature(c, "max_temperature")
+                now_t = _num_or((self.states[c].get("attributes") or {}).get("temperature"), None)
+                if top is not None and now_t is not None and now_t > top:
+                    await self._send((c, top), lambda c=c, w=top: self.ha.call("climate", "set_temperature", c, temperature=w),
+                                     fid, f"{_name(self.states, c, 'The towel rail')} brought down to {top:g}° from {now_t:g}°",
+                                     f"it was set above the building's highest for a towel rail ({top:g}°, Settings › Towel rails)")
         if kind == "relay" and available(self.states, fe.heating_switch):
             t = self.states.get(fe.temperature) or {}
             try:
@@ -1009,6 +1028,10 @@ class Controller:
                 mode = ("heat" if "heat" in modes else modes[0]) if on else "off"
                 await self._send((c + "#mode", mode), lambda c=c, m=mode: self.ha.call("climate", "set_hvac_mode", c, hvac_mode=m),
                                  fid, f"{_name(self.states, c, 'The towel rail')} switched {'on' if on else 'off'}", "set by hand (maintenance mode)")
+                want = self._rail_temperature(c, "temperature") if on else None
+                if want is not None and _num_or((self.states[c].get("attributes") or {}).get("temperature"), None) != want:
+                    await self._send((c, want), lambda c=c, w=want: self.ha.call("climate", "set_temperature", c, temperature=w),
+                                     fid, f"{_name(self.states, c, 'The towel rail')} set to {want:g}°", "the building's towel rail temperature")
         # Ventilation: boost or purge while asked for, else normal running (both off); the bypass as set
         if len(fe.ventilation) == 3 and all(available(self.states, e) for e in fe.ventilation):
             vent = flat.ventilation
@@ -1025,6 +1048,19 @@ class Controller:
                 for e, w, h in zip(fe.ventilation, want, have):
                     if w and not h:
                         await self._send((e, "on"), lambda e=e: self.ha.call("switch", "turn_on", e))
+
+    def _rail_temperature(self, c: str, key: str) -> float | None:
+        """The building's towel rail temperature ("temperature" or "max_temperature"), within what the rail
+        itself takes."""
+        tr = self.settings.get("towel_rails") or {}
+        try:
+            v = float(tr.get(key))
+        except (TypeError, ValueError):
+            return None
+        if key == "temperature":
+            v = min(v, _num_or(tr.get("max_temperature"), v))  # never one the highest would bring down
+        a = (self.states.get(c) or {}).get("attributes") or {}
+        return min(max(v, _num_or(a.get("min_temp"), 5.0)), _num_or(a.get("max_temp"), 80.0))
 
     async def _manual_heater(self, fid: str, c: str, target: float, role: str) -> str:
         """One heater (or towel rail) to a temperature, by hand: switched to heating if it's off."""

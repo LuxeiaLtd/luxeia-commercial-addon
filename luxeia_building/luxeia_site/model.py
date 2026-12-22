@@ -47,7 +47,8 @@ DEFAULT_SETTINGS: dict = {
     # at or above this room temperature (0: the building leaves the bypass to the unit and to people)
     "ventilation": {"boost_minutes": 30, "boost_max_minutes": 60, "purge_minutes": 20, "purge_pulse_seconds": 3, "bypass_above": 0},
     # Towel rails (docs/flat-rules.md › Towel rails): a tap on the flat's screen runs one for a while
-    "towel_rails": {"minutes": 60, "extend_minutes": 30, "max_minutes": 180},
+    # A towel rail's temperature when switched on, and the highest it may ever be (no child lock on them)
+    "towel_rails": {"minutes": 60, "extend_minutes": 30, "max_minutes": 180, "temperature": 55, "max_temperature": 60},
     # Going away (docs/flat-rules.md › Going away): a tenant tells the screen when they're back; the
     # heating is kept low, the towel rails and lights off, until warm_hours before they're back.
     # controls_minutes: how long "Use the controls" (facilities, maintenance) holds off the away settings

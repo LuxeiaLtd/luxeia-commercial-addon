@@ -166,7 +166,18 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
             return {}, [], "Choose a temperature."
         if not h["void"] <= value <= h["max"]:
             return {}, [], f"Choose between {_fmt(h['void'])} and {_fmt(h['max'])}."
-        return {"heating_override": {key: value}}, [], ""
+        changes = {"heating_override": {key: value}}
+        if manual:
+            # Maintenance mode is manual: the heaters follow the temperature chosen by hand, so
+            # facilities' temperature (or limit) is carried out now as one, and kept for when it ends.
+            # Before 0.42.2 it was only kept, and Control many flats' "heating set" did nothing (the
+            # owner, 22 December 2026)
+            current = rec.get("target")
+            if key == "target":
+                changes["target"] = value
+            elif current is not None and float(current) > value:
+                changes["target"] = value
+        return changes, [], ""
 
     if command == "ventilation.override":
         mode = body.get("mode")

@@ -845,10 +845,11 @@
 .v2 .bk-opt { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: 12px; background: var(--surface-1); text-align: left; font: inherit; color: var(--text-primary); cursor: pointer; }
 .v2 .bk-opt b { display: block; font-weight: 600; font-size: 14px; }
 .v2 .bk-opt small { display: block; color: var(--text-secondary); font-size: 12.5px; }
-.v2 .bk-opt i { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--border-strong); flex: none; display: grid; place-items: center; background: var(--surface-1); }
+.v2 .bk-opt i { position: relative; box-sizing: border-box; width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--border-strong); flex: none; background: var(--surface-1); }
 .v2 .bk-opt.is-on { border-color: var(--accent); background: var(--accent-tint); }
 .v2 .bk-opt.is-on i { border-color: var(--accent); }
-.v2 .bk-opt.is-on i::after { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+/* The dot in the exact middle: whole pixels throughout (a 1.5px ring left it off centre, the owner) */
+.v2 .bk-opt.is-on i::after { content: ""; position: absolute; inset: 0; margin: auto; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 .v2 .bk-floors { padding-left: 30px; }
 .v2 .bk-rows { display: grid; }
 .v2 .bk-row { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 14px; align-items: center; padding: 12px 10px; border-bottom: 1px solid var(--border-subtle); border-radius: 12px; }

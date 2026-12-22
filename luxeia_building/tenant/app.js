@@ -77,7 +77,7 @@ function toast(text) {
 function now() { return new Date(Date.now() + s.offset); }
 function fmt(d, opts) { try { return new Intl.DateTimeFormat(locale(), { timeZone: s.tz, ...opts }).format(d); } catch { return ''; } }
 function timeText(sec) {
-  const out = fmt(new Date(sec * 1000), { hour: 'numeric', minute: '2-digit', hour12: getLang() === 'en' });
+  const out = fmt(new Date(sec * 1000), { hour: 'numeric', minute: '2-digit', hourCycle: getLang() === 'en' ? 'h12' : 'h23' });
   return getLang() === 'en' ? out.replace(/\s/g, '').toLowerCase() : out;
 }
 function dayText(iso) { return fmt(new Date(`${iso}T12:00:00Z`), { day: 'numeric', month: 'long', year: 'numeric' }); }

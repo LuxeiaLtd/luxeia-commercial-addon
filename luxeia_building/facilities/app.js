@@ -149,7 +149,7 @@ function connect() {
     rebuildAlerts();
     // Pages where someone may be typing or reading only get the menu's count updated
     const typing = ['tenancies', 'log', 'settings', 'staff', 'maintenance', 'messages', 'support', 'devices', 'policies', 'commissioning', 'commission'].includes(route().page) || (['job', 'jobs'].includes(route().page) && m.type !== 'job');
-    soon(!typing || m.type === 'log' && route().page === 'log');
+    soon((!typing && !typingInPage()) || (m.type === 'log' && route().page === 'log' && !typingInPage()), true);
   };
   ws.onclose = (e) => {
     if (s.ws !== ws) return;
@@ -202,7 +202,7 @@ function toast(text) {
 
 function now() { return new Date(Date.now() + s.offset); }
 function tz() { return (s.b && s.b.building.timezone) || 'Europe/London'; }
-function time(d) { return new Intl.DateTimeFormat('en-GB', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: tz() }).format(d).replace(/\s/g, '').toLowerCase(); }
+function time(d) { return new Intl.DateTimeFormat('en-GB', { hour: 'numeric', minute: '2-digit', hourCycle: 'h12', timeZone: tz() }).format(d).replace(/\s/g, '').toLowerCase(); }
 function day(d) { return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: tz() }).format(d); }
 function when(sec) {
   if (!sec) return '';
@@ -293,11 +293,34 @@ function pairPage(floor, code) {
     </div>`;
 }
 
-function soon(full = true) {
+// Redrawing the page replaces what's on it, so it waits for the person (the owner, 22 December 2026:
+// the page scrolled by itself, clicks needed several tries and typing jumped back to the start, as
+// every flat's live update redrew it several times a second): never while a button or finger is down
+// or just after scrolling, and live updates (live = true) at most every LIVE_MS
+const LIVE_MS = 2000;
+function soon(full = true, live = false) {
   s.fullRender = s.fullRender || full;
   clearTimeout(s.renderTimer);
-  s.renderTimer = setTimeout(() => { const f = s.fullRender; s.fullRender = false; render(f); }, 60);
+  const since = Date.now() - (s.lastRender || 0);
+  const go = () => {
+    if (s.pressing || Date.now() - (s.scrolledAt || 0) < 450) { s.renderTimer = setTimeout(go, 150); return; }
+    const f = s.fullRender;
+    s.fullRender = false;
+    s.lastRender = Date.now();
+    render(f);
+  };
+  s.renderTimer = setTimeout(go, live ? Math.max(60, LIVE_MS - since) : 60);
 }
+// A text box in the page being typed in: live updates leave the page alone
+function typingInPage() {
+  const a = document.activeElement;
+  return Boolean(a && $('page').contains(a) && (a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || (a.tagName === 'INPUT' && !['button', 'checkbox', 'radio', 'submit', 'range'].includes(a.type))));
+}
+document.addEventListener('pointerdown', () => { s.pressing = true; }, true);
+for (const ev of ['pointerup', 'pointercancel']) document.addEventListener(ev, () => { s.pressing = false; }, true);
+window.addEventListener('blur', () => { s.pressing = false; });
+for (const ev of ['wheel', 'touchmove']) document.addEventListener(ev, () => { s.scrolledAt = Date.now(); }, { capture: true, passive: true });
+document.addEventListener('scroll', () => { s.scrolledAt = Date.now(); }, { capture: true, passive: true });
 
 function render(full = true) {
   if (!s.me) return;
@@ -340,6 +363,9 @@ function render(full = true) {
   $('page-actions').replaceChildren();
   $('page').classList.toggle('v2', V2.has(page));
   const keepFocus = document.activeElement && document.activeElement.id;
+  // …and where the cursor was in it, so typing carries on where it was
+  const caret = keepFocus && typeof document.activeElement.selectionStart === 'number'
+    ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
   // Lists that scroll keep their place when the page is drawn again (a live update every few
   // seconds sent them back to the top: the owner, 21 December 2026)
   const scrolled = location.hash === s.lastHash ? scrollPlaces() : [];
@@ -370,7 +396,11 @@ function render(full = true) {
   // The new look's bars: their width from data-pct (the Content-Security-Policy allows no style="")
   for (const el of document.querySelectorAll('.v2 .meter i[data-pct]')) el.style.width = `${Math.max(0, Math.min(100, Number(el.dataset.pct)))}%`;
   for (const el of document.querySelectorAll('.v2 .tank i[data-pct]')) el.style.height = `${Math.max(0, Math.min(100, Number(el.dataset.pct)))}%`;
-  if (keepFocus && $(keepFocus)) $(keepFocus).focus({ preventScroll: true });
+  if (keepFocus && $(keepFocus)) {
+    const el = $(keepFocus);
+    el.focus({ preventScroll: true });
+    if (caret && typeof el.setSelectionRange === 'function') { try { el.setSelectionRange(caret[0], caret[1]); } catch { /* not a text box */ } }
+  }
   restoreScroll(scrolled);
 }
 
@@ -1450,6 +1480,17 @@ function flatPage(fid) {
   if (!s.flatLog || s.flatLog.fid !== fid) loadFlatLog(fid);
 }
 
+// What a flat's heating is set to: the building's temperature, or in maintenance mode what the heaters
+// themselves are set to by hand (the owner, 22 December 2026: "set 12°" while its heater was at 30°
+// confused). null when they differ or none says
+function heatSetting(st) {
+  const h = st.heating;
+  if (!h) return null;
+  if (!st.maintenance) return h.target;
+  const sets = (h.heaters || []).filter((x) => x.online && x.mode !== 'off' && x.set != null).map((x) => x.set);
+  return sets.length && sets.every((v) => v === sets[0]) ? sets[0] : null;
+}
+
 const bare = (name, fid) => String(name || '').replace(new RegExp(`^${String(fid).replace('.', '\\.')}\\s+`), '');
 
 function flatOverview(fid, st, tenancy) {
@@ -1480,7 +1521,8 @@ function flatOverview(fid, st, tenancy) {
   const meter = (pct, tone = '') => `<div class="meter${tone ? ` meter--${tone}` : ''}"><i data-pct="${Math.round(pct)}"></i></div>`;
   const stat = (label, icon, value, unit, bar, left, right, tone = '') => `<div class="stat"><div class="stat__top">${esc(label)}${icoSq(icon, tone)}</div><div class="stat__value">${value}<small>${unit}</small></div>${bar}<div class="stat__sub"><span>${left}</span><span>${right}</span></div></div>`;
   const figs = [];
-  if ('temperature' in env) figs.push(stat('Room', 'thermo', env.temperature == null ? '–' : deg(env.temperature), h && h.target != null ? `set ${deg(h.target)}` : '', meter(env.temperature == null ? 0 : (env.temperature - 10) / 15 * 100, 'ok'), h && h.target != null && env.temperature != null ? (Math.abs(env.temperature - h.target) <= 1 ? 'Just right' : env.temperature < h.target ? 'Warming up' : 'Above its setting') : '', h ? `${deg(h.min)} to ${deg(h.max)}` : ''));
+  const setTo = heatSetting(st);
+  if ('temperature' in env) figs.push(stat('Room', 'thermo', env.temperature == null ? '–' : deg(env.temperature), setTo != null ? `set ${deg(setTo)}` : st.maintenance && h ? 'set by hand' : '', meter(env.temperature == null ? 0 : (env.temperature - 10) / 15 * 100, 'ok'), setTo != null && env.temperature != null ? (Math.abs(env.temperature - setTo) <= 1 ? 'Just right' : env.temperature < setTo ? 'Warming up' : 'Above its setting') : '', h ? (st.maintenance ? 'Maintenance mode' : `${deg(h.min)} to ${deg(h.max)}`) : ''));
   if ('humidity' in env) figs.push(stat('Humidity', 'drop', env.humidity == null ? '–' : Math.round(env.humidity), '%', meter(env.humidity || 0, env.humidity > 65 ? 'look' : 'ok'), env.humidity == null ? 'No reading' : env.humidity > 65 ? 'Damp' : env.humidity < 30 ? 'Dry' : 'Comfortable', '40–60%'));
   if ('co2' in env) figs.push(stat('CO₂', 'wind', env.co2 == null ? '–' : Math.round(env.co2), 'ppm', meter((env.co2 || 0) / 20, env.co2 > 1000 ? 'look' : 'ok'), env.co2 == null ? 'No reading' : env.co2 > 1000 ? 'Stuffy' : 'Fresh', 'Stuffy above 1,000'));
   if ('whole_flat' in p) figs.push(stat('Power now', 'bolt', p.whole_flat == null ? '–' : Math.round(p.whole_flat), 'W', meter(Math.min(100, (p.whole_flat || 0) / 20)), kwh ? `${sum(kwh.mine).toFixed(1)} kWh today` : '', kwh ? `average ${sum(kwh.avg).toFixed(1)}` : ''));
@@ -1491,11 +1533,20 @@ function flatOverview(fid, st, tenancy) {
     const set = h.override && h.override.target != null;
     cards.push(`<section class="card" aria-labelledby="c-heat"><div class="card__head">${icoSq('thermo')}<h3 id="c-heat">Heating<small>${st.maintenance ? 'Set by hand (maintenance mode)' : set ? 'Set by you' : st.occupied ? "The tenant's choice" : 'The building sets it'}</small></h3><span class="pill pill--${!h.online ? 'off' : h.heating ? 'ok' : 'off'}">${!h.online ? 'Not responding' : h.heating ? 'Heating' : 'Not heating'}</span></div>
       <div class="card__body"><div class="stat__value">${esc(deg(h.current))}<small>room</small></div>
-      <dl class="facts"><dt>Now</dt><dd>${esc(deg(h.current))}</dd><dt>Keeping it at</dt><dd>${esc(deg(h.target))}${h.heating ? ' · heating' : ''}</dd>
+      <dl class="facts">${(() => {
+        // One heater: its setting is the flat's, so no line of its own (the owner, 22 December 2026)
+        const hs = h.heaters || [], one = hs.length === 1 ? hs[0] : null;
+        const setBtn = (x) => (st.maintenance && x.online && can('control') ? ` <button type="button" class="linkbtn${pend('heat')}" data-act="heater-set" data-heater="${esc(x.entity)}" data-name="${esc(bare(x.name, fid))}" data-set="${esc(x.set ?? '')}">Set it<span class="sr"> (${esc(bare(x.name, fid))})</span></button>` : '');
+        if (st.maintenance) {
+          const v = one ? (!one.online ? 'Not responding' : one.mode === 'off' ? 'Off' : `${esc(deg(one.set))}`) : setTo != null ? esc(deg(setTo)) : 'Each by hand, below';
+          return `<dt>${one ? 'Heater set to' : 'Heaters set to'}</dt><dd class="heater-row">${v}${h.heating ? ' · heating' : ''}${one ? setBtn(one) : ''}</dd>`;
+        }
+        return `<dt>Keeping it at</dt><dd>${esc(deg(h.target))}${h.heating ? ' · heating' : ''}${one && one.online && one.by_room ? '<small class="t-small"> · worked from the room’s reading</small>' : ''}</dd>`;
+      })()}
         <dt>Tenant can choose</dt><dd>${st.maintenance ? 'Anything, from the screen (maintenance mode)' : set ? 'No: set by you' : `${esc(deg(h.min))} to ${esc(deg(h.max))}`}</dd>
-        ${(h.heaters || []).map((x) => `<dt>${esc(bare(x.name, fid))}</dt><dd class="heater-row">${!x.online ? 'Not responding' : x.mode === 'off' ? 'Off' : `Set to ${esc(deg(x.set))}${x.reads != null ? ` · reads ${esc(deg(x.reads))}` : ''}`}${x.online && x.by_room && !st.maintenance ? '<small class="t-small"> · worked from the room’s reading</small>' : ''}${st.maintenance && x.online && can('control') ? ` <button type="button" class="linkbtn${pend('heat')}" data-act="heater-set" data-heater="${esc(x.entity)}" data-name="${esc(bare(x.name, fid))}" data-set="${esc(x.set ?? '')}">Set it<span class="sr"> (${esc(bare(x.name, fid))})</span></button>` : ''}</dd>`).join('')}</dl>
+        ${(h.heaters || []).length < 2 ? '' : (h.heaters || []).map((x) => `<dt>${esc(bare(x.name, fid))}</dt><dd class="heater-row">${!x.online ? 'Not responding' : x.mode === 'off' ? 'Off' : `Set to ${esc(deg(x.set))}${x.reads != null ? ` · reads ${esc(deg(x.reads))}` : ''}`}${x.online && x.by_room && !st.maintenance ? '<small class="t-small"> · worked from the room’s reading</small>' : ''}${st.maintenance && x.online && can('control') ? ` <button type="button" class="linkbtn${pend('heat')}" data-act="heater-set" data-heater="${esc(x.entity)}" data-name="${esc(bare(x.name, fid))}" data-set="${esc(x.set ?? '')}">Set it<span class="sr"> (${esc(bare(x.name, fid))})</span></button>` : ''}</dd>`).join('')}</dl>
         ${(h.heaters || []).length && can('control') && !st.maintenance ? '<p class="kit-note">The building sets each heater from the flat\'s temperature. To set heaters by hand, put the flat in maintenance mode.</p>' : ''}
-      ${can('control') ? `<div class="card__actions"><span class="kit-note">${st.maintenance ? 'Sets every heater to it now; set one heater by hand above.' : 'Changing it here takes over from the tenant.'}</span><div class="kit-row"><button type="button" class="btn btn--secondary btn--sm${pend('heat')}" data-act="heat-fixed">Set a temperature</button><button type="button" class="btn btn--secondary btn--sm${pend('heat')}" data-act="heat-max">Set a maximum</button>${h.override ? `<button type="button" class="btn btn--quiet btn--sm${pend('heat')}" data-act="heat-clear">Give control back</button>` : ''}</div></div>` : ''}</div></section>`);
+      ${can('control') ? `<div class="card__actions"><span class="kit-note">${st.maintenance ? `Sets every heater to it now${(h.heaters || []).length > 1 ? '; set one heater by hand above' : ''}.` : 'Changing it here takes over from the tenant.'}</span><div class="kit-row"><button type="button" class="btn btn--secondary btn--sm${pend('heat')}" data-act="heat-fixed">Set a temperature</button><button type="button" class="btn btn--secondary btn--sm${pend('heat')}" data-act="heat-max">Set a maximum</button>${h.override ? `<button type="button" class="btn btn--quiet btn--sm${pend('heat')}" data-act="heat-clear">Give control back</button>` : ''}</div></div>` : ''}</div></section>`);
   }
   if (v) {
     // An MVHR with Boost, Purge and Bypass relays: just those three buttons (the owner, 21 December 2026)
@@ -1837,7 +1888,7 @@ async function importDialog() {
   const v = await ask({
     title: 'Import tenancies from a spreadsheet',
     fields: [
-      { html: '<p class="note">Save the spreadsheet as CSV with the columns Flat, Reference, Start and End (Email and First name too, if you have them: the first name greets the tenant on their screen). Dates like 29/01/2027. <a href="/api/tenancies-template.csv" download>Download an example</a>.</p>' },
+      { html: '<p class="note">Save the spreadsheet as CSV with the columns Flat, Reference, Start, End and First name (the first name greets the tenant on their screen), and Email if you have them. Dates like 29/01/2027. <a href="/api/tenancies-template.csv" download>Download an example</a>.</p>' },
       { html: '<label class="field"><span>The spreadsheet (CSV)</span><input type="file" name="file" accept=".csv,text/csv"></label>' },
     ],
     ok: 'Check it',
@@ -3186,10 +3237,10 @@ document.addEventListener('click', async (e) => {
       { name: 'start', label: 'From', type: 'date', value: t ? t.start : todayISO() },
       { name: 'end', label: 'To', type: 'date', value: t ? t.end : '' },
       { name: 'email', label: 'Tenant\'s email, for the phone app (optional)', type: 'email', value: t ? t.email : '' },
-      { name: 'first_name', label: 'Tenant\'s first name, for the screen\'s welcome (optional)', value: t ? (t.first_name || '') : '' },
+      { name: 'first_name', label: 'Tenant\'s first name (their screen welcomes them by it)', value: t ? (t.first_name || '') : '' },
     ];
     if (t) fields.push({ html: '<button type="button" class="link" id="tenancy-remove">Remove this tenancy</button>' });
-    const p = ask({ title: t ? `Tenancy ${t.ref}` : 'Add a tenancy', fields, check: (x) => (!x.ref.trim() ? 'Give the reference.' : !x.start || !x.end ? 'Give both dates.' : '') });
+    const p = ask({ title: t ? `Tenancy ${t.ref}` : 'Add a tenancy', fields, check: (x) => (!x.ref.trim() ? 'Give the reference.' : !x.start || !x.end ? 'Give both dates.' : !x.first_name.trim() && (!t || t.first_name || x.end >= todayISO()) ? "Give the tenant's first name: their screen welcomes them by it." : '') });
     const rm = $('tenancy-remove');
     if (rm) rm.onclick = async () => {
       $('dialog').close();

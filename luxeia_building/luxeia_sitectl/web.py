@@ -538,7 +538,7 @@ async def sign_out_tenant(request: web.Request) -> web.Response:
 # The students' app's invite in words, as the facilities app says it (appShort in app.js)
 INVITE_WORDS = {"sent": "Invited, not signed in", "failed": "Invite couldn't send", "waiting": "Inviting",
                 "later": "Not started", "no_email": "No email", "no_address": "Not set up"}
-TEMPLATE = "Flat,Reference,Start,End,Email,First name\r\n1.01,INC-2027-0001,29/01/2027,30/06/2027,,\r\n"
+TEMPLATE = "Flat,Reference,Start,End,Email,First name\r\n1.01,INC-2027-0001,29/01/2027,30/06/2027,,Aisha\r\n"
 
 
 async def tenancy_template(request: web.Request) -> web.Response:
@@ -600,12 +600,12 @@ async def tenancies_csv(request: web.Request) -> web.Response:
     today = site.today().isoformat()
     buf = io.StringIO()
     w = safecsv.writer(buf)
-    w.writerow(["Flat", "Reference", "Start", "End", "Email", "Status", "Students' app"])
+    w.writerow(["Flat", "Reference", "Start", "End", "Email", "First name", "Status", "Students' app"])
     for t in sorted((t for t in site.tenancies if t["flat"] in flats), key=lambda t: (t["flat"], t["start"])):
         state = "Ended" if t["end"] < today else "Starts soon" if t["start"] > today else "Current"
         app = site.tenant_app_status(t) or {}
         phones = app.get("phones") or 0
-        w.writerow([t["flat"], t["ref"], t["start"], t["end"], t.get("email", ""), state,
+        w.writerow([t["flat"], t["ref"], t["start"], t["end"], t.get("email", ""), t.get("first_name", ""), state,
                     f"Signed in ({phones})" if phones else INVITE_WORDS.get(app.get("invite"), "")])
     return web.Response(body=("\ufeff" + buf.getvalue()).encode("utf-8"), content_type="text/csv", charset="utf-8",
                         headers={"Content-Disposition": f'attachment; filename="{site.building.key.replace("/", "-")}-tenancies.csv"'})

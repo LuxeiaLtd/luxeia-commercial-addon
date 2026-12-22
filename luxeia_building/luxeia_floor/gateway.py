@@ -214,7 +214,8 @@ async def live(request: web.Request) -> web.StreamResponse:
                 pass
 
     async def pump():
-        await ws.send_str(json.dumps({"type": "hello", "role": c["role"], "flat": c["flat"], "now": ctl.clock(), "tz": ctl.building.timezone}))
+        await ws.send_str(json.dumps({"type": "hello", "role": c["role"], "flat": c["flat"], "now": ctl.clock(), "tz": ctl.building.timezone,
+                                      "build": request.app.get(BUILD, "")}))
         for fid in sorted(ctl.views):
             if _may_see(c, fid) and (m := message(fid)):
                 await ws.send_str(m)
@@ -315,13 +316,29 @@ async def security_headers(request: web.Request, handler):
         response.headers["Content-Security-Policy"] = screen_csp(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
-        # The page itself is always checked; its files can be kept a while
-        response.headers["Cache-Control"] = "no-cache" if request.path.endswith(("/", ".html")) else "max-age=3600"
+        # Every file is checked each time it's loaded (a quick "not changed" over the building network):
+        # kept for an hour, a Wall Display ran the new page with the old script after an update and
+        # drew only the cards' outlines (the owner's Flat 10, 22 December 2026)
+        response.headers["Cache-Control"] = "no-cache"
     return response
 
 
+def screen_build(folder: Path) -> str:
+    """The screen's files' fingerprint: a screen running another build reloads (screen.js)."""
+    import hashlib
+
+    h = hashlib.sha256()
+    for p in sorted(folder.rglob("*")):
+        if p.is_file() and "tests" not in p.relative_to(folder).parts:
+            h.update(str(p.relative_to(folder)).encode())
+            h.update(p.read_bytes())
+    return h.hexdigest()[:12]
+
+
 async def screen_index(request: web.Request) -> web.StreamResponse:
-    return web.FileResponse(request.app[SCREEN] / "index.html")
+    html = (request.app[SCREEN] / "index.html").read_text()
+    html = html.replace('<meta charset="utf-8">', f'<meta charset="utf-8">\n  <meta name="luxeia-build" content="{request.app[BUILD]}">', 1)
+    return web.Response(text=html, content_type="text/html")
 
 
 async def to_screen(request: web.Request) -> web.StreamResponse:
@@ -329,6 +346,7 @@ async def to_screen(request: web.Request) -> web.StreamResponse:
 
 
 SCREEN = web.AppKey("screen", Path)
+BUILD = web.AppKey("build", str)
 
 
 def make_app(controller: Controller, screen: Path | None = None) -> web.Application:
@@ -339,6 +357,7 @@ def make_app(controller: Controller, screen: Path | None = None) -> web.Applicat
     folder = screen or _screen_folder()
     if folder:
         app[SCREEN] = folder
+        app[BUILD] = screen_build(folder)
         app.router.add_get("/", to_screen)
         app.router.add_get("/screen", to_screen)
         app.router.add_get("/screen/", screen_index)

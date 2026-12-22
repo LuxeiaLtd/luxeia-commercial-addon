@@ -58,7 +58,7 @@ function rangeText(a, b) {
 function bucketLabel(t, period, tz, long = false) {
   const d = new Date(t * 1000);
   const fmt = (o) => new Intl.DateTimeFormat('en-GB', { ...o, timeZone: tz }).format(d);
-  if (period === 'hour') return fmt({ hour: 'numeric', hour12: true }).replace(/\s/g, '').toLowerCase() + (long ? `, ${fmt({ day: 'numeric', month: 'short' })}` : '');
+  if (period === 'hour') return fmt({ hour: 'numeric', hourCycle: 'h12' }).replace(/\s/g, '').toLowerCase() + (long ? `, ${fmt({ day: 'numeric', month: 'short' })}` : '');
   if (period === 'month') return fmt({ month: long ? 'long' : 'short', year: 'numeric' });
   return long ? fmt({ weekday: 'short', day: 'numeric', month: 'short' }) : fmt({ day: 'numeric', month: 'short' });
 }

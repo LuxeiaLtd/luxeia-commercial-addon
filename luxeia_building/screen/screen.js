@@ -130,7 +130,7 @@ function shownMessages() {
 }
 function clockText(sec) {
   try {
-    const out = new Intl.DateTimeFormat(locale(), { hour: 'numeric', minute: '2-digit', hour12: getLang() === 'en', timeZone: s.tz }).format(new Date(sec * 1000));
+    const out = new Intl.DateTimeFormat(locale(), { hour: 'numeric', minute: '2-digit', hourCycle: getLang() === 'en' ? 'h12' : 'h23', timeZone: s.tz }).format(new Date(sec * 1000));
     return getLang() === 'en' ? out.replace(/\s/g, '').toLowerCase() : out;
   } catch { return ''; }
 }
@@ -257,6 +257,12 @@ function connect() {
     let msg;
     try { msg = JSON.parse(e.data); } catch { return; }
     if (msg.type === 'hello') {
+      // The floor has newer screen files (an update): load them, at most once a minute
+      const mine = (document.querySelector('meta[name="luxeia-build"]') || {}).content;
+      if (msg.build && mine && msg.build !== mine) {
+        const last = Number(sessionStorage.getItem('luxeia_reloaded') || 0);
+        if (Date.now() - last > 60000) { sessionStorage.setItem('luxeia_reloaded', String(Date.now())); location.reload(); return; }
+      }
       s.conn = 'open';
       s.retry = 1000;
       clock(msg);
@@ -624,7 +630,9 @@ function drawWelcome() {
     $('wl-kind').textContent = t('Welcome to your new home', {}, shown);
     $('wl-hello').textContent = name ? t('Hello {name}', { name }, shown) : t('Welcome', {}, shown);
     $('wl-text').textContent = t('This screen runs your flat: the lights, the heating, fresh air and more. First, which language would you like?', {}, shown);
-    for (const el of [$('wl-kind'), $('wl-hello'), $('wl-text')]) { el.lang = shown; el.dir = RTL.has(shown) ? 'rtl' : 'ltr'; }
+    // Written in its own direction, but always lined up on the left while it cycles (the owner, 22
+    // December 2026: the text jumped from side to side with Arabic and Urdu)
+    for (const el of [$('wl-kind'), $('wl-hello'), $('wl-text')]) { el.lang = shown; el.dir = RTL.has(shown) ? 'rtl' : 'ltr'; el.style.textAlign = 'left'; }
     $('wl-langs').innerHTML = LANGS.map(([code, nm]) => `<button type="button" class="opt${code === shown ? ' is-on' : ''}" data-action="wl-lang" data-lang="${code}" lang="${code}" aria-pressed="${code === (w.chosen || '')}">${esc(nm)}</button>`).join('');
     $('wl-langs').hidden = false;
     $('wl-dots').innerHTML = dots(0);
@@ -642,7 +650,7 @@ function drawWelcome() {
   $('wl-kind').textContent = t('{n} of {all} · {what}', { n: w.step + 1, all: total, what: t(st.label) });
   $('wl-hello').textContent = t(st.title);
   $('wl-text').textContent = t(st.text);
-  for (const el of [$('wl-kind'), $('wl-hello'), $('wl-text')]) { el.lang = locale(); el.dir = ''; }
+  for (const el of [$('wl-kind'), $('wl-hello'), $('wl-text')]) { el.lang = locale(); el.dir = ''; el.style.textAlign = ''; }
   $('wl-langs').hidden = true;
   $('wl-dots').innerHTML = dots(w.step);
   $('wl-next').textContent = w.step === steps.length ? t('Done') : t('Next');
@@ -767,7 +775,7 @@ function now() { return new Date(Date.now() + s.offset); }
 
 function timeText(d) {
   try {
-    const out = new Intl.DateTimeFormat(locale(), { hour: 'numeric', minute: '2-digit', hour12: getLang() === 'en', timeZone: s.tz }).format(d);
+    const out = new Intl.DateTimeFormat(locale(), { hour: 'numeric', minute: '2-digit', hourCycle: getLang() === 'en' ? 'h12' : 'h23', timeZone: s.tz }).format(d);
     return getLang() === 'en' ? out.replace(/\s/g, '').toLowerCase() : out;
   } catch { return ''; }
 }
@@ -779,7 +787,7 @@ function dayText(d) {
 }
 
 function hourHere(d) {
-  try { return Number(new Intl.DateTimeFormat('en-GB', { hour: 'numeric', hour12: false, timeZone: s.tz }).format(d)) % 24; } catch { return d.getHours(); }
+  try { return Number(new Intl.DateTimeFormat('en-GB', { hour: 'numeric', hourCycle: 'h23', timeZone: s.tz }).format(d)) % 24; } catch { return d.getHours(); }
 }
 
 function theme() {
