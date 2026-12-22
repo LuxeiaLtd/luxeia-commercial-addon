@@ -51,6 +51,8 @@ TEXT = {
     "screen_away": ("amber", "The flat's screen isn't connected",
                     "Check it has power and shows the flat's page. If its settings were changed, set its Home Assistant address back "
                     "to the floor's screen page (the installer handbook says how), or set it up again from this page.", ""),
+    "loud_night": ("amber", "Loud during quiet hours",
+                   "Levels only: nothing is recorded. Speak to the tenant if it carries on, or raise a job.", ""),
     "not_found": ("amber", "Devices aren't set up in Home Assistant", "Run the commissioning tool for this flat.", ""),
 }
 
@@ -132,6 +134,11 @@ def evaluate(state: dict, rec: dict, settings: dict, conditions: dict, now: floa
     away = float(a.get("screen_away_minutes", 15) or 0) * 60
     if away and sc.get("away_since") and now - sc["away_since"] >= away:
         add("screen_away", sc["away_since"] + away)
+    # Loud during the building's quiet hours for a while (logbook.py keeps the spell)
+    spell = rec.get("sound_spell")
+    so = settings.get("sound") or {}
+    if spell and now - spell["start"] >= float(so.get("loud_minutes", 15)) * 60:
+        add("loud_night", spell["start"])
     # Maintenance mode left on past its planned end: someone may have forgotten it
     mm = rec.get("maintenance") or {}
     if mm.get("until"):
@@ -152,6 +159,9 @@ def evaluate(state: dict, rec: dict, settings: dict, conditions: dict, now: floa
         if key == "heater_fault":
             names = state["heater_faults"]
             text = f"{names[0]} reports a fault" if len(names) == 1 else f"{len(names)} heaters report a fault: {', '.join(names)}"
+        if key == "loud_night":
+            text = (f"Loud during quiet hours: above {so.get('loud_db', 70)} dB for {round((now - spell['start']) / 60)} minutes, "
+                    f"loudest {round(spell['peak'])} dB. Levels only: nothing is recorded")
         if key == "not_found":
             text = f"{len(state['missing'])} device(s) not found in Home Assistant: {', '.join(state['missing'])}"
         item = {"id": key, "level": level, "since": since, "text": text, "do": do, "tenant": tenant}

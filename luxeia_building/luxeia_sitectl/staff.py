@@ -208,6 +208,12 @@ class Staff:
         for k, n in (("phone", 80), ("company", 80)):
             if k in data:
                 out[k] = str(data.get(k) or "").strip()[:n]
+        if "mobile" in data:
+            from .texts import mobile
+            raw = str(data.get("mobile") or "").strip()
+            if raw and not mobile(raw):
+                raise ValueError("That mobile number doesn't look right. Type it as 07700 900123 or +44 7700 900123.")
+            out["mobile"] = mobile(raw) if raw else ""
         role = out.get("role") or (existing or {}).get("role")
         until = out.get("until", (existing or {}).get("until"))
         if role == "contractor" and not until:
@@ -253,12 +259,14 @@ class Staff:
         if not p:
             return None, "That account isn't here any more."
         try:
-            clean = self._check({k: v for k, v in data.items() if k in ("name", "role", "scope", "from", "until", "status", "phone", "company")}, p)
+            clean = self._check({k: v for k, v in data.items() if k in ("name", "role", "scope", "from", "until", "status", "phone", "company", "mobile")}, p)
         except ValueError as e:
             return None, str(e)
         if email == actor.get("email") and any(k in clean and clean[k] != p.get(k) for k in ("role", "scope", "status", "from", "until")):
             return None, "You can't change your own role, floors or access. Ask someone else who can add staff."
-        err = self._may_manage(actor, p["role"])
+        # Anyone may keep their own name, phone and mobile up to date
+        own = email == actor.get("email") and all(clean[k] == p.get(k) for k in clean if k not in ("name", "phone", "mobile"))
+        err = "" if own else self._may_manage(actor, p["role"])
         if err:
             return None, err
         if "role" in clean and clean["role"] != p["role"]:
@@ -320,7 +328,7 @@ class Staff:
     def public(self, email: str) -> dict:
         p = self.people[email]
         return {"email": email, **{k: p.get(k, d) for k, d in (("name", email), ("role", "manager"), ("scope", []), ("status", "active"),
-                                                                 ("from", ""), ("until", ""), ("phone", ""), ("company", ""), ("added", 0),
+                                                                 ("from", ""), ("until", ""), ("phone", ""), ("mobile", ""), ("company", ""), ("added", 0),
                                                                  ("by", ""), ("last", 0), ("must_change", False))},
                 "role_label": ROLES[p["role"]]["label"], "access": self.access(p)[1]}
 

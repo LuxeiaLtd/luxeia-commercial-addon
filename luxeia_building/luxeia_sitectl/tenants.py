@@ -117,6 +117,11 @@ class Tenants:
             self._save()
         return {**s, "ends": t["end"], "ref": t["ref"]}
 
+    @staticmethod
+    def hash(token: str) -> str:
+        """The session's own key here (its token's hash), for what belongs to it (its phone's alerts)."""
+        return _h(token or "")
+
     def sign_out(self, token: str) -> None:
         if self.sessions.pop(_h(token or ""), None):
             self._save()

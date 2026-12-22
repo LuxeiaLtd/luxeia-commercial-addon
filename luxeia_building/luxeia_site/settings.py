@@ -16,6 +16,7 @@ SCHEMA: list[dict] = [
     {"path": "heating.min", "group": "Heating", "label": "Lowest a tenant can choose", "kind": "number", "min": 5, "max": 30, "step": 0.5, "unit": "°"},
     {"path": "heating.max", "group": "Heating", "label": "Highest a tenant can choose", "kind": "number", "min": 5, "max": 30, "step": 0.5, "unit": "°"},
     {"path": "heating.start", "group": "Heating", "label": "Set for a new tenancy", "kind": "number", "min": 5, "max": 30, "step": 0.5, "unit": "°"},
+    {"path": "heating.room_reading", "group": "Heating", "label": "A flat's temperature is read from", "kind": "choice", "choices": [["heater", "Its panel heater"], ["sensor", "Its room sensor, else the screen"]]},
     {"path": "heating.thermostat", "group": "Heating", "label": "Heaters follow the reading of", "kind": "choice", "choices": [["auto", "Room, if a heater reads out"], ["room", "Always the room"], ["heater", "Each heater"]]},
     {"path": "heating.heater_error", "group": "Heating", "label": "A heater reads out by more than", "kind": "number", "min": 0.5, "max": 10, "step": 0.5, "unit": "°"},
     {"path": "heating.standby", "group": "Heating", "label": "A heater worked from the room's reading waits at (while the room is warm enough)", "kind": "number", "min": 5, "max": 16, "step": 0.5, "unit": "°"},
@@ -43,8 +44,8 @@ SCHEMA: list[dict] = [
     {"path": "maintenance_mode.max_hours", "group": "Maintenance mode", "label": "The longest maintenance mode can be planned for", "kind": "number", "min": 1, "max": 336, "step": 1, "unit": "hours"},
     {"path": "ventilation.boost_minutes", "group": "Ventilation", "label": "A tenant's boost lasts", "kind": "number", "min": 5, "max": 120, "step": 5, "unit": "min"},
     {"path": "ventilation.boost_max_minutes", "group": "Ventilation", "label": "Longest boost allowed", "kind": "number", "min": 5, "max": 240, "step": 5, "unit": "min"},
-    {"path": "ventilation.purge_minutes", "group": "Ventilation", "label": "A purge lasts, unless building management say", "kind": "number", "min": 5, "max": 120, "step": 5, "unit": "min"},
-    {"path": "ventilation.purge_max_minutes", "group": "Ventilation", "label": "Longest purge allowed", "kind": "number", "min": 5, "max": 480, "step": 5, "unit": "min"},
+    {"path": "ventilation.purge_minutes", "group": "Ventilation", "label": "The MVHR runs a purge for (its own setting, for showing how long it runs)", "kind": "number", "min": 1, "max": 120, "step": 1, "unit": "min"},
+    {"path": "ventilation.purge_pulse_seconds", "group": "Ventilation", "label": "A purge pulses its relay on for", "kind": "number", "min": 1, "max": 30, "step": 1, "unit": "s"},
     {"path": "ventilation.bypass_above", "group": "Ventilation", "label": "Open the summer bypass when a room is at or above (0: leave it to the unit)", "kind": "number", "min": 0, "max": 35, "step": 0.5, "unit": "°"},
     {"path": "alerts.too_cold", "group": "Alerts", "label": "Too cold, in an occupied flat, below", "kind": "number", "min": 5, "max": 20, "step": 0.5, "unit": "°"},
     {"path": "alerts.too_hot", "group": "Alerts", "label": "Too hot, above", "kind": "number", "min": 20, "max": 40, "step": 0.5, "unit": "°"},
@@ -77,6 +78,30 @@ SCHEMA: list[dict] = [
     {"path": "reports.water_price", "group": "Reports", "label": "Water price, with sewerage", "kind": "number", "min": 0, "max": 50, "step": 0.01, "unit": "£ per m³"},
     {"path": "reports.water_carbon", "group": "Reports", "label": "Water's carbon", "kind": "number", "min": 0, "max": 5, "step": 0.001, "unit": "kg CO₂e per m³"},
     {"path": "reports.overheat", "group": "Reports", "label": "Overheating, in an occupied flat, above", "kind": "number", "min": 20, "max": 40, "step": 0.5, "unit": "°"},
+    {"path": "air.co2_fresh", "group": "Air and sound", "label": "Fresh air, carbon dioxide below", "kind": "number", "min": 400, "max": 2000, "step": 50, "unit": "ppm"},
+    {"path": "air.co2_stale", "group": "Air and sound", "label": "Stale air, carbon dioxide above", "kind": "number", "min": 600, "max": 5000, "step": 50, "unit": "ppm"},
+    {"path": "air.pm25_good", "group": "Air and sound", "label": "Clean, fine dust (PM2.5) below", "kind": "number", "min": 1, "max": 100, "step": 1, "unit": "µg/m³"},
+    {"path": "air.pm25_poor", "group": "Air and sound", "label": "Poor, fine dust (PM2.5) above", "kind": "number", "min": 5, "max": 500, "step": 1, "unit": "µg/m³"},
+    {"path": "air.pm10_good", "group": "Air and sound", "label": "Clean, larger dust (PM10) below", "kind": "number", "min": 1, "max": 200, "step": 1, "unit": "µg/m³"},
+    {"path": "air.pm10_poor", "group": "Air and sound", "label": "Poor, larger dust (PM10) above", "kind": "number", "min": 5, "max": 1000, "step": 1, "unit": "µg/m³"},
+    {"path": "air.voc_look", "group": "Air and sound", "label": "Something new in the air, chemicals (VOC index) above", "kind": "number", "min": 100, "max": 500, "step": 10, "unit": ""},
+    {"path": "air.nox_look", "group": "Air and sound", "label": "Worth a look, fumes (NOx index) above", "kind": "number", "min": 1, "max": 500, "step": 1, "unit": ""},
+    {"path": "air.humidity_low", "group": "Air and sound", "label": "Dry, humidity below", "kind": "number", "min": 10, "max": 60, "step": 1, "unit": "%"},
+    {"path": "air.humidity_high", "group": "Air and sound", "label": "Damp, humidity above", "kind": "number", "min": 50, "max": 95, "step": 1, "unit": "%"},
+    {"path": "air.sound_quiet", "group": "Air and sound", "label": "Quiet, sound below", "kind": "number", "min": 20, "max": 80, "step": 1, "unit": "dB"},
+    {"path": "air.sound_loud", "group": "Air and sound", "label": "Loud, sound above", "kind": "number", "min": 40, "max": 120, "step": 1, "unit": "dB"},
+    {"path": "air.shower_rise", "group": "Air and sound", "label": "A shower: humidity up by this much within 10 minutes boosts the fresh air", "kind": "number", "min": 3, "max": 30, "step": 1, "unit": "%"},
+    {"path": "air.shower_minutes", "group": "Air and sound", "label": "A shower's boost lasts at most", "kind": "number", "min": 10, "max": 180, "step": 5, "unit": "min"},
+    {"path": "air.nudge_minutes", "group": "Air and sound", "label": "The screen suggests fresh air once the air's been stale or damp for", "kind": "number", "min": 2, "max": 120, "step": 1, "unit": "min"},
+    {"path": "policies.shower_boost", "group": "Policies", "label": "Boost the fresh air by itself after a shower", "kind": "choice", "choices": [["on", "On"], ["off", "Off"]]},
+    {"path": "policies.air_nudge", "group": "Policies", "label": "The flat's screen suggests fresh air when the air's stale", "kind": "choice", "choices": [["on", "On"], ["off", "Off"]]},
+    {"path": "sound.quiet_from", "group": "Air and sound", "label": "Quiet hours start at", "kind": "number", "min": 0, "max": 23, "step": 1, "unit": ":00"},
+    {"path": "sound.quiet_to", "group": "Air and sound", "label": "Quiet hours end at", "kind": "number", "min": 0, "max": 23, "step": 1, "unit": ":00"},
+    {"path": "sound.loud_db", "group": "Air and sound", "label": "Loud during quiet hours, above", "kind": "number", "min": 40, "max": 100, "step": 1, "unit": "dB"},
+    {"path": "sound.loud_minutes", "group": "Air and sound", "label": "for at least", "kind": "number", "min": 1, "max": 120, "step": 1, "unit": "min"},
+    {"path": "screens.red_again_minutes", "group": "Screens", "label": "An urgent pop-up dismissed comes back every", "kind": "number", "min": 2, "max": 240, "step": 1, "unit": "min"},
+    {"path": "screens.welcome_days", "group": "Screens", "label": "Welcome a new tenant on their screen for a tenancy begun in the last", "kind": "number", "min": 0, "max": 60, "step": 1, "unit": "days"},
+    {"path": "screens.amber_again_minutes", "group": "Screens", "label": "Any other pop-up comes back at most every", "kind": "number", "min": 10, "max": 1440, "step": 5, "unit": "min"},
     {"path": "reports.co2_high", "group": "Reports", "label": "Stuffy, CO₂ above", "kind": "number", "min": 600, "max": 5000, "step": 50, "unit": "ppm"},
     {"path": "reports.high_use_percent", "group": "Reports", "label": "Flag a flat using more than the average by", "kind": "number", "min": 10, "max": 500, "step": 5, "unit": "%"},
     {"path": "reports.flow_hours", "group": "Reports", "label": "Possible leak: water running without a break for", "kind": "number", "min": 1, "max": 24, "step": 1, "unit": "hours"},
@@ -84,6 +109,9 @@ SCHEMA: list[dict] = [
     {"path": "reports.void_water_litres_day", "group": "Reports", "label": "Flag an empty flat using more water than", "kind": "number", "min": 0, "max": 500, "step": 1, "unit": "litres a day"},
 ]
 BY_PATH = {s["path"]: s for s in SCHEMA}
+# Settings no longer used: a building that saved one keeps its other settings (a purge is now a pulse,
+# the MVHR running it for its own time, so there's no longest purge to allow)
+RETIRED = {"ventilation.purge_max_minutes"}
 
 
 def get(settings: dict, path: str):
@@ -117,6 +145,11 @@ def check(settings: dict) -> list[str]:
     mm = settings.get("maintenance_mode") or {}
     if mm and mm.get("hours", 0) > mm.get("max_hours", 72):
         problems.append("Maintenance mode's usual length can't be longer than the longest it can be planned for.")
+    a = settings.get("air") or {}
+    for low, high, words in (("co2_fresh", "co2_stale", "Fresh air"), ("pm25_good", "pm25_poor", "Clean fine dust"), ("pm10_good", "pm10_poor", "Clean larger dust"),
+                             ("humidity_low", "humidity_high", "Dry"), ("sound_quiet", "sound_loud", "Quiet")):
+        if low in a and high in a and a[low] >= a[high]:
+            problems.append(f"{words} must be below the level above it.")
     if settings.get("void_water") not in ("open", "closed"):
         problems.append("An empty flat's water must be left on or turned off.")
     return problems
@@ -128,6 +161,8 @@ def apply(defaults: dict, changes: dict) -> tuple[dict, list[str]]:
     problems = []
     for path, value in (changes or {}).items():
         spec = BY_PATH.get(path)
+        if not spec and path in RETIRED:
+            continue
         if not spec:
             problems.append(f"There's no setting called {path}.")
             continue
@@ -138,7 +173,7 @@ def apply(defaults: dict, changes: dict) -> tuple[dict, list[str]]:
                 problems.append(f"{spec['label']}: give a number.")
                 continue
             if not spec["min"] <= value <= spec["max"]:
-                problems.append(f"{spec['label']}: between {spec['min']:g} and {spec['max']:g}{' ' + spec['unit'] if spec['unit'] not in ('°', '%') else spec['unit']}.")
+                problems.append(f"{spec['label']}: between {spec['min']:g} and {spec['max']:g}{' ' + spec['unit'] if spec['unit'] not in ('°', '%', '') else spec['unit']}.")
                 continue
             value = int(value) if float(value).is_integer() and spec["step"] >= 1 else round(value, 2)
         elif spec["kind"] == "choice":

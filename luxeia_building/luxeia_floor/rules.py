@@ -32,8 +32,14 @@ def round_step(value: float, step: float) -> float:
     return round(math.floor(value / step + 0.5) * step, 2)
 
 
+# In maintenance mode the building's limits don't apply (docs/maintenance-mode.md): any sensible setting
+MANUAL_RANGE = (5.0, 35.0)
+
+
 def heating_limits(rec: dict, settings: dict) -> tuple[float, float]:
-    """The range the tenant may choose in."""
+    """The range the tenant may choose in (in maintenance mode, anything sensible)."""
+    if in_maintenance(rec):
+        return MANUAL_RANGE
     h = settings["heating"]
     hi = h["max"]
     ov = rec.get("heating_override") or {}
@@ -171,14 +177,18 @@ def ventilation_why(rec: dict, ventilation: dict, now: float, settings: dict | N
     ov = rec.get("ventilation_override")
     if ov in modes:
         return ov, "building management set it"
-    if rec.get("purge_until", 0) > now and "purge" in modes:
-        # A purge (rapid air change: heat, odours, fumes), started by building management for a while
-        return "purge", "a purge started by building management is running"
+    if rec.get("purge_pulse_until", 0) > now and "purge" in modes:
+        # A purge (rapid air change: heat, odours, fumes): its relay pulsed for a few seconds, the
+        # MVHR running it for its own set time after
+        return "purge", "building management started a purge (the relay is pulsed, the MVHR runs it for its own time)"
     if rec.get("boost_until", 0) > now and "boost" in modes:
         src = rec.get("boost_from") or ""
         return "boost", f"a boost{' from ' + src if src else ''} is running"
     if fx.get("ventilation") and fx["ventilation"][0] in modes:
         return fx["ventilation"][0], f"the building's policy “{fx['ventilation'][1]}” sets it"
+    if rec.get("shower_until", 0) > now and policy_on(settings or {}, "shower_boost") and "boost" in modes and not rec.get("boost_until", 0) > now:
+        # Boosted by itself after a shower (policies.shower_boost), until the air's dry again
+        return "boost", "a shower raised the humidity, so it's boosted until the air is dry again"
     if not rec.get("occupied") and policy_on(settings or {}, "void_ventilation") and "background" in modes:
         # Only an MVHR with a low setting has one to run in an empty flat
         return "background", "the flat is empty and the policy “Run the ventilation low in an empty flat” is on"
@@ -254,3 +264,56 @@ def going_void_changes(settings: dict) -> dict:
 
 def going_occupied_changes(settings: dict) -> dict:
     return {"occupied": True, "target": float(settings["heating"]["start"]), "boost_until": 0, "away": None, "towel_until": 0}
+
+
+def shower(rec: dict, samples: list[tuple[float, float]], humidity: float | None, now: float, settings: dict) -> str:
+    """The ventilation's boost after a shower (policies.shower_boost, the owner, 22 December 2026):
+    started when the humidity rises air.shower_rise points within 10 minutes (or passes
+    air.humidity_high), ended once it's back within 3 points of where it began, or after
+    air.shower_minutes. `samples` are the last readings (time, humidity), oldest first. Changes
+    `rec`; returns "start", "end" or ""."""
+    a = settings.get("air") or {}
+    if humidity is None:
+        return ""
+    if rec.get("shower_until", 0) > now:
+        if not policy_on(settings, "shower_boost"):
+            # Switched off by facilities: a boost already running stops too
+            rec["shower_until"] = 0
+            return "end"
+        base = float(rec.get("shower_base") or 0)
+        if humidity <= base + 3 and humidity < float(a.get("humidity_high", 70)):
+            rec["shower_until"] = 0
+            return "end"
+        return ""
+    if rec.get("shower_until"):
+        rec["shower_until"] = 0
+        return "end"
+    if not policy_on(settings, "shower_boost") or not rec.get("occupied") or in_maintenance(rec) or rec.get("away") \
+            or (rec.get("shower_stopped") and now - float(rec["shower_stopped"]) < 1800):
+        return ""
+    recent = [h for t, h in samples if now - t <= 600]
+    if not recent:
+        return ""
+    low = min(recent)
+    if humidity - low >= float(a.get("shower_rise", 8)) or (humidity >= float(a.get("humidity_high", 70)) and low < float(a.get("humidity_high", 70))):
+        rec["shower_until"] = now + float(a.get("shower_minutes", 60)) * 60
+        rec["shower_base"] = low
+        return "start"
+    return ""
+
+
+def nudge(rec: dict, env: dict, conditions: dict, now: float, settings: dict, boosting: bool) -> dict | None:
+    """The screen's fresh-air nudge (policies.air_nudge): the air stale (air.co2_stale) or damp
+    (air.humidity_high) for air.nudge_minutes in an occupied flat that isn't boosting.
+    `conditions` keeps when it began (the controller's, between evaluations)."""
+    a = settings.get("air") or {}
+    co2, hum = env.get("co2"), env.get("humidity")
+    stale = co2 is not None and co2 >= float(a.get("co2_stale", 1000))
+    damp = hum is not None and hum >= float(a.get("humidity_high", 70))
+    if not policy_on(settings, "air_nudge") or not rec.get("occupied") or rec.get("away") or boosting or not (stale or damp):
+        conditions.pop("nudge", None)
+        return None
+    began = conditions.setdefault("nudge", now)
+    if now - began < float(a.get("nudge_minutes", 10)) * 60:
+        return None
+    return {"id": "air", "since": began, "why": "stale" if stale else "damp"}

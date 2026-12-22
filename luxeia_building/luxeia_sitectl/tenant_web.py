@@ -80,7 +80,13 @@ def _need(request: web.Request) -> dict:
     return t
 
 
-async def _body(request: web.Request) -> dict:
+SMALL = 16 * 1024
+REPORT_BYTES = 2_600_000  # a report with three photos, made small on the phone first
+
+
+async def _body(request: web.Request, limit: int = SMALL) -> dict:
+    if request.content_length is None or request.content_length > limit:
+        return {}
     try:
         b = await request.json()
     except (ValueError, UnicodeDecodeError):
@@ -155,6 +161,7 @@ async def sign_out(request: web.Request) -> web.Response:
     token = request.cookies.get(COOKIE, "")
     t = site.tenants.who(token, site.tenancies, site.today())
     site.tenants.sign_out(token)
+    site.push.forget(site.tenants.hash(token))
     if t:
         site.tenant_app_changed(t["tenancy"])
     r = web.json_response({"ok": True})
@@ -200,6 +207,62 @@ async def command(request: web.Request) -> web.Response:
     return web.json_response(result, status=200 if result.get("ok") else 422)
 
 
+# --- alerts on this phone (push.py) ---------------------------------------------------------
+async def push_state(request: web.Request) -> web.Response:
+    _need(request)
+    site = request.app[SITE]
+    sub = site.push.mine(site.tenants.hash(request.cookies.get(COOKIE, "")))
+    return web.json_response({"ok": True, "key": site.push.public_key(), "on": bool(sub),
+                              "prefs": sub["prefs"] if sub else site.push.clean_prefs(None)})
+
+
+async def push_on(request: web.Request) -> web.Response:
+    t = _need(request)
+    site = request.app[SITE]
+    body = await _body(request)
+    session = site.tenants.hash(request.cookies.get(COOKIE, ""))
+    why = site.push.subscribe(session, t["tenancy"], t["flat"], body.get("subscription") or {}, body.get("prefs") or {})
+    if why:
+        return web.json_response({"ok": False, "error": why}, status=422)
+    site.note("The tenant turned on alerts on a phone", f"flat {t['flat']}", t["flat"])
+    return web.json_response({"ok": True, "on": True, "prefs": site.push.mine(session)["prefs"]})
+
+
+async def push_prefs(request: web.Request) -> web.Response:
+    _need(request)
+    site = request.app[SITE]
+    session = site.tenants.hash(request.cookies.get(COOKIE, ""))
+    if not site.push.set_prefs(session, (await _body(request)).get("prefs") or {}):
+        return web.json_response({"ok": False, "error": "Alerts aren't on for this phone."}, status=409)
+    return web.json_response({"ok": True, "prefs": site.push.mine(session)["prefs"]})
+
+
+async def push_off(request: web.Request) -> web.Response:
+    t = _need(request)
+    site = request.app[SITE]
+    site.push.forget(site.tenants.hash(request.cookies.get(COOKIE, "")))
+    site.note("The tenant turned off alerts on a phone", f"flat {t['flat']}", t["flat"])
+    return web.json_response({"ok": True, "on": False})
+
+
+# --- reporting a problem, and how it's going ---------------------------------------------------
+async def report(request: web.Request) -> web.Response:
+    t = _need(request)
+    site = request.app[SITE]
+    if request.content_length is None or request.content_length > REPORT_BYTES:
+        return web.json_response({"ok": False, "error": "The photos are too big to send. Try fewer."}, status=413)
+    body = await _body(request, REPORT_BYTES)
+    job, why = site.tenant_report(t, body)
+    if not job:
+        return web.json_response({"ok": False, "error": why}, status=422)
+    return web.json_response({"ok": True, "reports": site.tenant_reports(t)})
+
+
+async def reports(request: web.Request) -> web.Response:
+    t = _need(request)
+    return web.json_response({"ok": True, "reports": request.app[SITE].tenant_reports(t)})
+
+
 async def usage(request: web.Request) -> web.Response:
     """Their own electricity and water, from the day their tenancy began (never the last tenant's),
     against the building's average occupied flat over the same days."""
@@ -218,12 +281,17 @@ async def usage(request: web.Request) -> web.Response:
     avg = lambda key: round(sum(r[key] or 0 for r in occ) / len(occ), 2) if occ else None  # noqa: E731
     if not row:
         return web.json_response({"ok": True, "first": first.isoformat(), "last": today.isoformat(), "missing": True})
-    keep = ("kwh", "cost", "carbon_kg", "litres", "water_cost")
+    keep = ("kwh", "cost", "carbon_kg", "litres", "water_cost", "damp_hours", "boost_hours", "heating_hours", "temp_mean")
+    # Where their electricity went, from the flat's own meters (only the parts it has)
+    went = [["Lights", row.get("lighting")], ["Sockets", row.get("sockets")]]
+    went += [[k.replace("_", " ").capitalize(), v] for k, v in (row.get("appliances") or {}).items()]
+    went += [["Everything else", row.get("rest")]]
+    went = [[k, round(v, 2)] for k, v in went if v]
     return web.json_response({"ok": True, "first": first.isoformat(), "last": today.isoformat(), "days": (today - first).days + 1,
                               **{k: row.get(k) for k in keep},
                               "series": {"kwh": row["series"]["kwh"], "litres": row["series"]["litres"]},
                               "buckets": rep["range"].get("buckets") or [], "period": rep["range"].get("period", "day"),
-                              "average": {"kwh": avg("kwh"), "litres": avg("litres")},
+                              "average": {"kwh": avg("kwh"), "litres": avg("litres")}, "went": went,
                               "missing": bool(rep.get("missing"))})
 
 
@@ -265,6 +333,27 @@ async def live(request: web.Request) -> web.StreamResponse:
 
 
 # --- the app itself --------------------------------------------------------------------
+async def service_worker(request: web.Request) -> web.StreamResponse:
+    """The app's service worker (sw.js): it shows alerts sent to the phone while the app is closed.
+    Served from the top, so it covers the whole app."""
+    return web.FileResponse(request.app[APP_DIR] / "sw.js", headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/",
+                                                                     "Content-Type": "text/javascript"})
+
+
+SCREEN_WORDS = web.AppKey("screen_words", Path)
+LANG = re.compile(r"^[A-Za-z-]{2,8}\.js$")
+
+
+async def screen_words(request: web.Request) -> web.StreamResponse:
+    """The flat's screen's translations, which the app shares (each sentence translated once)."""
+    folder = request.app[SCREEN_WORDS]
+    name = request.match_info.get("name", "")
+    path = folder / "i18n.js" if not name else (folder / "lang" / name if LANG.match(name) else None)
+    if not path or not path.is_file():
+        raise web.HTTPNotFound(text="Not found")
+    return web.FileResponse(path, headers={"Cache-Control": "no-cache", "Content-Type": "text/javascript"})
+
+
 async def index(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(request.app[APP_DIR] / "index.html", headers={"Cache-Control": "no-cache"})
 
@@ -273,7 +362,9 @@ async def manifest(request: web.Request) -> web.Response:
     site = request.app[SITE]
     return web.json_response({"name": f"{site.building.name}", "short_name": "My flat", "start_url": "/", "display": "standalone",
                               "background_color": "#161616", "theme_color": "#161616",
-                              "icons": [{"src": "/app/mark.svg", "sizes": "any", "type": "image/svg+xml"}]},
+                              "icons": [{"src": "/app/mark.svg", "sizes": "any", "type": "image/svg+xml"},
+                                        {"src": "/app/icon-192.png", "sizes": "192x192", "type": "image/png"},
+                                        {"src": "/app/icon-512.png", "sizes": "512x512", "type": "image/png"}]},
                              content_type="application/manifest+json")
 
 
@@ -293,7 +384,7 @@ async def here(request: web.Request) -> web.Response:
 
 
 def make_tenant_app(site: Site, app_dir: Path | None = None) -> web.Application:
-    app = web.Application(client_max_size=16 * 1024, middlewares=[headers])
+    app = web.Application(client_max_size=REPORT_BYTES, middlewares=[headers])
     app[SITE] = site
     app[TRIES] = {}
     app[SENDING] = set()
@@ -305,6 +396,12 @@ def make_tenant_app(site: Site, app_dir: Path | None = None) -> web.Application:
     r.add_get("/api/flat", flat)
     r.add_post("/api/command", command)
     r.add_get("/api/usage", usage)
+    r.add_get("/api/push", push_state)
+    r.add_post("/api/push", push_on)
+    r.add_put("/api/push", push_prefs)
+    r.add_delete("/api/push", push_off)
+    r.add_post("/api/report", report)
+    r.add_get("/api/reports", reports)
     r.add_get("/api/live", live)
     r.add_get("/manifest.webmanifest", manifest)
     # The site controller opens this at the app's internet address to see the tunnel works
@@ -313,5 +410,11 @@ def make_tenant_app(site: Site, app_dir: Path | None = None) -> web.Application:
     if folder:
         app[APP_DIR] = folder
         r.add_get("/", index)
+        r.add_get("/sw.js", service_worker)
         r.add_static("/app/", folder, follow_symlinks=False)
+    words = next((p for p in (folder.parent / "screen", folder.parent / "screen-app") if (p / "i18n.js").exists()), None) if folder else None
+    if words:
+        app[SCREEN_WORDS] = words
+        r.add_get("/screen-words/i18n.js", screen_words)
+        r.add_get("/screen-words/lang/{name}", screen_words)
     return app

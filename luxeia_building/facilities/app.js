@@ -20,8 +20,9 @@ const PLACES = {
   alerts: ['Today', 'bell'], flats: ['Today', 'building'], flat: ['Today', 'building', 'flats', 'Building'], pair: ['Today', 'building', 'flats', 'Building'],
   jobs: ['Work', 'wrench'], job: ['Work', 'wrench', 'jobs', 'Jobs'], maintenance: ['Work', 'calendar'], commissioning: ['Work', 'clipboard'],
   commission: ['Work', 'clipboard', 'commissioning', 'Commissioning'], tenancies: ['Residents', 'key'], messages: ['Residents', 'message'],
-  devices: ['Building', 'cpu'], policies: ['Building', 'sliders'], reports: ['Building', 'chart'], log: ['Building', 'history'],
+  control: ['Today', 'building', 'flats', 'Building'], devices: ['Building', 'cpu'], policies: ['Building', 'sliders'], reports: ['Building', 'chart'], log: ['Building', 'history'],
   staff: ['Team', 'users'], support: ['Team', 'help'], settings: ['Team', 'gear'], more: ['', 'more'],
+  inspection: ['Work', 'wrench', 'jobs', 'Jobs'],
 };
 // A card's heading gets the icon square for what it's about (every card, so they all look alike)
 const HEAD_ICONS = [
@@ -127,7 +128,8 @@ function connect() {
       clearTimeout(s.reloadTimer);
       s.reloadTimer = setTimeout(load, 300);
     }
-    else if (m.type === 'model') { s.model3d = undefined; if (route().page === 'flats') render(); }
+    else if (m.type === 'model') { s.model3d = undefined; s.bk = undefined; if (route().page === 'flats') render(); }
+    else if (m.type === 'bulk') { if (s.bk) { const i = s.bk.history.findIndex((h) => h.id === m.data.id); if (i >= 0) s.bk.history[i] = m.data; else s.bk.history.unshift(m.data); } }
     else if (m.type === 'flats') { clearTimeout(s.reloadTimer); s.reloadTimer = setTimeout(load, 300); }  // flats found in, or gone from, a floor's Home Assistant
     else if (m.type === 'tenant_app') s.b.tenant_app = { ...(s.b.tenant_app || {}), [m.data.tenancy]: m.data.status };
     else if (m.type === 'settings') s.settingsChanged = true;
@@ -224,10 +226,19 @@ function ask({ title, fields, ok = 'Save', danger = false, check, noCancel = fal
     const d = $('dialog');
     $('dialog-title').textContent = title;
     $('dialog-error').textContent = '';
-    $('dialog-body').innerHTML = fields.map((f) => f.html || `<label class="field"><span>${esc(f.label)}</span>${
+    $('dialog-body').innerHTML = fields.map((f) => f.html || `<label class="field"${f.onlyWhen ? ` data-only-when="${esc(f.onlyWhen[0])}" data-only-value="${esc(f.onlyWhen[1])}"` : ''}><span>${esc(f.label)}</span>${
       f.options ? `<select name="${f.name}">${f.options.map((o) => `<option value="${esc(o.value)}"${o.value === f.value ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`
       : f.textarea ? `<textarea name="${f.name}" rows="${f.rows || 4}" maxlength="2000">${esc(f.value ?? '')}</textarea>`
       : `<input name="${f.name}" type="${f.type || 'text'}" value="${esc(f.value ?? '')}"${f.step ? ` step="${f.step}"` : ''}${f.min != null ? ` min="${f.min}"` : ''}${f.max != null ? ` max="${f.max}"` : ''}${f.auto ? ` autocomplete="${f.auto}"` : ' autocomplete="off"'}>`}</label>`).join('');
+    // A field shown only while another field has a value (the hours, for planned maintenance only)
+    const follow = () => {
+      for (const lab of $('dialog-body').querySelectorAll('[data-only-when]')) {
+        const other = $('dialog-body').querySelector(`[name="${lab.dataset.onlyWhen}"]`);
+        lab.hidden = !!other && other.value !== lab.dataset.onlyValue;
+      }
+    };
+    $('dialog-body').onchange = follow;
+    follow();
     const okBtn = $('dialog-ok');
     okBtn.textContent = ok;
     okBtn.className = `btn ${danger ? 'btn--red' : 'btn--gold'}`;
@@ -293,7 +304,7 @@ function render(full = true) {
   const { page, id } = route();
   for (const a of document.querySelectorAll('.nav__item')) {
     if (a.dataset.need) a.hidden = !a.dataset.need.split(' ').some(can);
-    const cur = a.dataset.page === page || (page === 'flat' && a.dataset.page === 'flats') || (page === 'job' && a.dataset.page === 'jobs') || (page === 'commission' && a.dataset.page === 'commissioning');
+    const cur = a.dataset.page === page || (page === 'flat' && a.dataset.page === 'flats') || ((page === 'job' || page === 'inspection') && a.dataset.page === 'jobs') || (page === 'commission' && a.dataset.page === 'commissioning');
     a.classList.toggle('is-current', cur);
     if (cur) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
@@ -320,14 +331,19 @@ function render(full = true) {
   jb.textContent = mine.length;
   jb.classList.toggle('badge--amber', !mine.some(overdue));
   jb.setAttribute('aria-label', `${mine.length} job${mine.length === 1 ? '' : 's'} for you`);
-  $('back').hidden = page !== 'flat' && page !== 'job' && page !== 'commission';
-  $('back').href = page === 'job' ? '#/jobs' : page === 'commission' ? '#/commissioning' : '#/flats';
-  $('back').setAttribute('aria-label', page === 'job' ? 'Back to jobs' : page === 'commission' ? 'Back to commissioning' : 'Back to all flats');
+  $('back').hidden = page !== 'flat' && page !== 'job' && page !== 'commission' && page !== 'inspection';
+  const insJob = page === 'inspection' && s.ins && s.ins.id === id ? s.ins.job : '';
+  $('back').href = page === 'job' ? '#/jobs' : page === 'inspection' ? (insJob ? `#/job/${encodeURIComponent(insJob)}` : '#/jobs') : page === 'commission' ? '#/commissioning' : '#/flats';
+  $('back').setAttribute('aria-label', page === 'job' || page === 'inspection' ? 'Back to the job' : page === 'commission' ? 'Back to commissioning' : 'Back to all flats');
   if (!s.b) { $('title').textContent = 'Opening…'; $('page').innerHTML = ''; return; }
   if (!full) return;
   $('page-actions').replaceChildren();
   $('page').classList.toggle('v2', V2.has(page));
   const keepFocus = document.activeElement && document.activeElement.id;
+  // Lists that scroll keep their place when the page is drawn again (a live update every few
+  // seconds sent them back to the top: the owner, 21 December 2026)
+  const scrolled = location.hash === s.lastHash ? scrollPlaces() : [];
+  s.lastHash = location.hash;
   if (page === 'flats') flatsPage();
   else if (page === 'flat') flatPage(id);
   else if (page === 'tenancies') tenanciesPage();
@@ -336,6 +352,7 @@ function render(full = true) {
   else if (page === 'settings') settingsPage();
   else if (page === 'jobs') jobsPage();
   else if (page === 'job') jobPage(id);
+  else if (page === 'inspection') inspectionPage(id);
   else if (page === 'staff') staffPage();
   else if (page === 'maintenance') maintenancePage();
   else if (page === 'messages') messagesPage();
@@ -343,6 +360,7 @@ function render(full = true) {
   else if (page === 'commissioning') commissioningPage();
   else if (page === 'commission') commissionFlatPage(id);
   else if (page === 'devices') devicesPage();
+  else if (page === 'control') controlPage();
   else if (page === 'support') supportPage();
   else if (page === 'more') morePage();
   else if (page === 'pair') pairPage(id, location.hash.split('/')[3] || '');
@@ -351,7 +369,44 @@ function render(full = true) {
   decorate($('page'));
   // The new look's bars: their width from data-pct (the Content-Security-Policy allows no style="")
   for (const el of document.querySelectorAll('.v2 .meter i[data-pct]')) el.style.width = `${Math.max(0, Math.min(100, Number(el.dataset.pct)))}%`;
-  if (keepFocus && $(keepFocus)) $(keepFocus).focus();
+  for (const el of document.querySelectorAll('.v2 .tank i[data-pct]')) el.style.height = `${Math.max(0, Math.min(100, Number(el.dataset.pct)))}%`;
+  if (keepFocus && $(keepFocus)) $(keepFocus).focus({ preventScroll: true });
+  restoreScroll(scrolled);
+}
+
+// Where each scrolled list in the page is: by its class and its place among those with the same class
+function scrollKey(el, all) {
+  const cls = el.className && typeof el.className === 'string' ? el.className : el.tagName;
+  const card = el.closest('[aria-labelledby]');
+  const key = `${card ? card.getAttribute('aria-labelledby') : ''}|${cls}`;
+  return `${key}|${all.filter((x) => x.key === key).length}`;
+}
+function scrollPlaces() {
+  const out = [];
+  const tagged = [];
+  for (const el of [$('page'), ...$('page').querySelectorAll('*')]) {
+    if (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) continue;
+    const k = scrollKey(el, tagged);
+    tagged.push({ key: k.slice(0, k.lastIndexOf('|')) });
+    if (el.scrollTop || el.scrollLeft) out.push({ k, top: el.scrollTop, left: el.scrollLeft });
+  }
+  const doc = document.scrollingElement;
+  if (doc && doc.scrollTop) out.push({ k: 'document', top: doc.scrollTop, left: 0 });
+  return out;
+}
+function restoreScroll(places) {
+  if (!places.length) return;
+  const want = new Map(places.map((p) => [p.k, p]));
+  const doc = want.get('document');
+  if (doc && document.scrollingElement) document.scrollingElement.scrollTop = doc.top;
+  const tagged = [];
+  for (const el of [$('page'), ...$('page').querySelectorAll('*')]) {
+    if (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) continue;
+    const k = scrollKey(el, tagged);
+    tagged.push({ key: k.slice(0, k.lastIndexOf('|')) });
+    const p = want.get(k);
+    if (p) { el.scrollTop = p.top; el.scrollLeft = p.left; }
+  }
 }
 
 // The top bar: the menu group, the page it's under (if any) and this page
@@ -372,7 +427,7 @@ const REPORTS = {
 };
 
 // The pages rebuilt to the approved UI kit (docs/ui-kit): their #page gets the class v2
-const V2 = new Set(['flats', 'flat', 'alerts', 'jobs', 'job', 'maintenance', 'commissioning', 'commission', 'tenancies', 'messages', 'devices', 'policies', 'reports', 'log', 'staff', 'support', 'settings']);
+const V2 = new Set(['inspection', 'control', 'flats', 'flat', 'alerts', 'jobs', 'job', 'maintenance', 'commissioning', 'commission', 'tenancies', 'messages', 'devices', 'policies', 'reports', 'log', 'staff', 'support', 'settings']);
 
 const NO_MUTE = new Set(['leak', 'water_off', 'floor_offline', 'valve_offline', 'flood_unplugged', 'leak_guard', 'water_running']);
 function escalationText(a) {
@@ -718,15 +773,16 @@ function flatsPage() {
   }
   const in3d = Boolean(s.model3d) && route().id === '3d';
   const viewSwitch = s.model3d ? `<div class="view-by" role="group" aria-label="View"><a class="${in3d ? '' : 'is-on'}" href="#/flats" aria-current="${!in3d}">Plan</a><a class="${in3d ? 'is-on' : ''}" href="#/flats/3d" aria-current="${in3d}">3D</a></div>` : '';
+  const controlBtn = can('control') && can('view') ? `<div class="toolbar--head"><a class="btn btn--secondary" href="#/control">${ico('sliders')}Control many flats</a></div>` : '';
   const lede = `<p class="lede">${nOcc} occupied · ${occ.length - nOcc} empty${away ? ` · ${away} away` : ''} · ${up === floors.length ? 'every floor answering' : `${floors.length - up} floor${floors.length - up === 1 ? '' : 's'} not answering`}</p>`;
   if (in3d) {
-    $('page').innerHTML = `${lede}${figures}<div class="overview">${levelsCard()}${plan3d(metric, spec, viewSwitch, legend)}${side}</div>${powerRow}`;
+    $('page').innerHTML = `${controlBtn}${lede}${figures}<div class="overview">${levelsCard()}${plan3d(metric, spec, viewSwitch, legend)}${side}</div>${powerRow}`;
     for (const el of document.querySelectorAll('.v2 .bar i')) el.style.width = `${Math.max(2, Math.min(100, Number(el.dataset.pct)))}%`;
     show3d(spec);
     return;
   }
   if (s.b3dView) { s.b3dView.destroy(); s.b3dView = null; }
-  $('page').innerHTML = `${lede}${figures}<div class="overview">${building}${plan.replace('<div class="floors"', `${viewSwitch}<div class="floors"`)}${side}</div>${powerRow}`;
+  $('page').innerHTML = `${controlBtn}${lede}${figures}<div class="overview">${building}${plan.replace('<div class="floors"', `${viewSwitch}<div class="floors"`)}${side}</div>${powerRow}`;
   for (const el of document.querySelectorAll('.v2 .bar i')) el.style.width = `${Math.max(2, Math.min(100, Number(el.dataset.pct)))}%`;
   for (const el of document.querySelectorAll('.v2 .stack__slab')) el.style.gridTemplateColumns = `repeat(${el.dataset.n}, minmax(0, 1fr))`;
   const grid = document.querySelector('.v2 .plan__grid');
@@ -910,7 +966,7 @@ async function maintenanceDialog(title, extend) {
   return ask({ title, ok: extend ? 'Extend it' : 'Start maintenance mode', fields: [
     { html: extend ? '<p class="note">From now, how much longer the work should take.</p>' : '<p class="note">Everything is set by hand until it ends: the flat\'s screen and the controls here work the devices directly, the heaters\' own buttons are unlocked, and the building\'s settings wait. The leak shut-off still works. If it\'s left on past the time you give, facilities are told.</p>' },
     ...(luxeia ? [{ name: 'kind', label: 'How long', options: [{ value: 'planned', label: 'For the hours below' }, { value: 'permanent', label: 'Permanent: until Luxeia ends it (commissioning)' }], value: 'planned' }] : []),
-    { name: 'hours', label: 'How long the work should take (hours)', type: 'number', step: '0.25', min: '0.25', value: hours },
+    { name: 'hours', label: 'How long the work should take (hours)', type: 'number', step: '0.25', min: '0.25', value: hours, ...(luxeia ? { onlyWhen: ['kind', 'planned'] } : {}) },
     { ...reasonField, value: '' }],
     check: (x) => needReason(x) || (x.kind === 'permanent' || Number(x.hours) > 0 ? '' : 'Give the hours.') });
 }
@@ -1442,13 +1498,19 @@ function flatOverview(fid, st, tenancy) {
       ${can('control') ? `<div class="card__actions"><span class="kit-note">${st.maintenance ? 'Sets every heater to it now; set one heater by hand above.' : 'Changing it here takes over from the tenant.'}</span><div class="kit-row"><button type="button" class="btn btn--secondary btn--sm${pend('heat')}" data-act="heat-fixed">Set a temperature</button><button type="button" class="btn btn--secondary btn--sm${pend('heat')}" data-act="heat-max">Set a maximum</button>${h.override ? `<button type="button" class="btn btn--quiet btn--sm${pend('heat')}" data-act="heat-clear">Give control back</button>` : ''}</div></div>` : ''}</div></section>`);
   }
   if (v) {
+    // An MVHR with Boost, Purge and Bypass relays: just those three buttons (the owner, 21 December 2026)
+    const mvhr = (v.modes || []).includes('purge') || !!v.bypass;
     cards.push(`<section class="card" aria-labelledby="c-air"><div class="card__head">${icoSq('wind')}<h3 id="c-air">Fresh air<small>Set by ${v.override ? 'you' : v.purge_until ? 'a purge you started' : st.occupied ? 'the tenant' : 'the building'}</small></h3><span class="pill pill--${v.online ? 'ok' : 'off'}">${v.online ? esc(MODES[v.mode] || v.mode || '–') : 'Not responding'}</span></div>
       <div class="card__body"><dl class="facts"><dt>Running</dt><dd>${v.online ? esc(MODES[v.mode] || v.mode || '–') : 'Not responding'}${v.purge_until ? ` · purging until ${esc(time(new Date(v.purge_until * 1000)))}` : v.boost_until ? ` · boost until ${esc(time(new Date(v.boost_until * 1000)))}` : ''}</dd>
+        ${mvhr && v.relays ? ['boost', 'purge', 'bypass'].filter((k) => v.relays[k]).map((k) => `<dt>${k === 'boost' ? 'Boost works' : k === 'purge' ? 'Purge works' : 'Bypass works'}</dt><dd class="relay-row">${esc(v.relays[k])}</dd>`).join('') : ''}
         ${v.bypass ? `<dt>Summer bypass</dt><dd class="bypass-row">${v.bypass.open == null ? 'Not responding' : v.bypass.open ? 'Open' : 'Closed'}<small class="t-small"> · ${esc(BYPASS_SET[v.bypass.set] || '')}</small></dd>` : ''}</dl>
-      ${can('control') ? `<div class="card__actions"><div class="kit-row"><button type="button" class="btn btn--secondary btn--sm${pend('air')}" data-act="air-set">Set the fresh air</button>
-        ${(v.modes || []).includes('purge') ? (v.purge_until ? `<button type="button" class="btn btn--secondary btn--sm${pend('air')}" data-act="air-purge-stop">Stop the purge</button>` : `<button type="button" class="btn btn--secondary btn--sm${pend('air')}" data-act="air-purge">Purge for ${esc(v.purge_minutes || 20)} minutes</button>`) : ''}
-        ${v.bypass ? `<button type="button" class="btn btn--secondary btn--sm${pend('air')}" data-act="air-bypass">Summer bypass</button>` : ''}
-        ${v.override ? `<button type="button" class="btn btn--quiet btn--sm${pend('air')}" data-act="air-clear">Give control back</button>` : ''}</div></div>` : ''}</div></section>`);
+      ${can('control') ? (mvhr ? `<div class="card__actions"><span class="kit-note">${v.purge_until ? 'The MVHR runs a purge for its own set time.' : 'Boost runs for ' + esc(v.boost_minutes || 30) + ' minutes; a purge for the MVHR\'s own set time.'}</span><div class="kit-row mvhr-row">
+        ${(v.modes || []).includes('boost') ? `<button type="button" class="btn btn--sm ${v.boost_until ? 'btn--primary' : 'btn--secondary'}${pend('air')}" data-act="air-boost" aria-pressed="${v.boost_until ? 'true' : 'false'}">Boost</button>` : ''}
+        ${(v.modes || []).includes('purge') ? `<button type="button" class="btn btn--sm ${v.purge_until ? 'btn--primary' : 'btn--secondary'}${pend('air')}" data-act="air-purge" aria-pressed="${v.purge_until ? 'true' : 'false'}"${v.purge_until ? ' aria-disabled="true"' : ''}>Purge</button>` : ''}
+        ${v.bypass ? `<button type="button" class="btn btn--sm ${v.bypass.open ? 'btn--primary' : 'btn--secondary'}${pend('air')}" data-act="air-bypass-toggle" aria-pressed="${v.bypass.open ? 'true' : 'false'}">Bypass</button>` : ''}
+        ${v.override || (v.bypass && (v.bypass.set === 'open' || v.bypass.set === 'closed')) ? `<button type="button" class="btn btn--quiet btn--sm${pend('air')}" data-act="air-clear">Give control back</button>` : ''}</div></div>`
+        : `<div class="card__actions"><div class="kit-row"><button type="button" class="btn btn--secondary btn--sm${pend('air')}" data-act="air-set">Set the fresh air</button>
+        ${v.override ? `<button type="button" class="btn btn--quiet btn--sm${pend('air')}" data-act="air-clear">Give control back</button>` : ''}</div></div>`) : ''}</div></section>`);
   }
   if (w) {
     const note = !w.latched ? '' : w.valve == null
@@ -1476,6 +1538,10 @@ function flatOverview(fid, st, tenancy) {
   cards.push(`<section class="card" aria-labelledby="c-screen"><div class="card__head">${icoSq('monitor')}<h3 id="c-screen">Screen<small>Shelly Wall Display</small></h3><span class="pill pill--${st.screen ? 'ok' : 'off'}">${st.screen ? 'Set up' : 'Not set up'}</span></div>
     <div class="card__body"><p class="kit-note">${st.screen ? 'Set up. It keeps working when nobody lives here, so staff can use it, and carries on with the next tenancy.' : 'Not set up yet. A screen that isn\'t set up shows a code: type it in here.'}</p>
     ${!can('screens') ? '' : `<div class="card__actions"><div class="kit-row"><button type="button" class="btn ${st.screen ? 'btn--secondary' : 'btn--primary'} btn--sm${pend('screen')}" data-act="screen-pair">${st.screen ? 'Set up a replacement' : 'Set up its screen'}</button>${st.screen ? `<button type="button" class="btn btn--danger-outline btn--sm${pend('screen')}" data-act="screen-stop">Stop this screen</button>` : ''}</div></div>`}</div></section>`);
+  // Air and sound, from the Ultimate Sensor (docs/ui-kit/flat-air-cylinder-light.html): each reading with what it means
+  const airCard = airAndSound(st);
+  if (airCard) cards.push(airCard);
+  if (st.cylinder) cards.push(cylinderCard(st));
   // Today, the flat's jobs and what happened: the same height, the lists scrolling inside
   const temp = ts('temp');
   const todayCard = can('reports') || can('view') ? `<section class="card" aria-labelledby="c-today"><div class="card__head">${icoSq('chart')}<h3 id="c-today">Today<small>The room’s temperature, and the flat’s electricity each hour</small></h3></div>
@@ -1486,9 +1552,12 @@ function flatOverview(fid, st, tenancy) {
   const logCard = `<section class="card card--scroll" aria-labelledby="c-log"><div class="card__head">${icoSq('history')}<h3 id="c-log">What happened<small>This flat</small></h3><a class="btn btn--quiet btn--sm" href="#/flat/${encodeURIComponent(fid)}/history">History</a></div>
     <div class="card__scroll"><div class="activity" id="flat-log">${s.flatLog && s.flatLog.fid === fid ? (s.flatLog.entries.slice(0, 12).map(logRow).join('') || '<div class="empty"><span>Nothing yet.</span></div>') : '<div class="empty"><span>Loading…</span></div>'}</div></div></section>`;
   const bottom = [todayCard, jobsCard, logCard].filter(Boolean);
+  // Sound and damp, kept by the floor (luxeia_floor/logbook.py): only where the flat has a room sensor
+  const evidence = [soundCard(fid, st), dampCard(fid, st)].filter(Boolean);
   return `${banners}${away}${mm}
     ${figs.length ? `<div class="figures figures--${figs.length}">${figs.join('')}</div>` : ''}
     <div class="grid3">${cards.join('')}</div>
+    ${evidence.length ? `<div class="row-eq row-eq--${evidence.length}">${evidence.join('')}</div>` : ''}
     <div class="row-eq row-eq--${bottom.length}">${bottom.join('')}</div>`;
 }
 
@@ -1540,7 +1609,7 @@ function flatTenancy(fid, st, tenancy) {
   const t = tenancy;
   const cards = [];
   cards.push(`<section class="card" aria-labelledby="c-tenancy"><div class="card__head">${icoSq('key')}<h3 id="c-tenancy">Tenancy<small>${t ? esc(t.ref) : 'None today'}</small></h3><span class="pill pill--${t ? 'ok' : 'off'}">${t ? 'Current' : 'Empty'}</span></div>
-    <div class="card__body">${t ? `<dl class="facts"><dt>From</dt><dd>${esc(dateText(t.start))}</dd><dt>To</dt><dd>${esc(dateText(t.end))}</dd><dt>Email</dt><dd>${t.email ? esc(t.email) : 'None'}</dd></dl>` : '<p class="kit-note">No tenancy covers today, so the flat is empty: its screen still works for staff, and the empty-flat settings apply.</p>'}
+    <div class="card__body">${t ? `<dl class="facts"><dt>From</dt><dd>${esc(dateText(t.start))}</dd><dt>To</dt><dd>${esc(dateText(t.end))}</dd><dt>Email</dt><dd>${t.email ? esc(t.email) : 'None'}</dd><dt>First name</dt><dd>${t.first_name ? esc(t.first_name) : 'None'}</dd></dl>` : '<p class="kit-note">No tenancy covers today, so the flat is empty: its screen still works for staff, and the empty-flat settings apply.</p>'}
     <div class="card__actions"><div class="kit-row">${t ? `<button type="button" class="btn btn--secondary btn--sm" data-act="tenancy-edit" data-id="${esc(t.id)}">Change</button>` : `<button type="button" class="btn btn--primary btn--sm" data-act="tenancy-add" data-flat="${esc(fid)}">Add a tenancy</button>`}</div></div></div></section>`);
   if (t) {
     const a = appStatus(t), wds = inviteWords(a, t);
@@ -1690,7 +1759,7 @@ function tenanciesPage() {
   const invited = current.filter((t) => { const a = appStatus(t) || {}; return !a.phones && a.invite === 'sent'; }).length;
   const cards = `<div class="grid3 t-cards">
     <section class="card" aria-labelledby="t-c-imp"><div class="card__head">${icoSq('upload')}<h3 id="t-c-imp">Import from a spreadsheet<small>Checked row by row before anything is saved</small></h3></div>
-      <div class="card__body"><p class="kit-note">Flat, reference, start, end and email in any order. You see what will be added, what's already here and what can't be, then choose.</p>
+      <div class="card__body"><p class="kit-note">Flat, reference, start, end, email and first name in any order. You see what will be added, what's already here and what can't be, then choose.</p>
       <div class="card__actions"><div class="kit-row"><button type="button" class="btn btn--secondary btn--sm" data-act="t-import">Choose a file</button><a class="btn btn--quiet btn--sm" href="/api/tenancies-template.csv" download>Download a template</a></div></div></div></section>
     <section class="card" aria-labelledby="t-c-out"><div class="card__head">${icoSq('calendar')}<h3 id="t-c-out">Move flats out<small>The end of a term in one go</small></h3></div>
       <div class="card__body"><p class="kit-note">Ends the chosen tenancies the day before, ${s.b.turnover && s.b.turnover.clean_job ? 'raises a move-out job for each, ' : ''}and the floors set the flats to empty by themselves.</p>
@@ -1768,7 +1837,7 @@ async function importDialog() {
   const v = await ask({
     title: 'Import tenancies from a spreadsheet',
     fields: [
-      { html: '<p class="note">Save the spreadsheet as CSV with the columns Flat, Reference, Start and End (Email too, if you have them). Dates like 29/01/2027. <a href="/api/tenancies-template.csv" download>Download an example</a>.</p>' },
+      { html: '<p class="note">Save the spreadsheet as CSV with the columns Flat, Reference, Start and End (Email and First name too, if you have them: the first name greets the tenant on their screen). Dates like 29/01/2027. <a href="/api/tenancies-template.csv" download>Download an example</a>.</p>' },
       { html: '<label class="field"><span>The spreadsheet (CSV)</span><input type="file" name="file" accept=".csv,text/csv"></label>' },
     ],
     ok: 'Check it',
@@ -2035,9 +2104,9 @@ async function settingsPage() {
   $('title').textContent = 'Settings';
   if (!s.settings || !s.notify || s.settingsChanged) {
     s.settingsChanged = false;
-    const [a, b, u, x] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/notify'), api('GET', '/api/updates'), api('GET', '/api/security')]);
+    const [a, b, u, x, t] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/notify'), api('GET', '/api/updates'), api('GET', '/api/security'), api('GET', '/api/texts')]);
     if (!a.ok || !b.ok) { $('page').innerHTML = '<p class="lede">These couldn\'t be loaded. Try again in a moment.</p>'; return; }
-    s.settings = a; s.notify = b; s.updates = u; s.security = x;
+    s.settings = a; s.notify = b; s.updates = u; s.security = x; s.texts = t.ok ? t : null;
   }
   if (route().page !== 'settings') return;
   const n = s.notify;
@@ -2087,6 +2156,7 @@ async function settingsPage() {
       </div>
       <button type="button" class="btn btn--gold" data-act="save-notify">Save phone alerts</button>
     </section>
+    ${textsCard()}
     ${securityCard()}
     ${updatesCard()}
     ${jobsSettingsCard()}
@@ -2095,6 +2165,37 @@ async function settingsPage() {
     <div class="actions"><button type="button" class="btn btn--gold" data-act="save-settings">Save building settings</button>
       <button type="button" class="btn" data-act="reset-settings">Back to the defaults</button></div>`;
   sectionsAside($('page'));
+}
+
+// Text alerts (docs/ui-kit/text-alerts-light.html): who gets a text for what, and the escalation order
+function textsCard() {
+  const t = s.texts;
+  if (!t) return '';
+  const hour = (h) => { const n = Number(h) % 24; return n === 0 ? 'midnight' : n === 12 ? 'noon' : n < 12 ? `${n}am` : `${n - 12}pm`; };
+  const place = (n) => (n ? `${n}${n === 1 ? 'st' : n === 2 ? 'nd' : n === 3 ? 'rd' : 'th'}` : '');
+  const rows = t.staff.map((p) => {
+    const c = t.people[p.email] || {};
+    const tick = (k, what) => `<td><span class="m-label" aria-hidden="true">${what}</span><input type="checkbox" data-f="${k}" aria-label="Text ${esc(p.name)} about ${what.toLowerCase()}"${c[k] ? ' checked' : ''}${p.mobile ? '' : ' disabled'}></td>`;
+    return `<tr data-text="${esc(p.email)}"><td class="rules__name"><b>${esc(p.name)}</b><small class="muted"> ${esc(p.role_label)}</small></td>
+      <td>${p.mobile ? esc(p.mobile.replace(/^\+44/, '0').replace(/^(\d{5})(\d+)$/, '$1 $2')) : '<span class="muted small">No mobile (add it on their Staff page)</span>'}</td>
+      ${tick('water', 'Urgent water')}${tick('urgent', 'Other urgent')}${tick('look', 'Needs a look')}
+      <td><span class="m-label" aria-hidden="true">Escalation</span><select data-f="order" aria-label="${esc(p.name)}'s place in the escalation"${p.mobile ? '' : ' disabled'}><option value="0">At once</option>${t.staff.map((_, i) => `<option value="${i + 1}"${c.order === i + 1 ? ' selected' : ''}>${place(i + 1)}</option>`).join('')}</select></td>
+      <td>${p.mobile ? `<button type="button" class="btn btn--quiet btn--sm" data-act="test-text" data-email="${esc(p.email)}">Send a test<span class="sr"> text to ${esc(p.name)}</span></button>` : ''}</td></tr>`;
+  }).join('');
+  const state = !t.on ? '' : !t.available ? '<p class="note note--red">Texts aren\'t set up on Luxeia\'s update server yet, so the Home Assistant app\'s notifications are used.</p>'
+    : t.failing ? `<p class="note note--amber">Texts can't be sent right now (${esc(t.failing)}), so the Home Assistant app's notifications are used, and Luxeia has been emailed. It keeps trying.</p>` : '';
+  return `<section class="card settings-card" aria-labelledby="s-texts"><h2 id="s-texts">Text alerts</h2>
+    ${state}
+    <p class="note">Texts take the place of the Home Assistant app's notifications for facilities. Urgent alerts go to the 1st at once, then the 2nd after ${t.step} minutes with no reply, and so on; Luxeia is emailed by the escalation rules as before. Replying ON IT tells everyone.</p>
+    <label class="check"><input type="checkbox" id="texts-on"${t.on ? ' checked' : ''}> Send text alerts</label>
+    <div class="table-wrap"><table class="table rules"><thead><tr><th>Person</th><th>Mobile</th><th>Urgent water</th><th>Other urgent</th><th>Needs a look</th><th>Escalation</th><th><span class="sr">Test</span></th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="options">
+      <label class="field"><span>Next in the escalation after (minutes with no reply)</span><span class="unit"><input id="texts-step" type="number" min="1" max="120" value="${t.step}"><span>min</span></span></label>
+      <label class="field"><span>Needs a look: texted from</span><select id="texts-from">${Array.from({ length: 24 }, (_, h) => `<option value="${h}"${h === t.look_from ? ' selected' : ''}>${hour(h)}</option>`).join('')}</select></label>
+      <label class="field"><span>until (else the next morning)</span><select id="texts-to">${Array.from({ length: 24 }, (_, h) => h + 1).map((h) => `<option value="${h}"${h === t.look_to ? ' selected' : ''}>${hour(h)}</option>`).join('')}</select></label>
+    </div>
+    <p class="note">Urgent alerts are texted any time. This month: ${t.month} text${t.month === 1 ? '' : 's'}, about ${t.pence < 100 ? `${t.pence}p` : `£${(t.pence / 100).toFixed(2)}`}. If texts can't be sent, it falls back to the Home Assistant app, and Luxeia is emailed.</p>
+    <button type="button" class="btn btn--gold" data-act="save-texts">Save text alerts</button></section>`;
 }
 
 // Settings (docs/ui-kit/settings.html): its sections down the side, one shown at a time (#/settings/<section>),
@@ -2277,6 +2378,9 @@ function jobDetail(j) {
   if (work || (manage && !closed)) acts.push(`<button type="button" class="btn ${primaryDone && !acts.length ? 'btn--primary' : 'btn--secondary'}" data-act="job-done">Done</button>`);
   if (work && j.status !== 'waiting') acts.push('<button type="button" class="btn btn--secondary" data-act="job-wait">Waiting</button>');
   if (manage && !closed) acts.push('<button type="button" class="btn btn--secondary" data-act="job-give">Give to…</button>');
+  if (manage || work) acts.push(`<button type="button" class="btn btn--secondary" data-act="job-photos">${ico('upload')}Add photos</button>`);
+  if (j.source === 'turnover' && j.flat && (manage || work)) acts.unshift('<button type="button" class="btn btn--primary" data-act="job-inspect">Move-out inspection</button>');
+  if (j.inspection) acts.push(`<a class="btn btn--quiet" href="#/inspection/${encodeURIComponent(j.inspection)}">Its inspection</a>`);
   if (manage) acts.push('<button type="button" class="btn btn--quiet" data-act="job-edit">Change</button>');
   if (manage && closed) acts.push('<button type="button" class="btn btn--secondary" data-act="job-reopen">Open it again</button>');
   if (manage && !closed) acts.push('<button type="button" class="btn btn--quiet btn--quiet-red kit-push" data-act="job-cancel">Cancel the job</button>');
@@ -2287,6 +2391,7 @@ function jobDetail(j) {
     <div class="card__body detail">
       ${j.status === 'cancelled' ? '' : `<div class="jobsteps" aria-label="Where it's got to">${steps}</div>`}
       ${j.detail ? `<p class="job-detail__text">${esc(j.detail)}</p>` : ''}
+      ${j.photos ? `<div class="job-photos">${Array.from({ length: j.photos }, (_, i) => `<a href="/api/jobs/${encodeURIComponent(j.id)}/photos/${i + 1}" target="_blank" rel="noopener" aria-label="Open photo ${i + 1} of ${esc(j.id)}"><img src="/api/jobs/${encodeURIComponent(j.id)}/photos/${i + 1}" alt="Photo ${i + 1} of ${esc(j.id)}" loading="lazy"></a>`).join('')}</div>` : ''}
       <dl class="facts"><dt>Where</dt><dd>${flatLink}</dd><dt>Given to</dt><dd>${esc(j.assignee_name || 'Nobody yet')}</dd>
         <dt>Due</dt><dd class="${overdue(j) ? 'up' : ''}">${esc(jobDue(j))}</dd><dt>Raised</dt><dd>${esc(raised)}</dd>
         ${j.closed ? `<dt>${j.status === 'done' ? 'Done' : 'Cancelled'}</dt><dd>${esc(when(j.closed))} by ${esc(j.closed_by)}</dd>` : ''}</dl>
@@ -2338,7 +2443,8 @@ async function jobUpdate(j, body, said) {
   const r = await api('PUT', `/api/jobs/${j.id}`, body);
   if (!r.ok) { toast(r.error || "That didn't work."); return false; }
   s.j = r;
-  toast(said);
+  // A leak's job done clears its leak alert (or says why it stays)
+  toast(r.leak ? `${said} ${r.leak}` : said);
   render();
   return true;
 }
@@ -2571,6 +2677,7 @@ async function staffDialog(p) {
     { name: 'company', label: 'Company (for contractors)', value: p ? p.company : '' },
     { name: 'from', label: 'Access from (optional)', type: 'date', value: p ? p.from : '' },
     { name: 'until', label: 'Access until (needed for contractors)', type: 'date', value: p ? p.until : '' },
+    { name: 'mobile', label: 'Mobile, for text alerts (only used for alerts, never shown to students)', type: 'tel', value: p ? p.mobile || '' : '' },
     { name: 'phone', label: 'Their phone, to be told about jobs given to them', options: [{ value: '', label: phones.length ? 'None' : 'No phones signed in to the facilities NUC yet' }, ...phones.map(([id, name]) => ({ value: id, label: name }))], value: p ? p.phone : '' },
   ];
   if (p) fields.push({ html: `<div class="dialog__more"><button type="button" class="link" id="staff-reset">Give them a new temporary password</button>
@@ -2649,9 +2756,69 @@ function jobsSettingsCard() {
     <div class="actions"><button type="button" class="btn btn--gold" data-act="save-jobs-settings">Save job settings</button></div></section>`;
 }
 
+// Photos taken in the browser are made small first (1280px, JPEG), read as data: (the page's
+// Content-Security-Policy allows no blob: images)
+function shrinkPhoto(file) {
+  return new Promise((resolve) => {
+    const r = new FileReader();
+    r.onerror = () => resolve(null);
+    r.onload = () => {
+      const img = new Image();
+      img.onerror = () => resolve(null);
+      img.onload = () => {
+        const k = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.naturalWidth * k);
+        c.height = Math.round(img.naturalHeight * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        let q = 0.8, out = c.toDataURL('image/jpeg', q);
+        while (out.length > 700000 && q > 0.4) { q -= 0.15; out = c.toDataURL('image/jpeg', q); }
+        resolve(out);
+      };
+      img.src = r.result;
+    };
+    r.readAsDataURL(file);
+  });
+}
+// A hidden file box, chosen from a button: the photos come back made small
+function pickPhotos(max = 5) {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.multiple = true;
+    input.hidden = true;
+    input.id = 'photo-picker';
+    input.addEventListener('change', async () => {
+      const files = [...input.files].slice(0, max);
+      input.remove();
+      resolve((await Promise.all(files.map(shrinkPhoto))).filter(Boolean));
+    });
+    document.body.appendChild(input);
+    input.click();
+  });
+}
+
 async function jobsClick(act, el) {
   const id = route().page === 'job' ? route().id : s.jsel;
   const j = s.j && s.j.jobs.find((x) => x.id === id);
+  if (act === 'job-photos' && j) {
+    const photos = await pickPhotos();
+    if (!photos.length) return true;
+    const r = await api('POST', `/api/jobs/${encodeURIComponent(j.id)}/photos`, { photos });
+    if (!r.ok) { toast(r.error || "The photos couldn't be added."); return true; }
+    s.j = r;
+    toast(`${photos.length} photo${photos.length === 1 ? '' : 's'} added to ${j.id}.`);
+    render();
+    return true;
+  }
+  if (act === 'job-inspect' && j) {
+    const r = await api('POST', '/api/inspections', { job: j.id });
+    if (!r.ok) { toast(r.error || "The inspection couldn't be opened."); return true; }
+    s.ins = r.inspection;
+    location.hash = `#/inspection/${encodeURIComponent(r.inspection.id)}`;
+    return true;
+  }
   if (act === 'jobs-filter') { s.jfilter = el.dataset.f; if (route().page === 'job') location.hash = '#/jobs'; else render(); return true; }
   if (act === 'jobs-view') { s.jview = el.dataset.v; if (route().page === 'job') location.hash = '#/jobs'; else render(); return true; }
   if (act === 'job-pick') {
@@ -2730,10 +2897,12 @@ document.addEventListener('click', async (e) => {
   const act = el.dataset.act;
   if (act.startsWith('report-') && reportsClick(act, el)) return;
   if (await jobsClick(act, el)) return;
+  if (act.startsWith('ins-') && await inspectionClick(act, el)) return;
   if (act.startsWith('mt-') && await maintenanceClick(act, el)) return;
   if (act.startsWith('t-') && await tenanciesClick(act, el)) return;
   if (act.startsWith('msg-') && await messagesClick(act, el)) return;
   if (act.startsWith('cm-') && await commissionClick(act, el)) return;
+  if (act.startsWith('bk-') && await controlClick(act, el)) return;
   if (act.startsWith('pol-') && act !== 'pol-toggle' && await policiesClick(act, el)) return;
   if (act === 'al-pick') { s.alertSel = el.dataset.key; render();
     if (matchMedia('(max-width: 1000px)').matches) { const d = document.querySelector('.alert-detail'); if (d) d.scrollIntoView({ block: 'start' }); }
@@ -2890,6 +3059,21 @@ document.addEventListener('click', async (e) => {
     toast(r.ok ? `Test sent to ${s.notify.phones[el.dataset.phone]}. Check it arrived.` : r.error);
     return;
   }
+  if (act === 'save-texts') {
+    const people = {};
+    for (const row of document.querySelectorAll('tr[data-text]')) {
+      const f = (n) => row.querySelector(`[data-f="${n}"]`);
+      people[row.dataset.text] = { water: f('water').checked, urgent: f('urgent').checked, look: f('look').checked, order: parseInt(f('order').value || '0', 10) };
+    }
+    const r = await api('PUT', '/api/texts', { on: $('texts-on').checked, step: parseInt($('texts-step').value || '10', 10), look_from: parseInt($('texts-from').value, 10), look_to: parseInt($('texts-to').value, 10), people });
+    if (r.ok) { s.texts = r; toast('Text alerts saved.'); render(); } else toast(r.error);
+    return;
+  }
+  if (act === 'test-text') {
+    const r = await api('POST', '/api/texts/test', { email: el.dataset.email });
+    toast(r.ok ? 'Test text sent. Check it arrived.' : r.error);
+    return;
+  }
   if (act === 'save-notify') {
     const rules = {};
     for (const row of document.querySelectorAll('tr[data-rule]')) {
@@ -2954,10 +3138,23 @@ document.addEventListener('click', async (e) => {
     if (v) await command(fid, 'ventilation.override', { mode: v.mode, reason: v.reason }, `${fid}:air`);
   } else if (act === 'air-clear') {
     await command(fid, 'ventilation.override', { mode: null }, `${fid}:air`);
+    const b = st.ventilation.bypass;
+    if (b && (b.set === 'open' || b.set === 'closed')) await command(fid, 'ventilation.bypass', { open: null, reason: 'Given back from the facilities app' }, `${fid}:air`);
+  } else if (act === 'air-boost') {
+    if (st.ventilation.boost_until) await command(fid, 'ventilation.cancel_boost', {}, `${fid}:air`);
+    else {
+      const r = await command(fid, 'ventilation.boost', {}, `${fid}:air`);
+      if (r.ok) toast(`Boosting flat ${fid}'s fresh air for ${st.ventilation.boost_minutes || 30} minutes.`);
+    }
   } else if (act === 'air-purge') {
-    // A rapid air change (heat, odours, fumes) for a while: it stops by itself
-    const r = await command(fid, 'ventilation.purge', { minutes: st.ventilation.purge_minutes || 20 }, `${fid}:air`);
-    if (r.ok) toast(`Purging flat ${fid}'s air for ${st.ventilation.purge_minutes || 20} minutes. It stops by itself.`);
+    // A rapid air change (heat, odours, fumes): the relay is pulsed, the MVHR runs it for its own time
+    if (st.ventilation.purge_until) { toast(`Flat ${fid}'s MVHR is already purging. It stops by itself.`); return; }
+    const r = await command(fid, 'ventilation.purge', {}, `${fid}:air`);
+    if (r.ok) toast(`Flat ${fid}'s MVHR is purging. It stops by itself.`);
+  } else if (act === 'air-bypass-toggle') {
+    const open = !(st.ventilation.bypass || {}).open;
+    const r = await command(fid, 'ventilation.bypass', { open, reason: 'Set from the facilities app' }, `${fid}:air`);
+    if (r.ok) toast(`Flat ${fid}'s summer bypass is ${open ? 'open' : 'closed'}.`);
   } else if (act === 'away-start') {
     const v = await ask({ title: `Going away for flat ${fid}`, ok: 'Start going away', fields: [
       { html: '<p class="note">The building keeps the heating low and the towel rail and lights off, and warms the flat the day before they\'re back. The tenant can end it from their screen.</p>' },
@@ -2989,6 +3186,7 @@ document.addEventListener('click', async (e) => {
       { name: 'start', label: 'From', type: 'date', value: t ? t.start : todayISO() },
       { name: 'end', label: 'To', type: 'date', value: t ? t.end : '' },
       { name: 'email', label: 'Tenant\'s email, for the phone app (optional)', type: 'email', value: t ? t.email : '' },
+      { name: 'first_name', label: 'Tenant\'s first name, for the screen\'s welcome (optional)', value: t ? (t.first_name || '') : '' },
     ];
     if (t) fields.push({ html: '<button type="button" class="link" id="tenancy-remove">Remove this tenancy</button>' });
     const p = ask({ title: t ? `Tenancy ${t.ref}` : 'Add a tenancy', fields, check: (x) => (!x.ref.trim() ? 'Give the reference.' : !x.start || !x.end ? 'Give both dates.' : '') });
@@ -3141,3 +3339,306 @@ async function toEncrypted() {
   const r = await api('GET', '/api/me');
   if (r.ok && r.me) signedIn(r.me); else firstOrSignIn();
 })();
+
+// --- control many flats (docs/control-many.md, the owner's approved mock-up docs/ui-kit/control-many-light.html) ---
+const BK_ROWS = [
+  ['maintenance', 'Maintenance mode', 'wrench', 'control', [['maintenance_start', 'Start'], ['maintenance_end', 'End']]],
+  ['lights', 'Lights', 'bulb', 'control', [['lights_off', 'All off'], ['lights_on', 'All on']]],
+  ['heating', 'Heating', 'thermo', 'control', [['heating_set', 'Set to'], ['heating_max', 'At most'], ['heating_back', 'Give it back to tenants']]],
+  ['air', 'Fresh air', 'wind', 'control', [['boost', 'Boost'], ['purge', 'Purge'], ['bypass_open', 'Bypass open'], ['bypass_closed', 'Bypass closed'], ['bypass_building', 'Bypass to the building']]],
+  ['towel', 'Towel rails', 'thermo', 'control', [['towel_off', 'Off'], ['towel_on', 'On for its usual time']]],
+  ['water', 'Water', 'drop', 'water', [['water_off', 'Turn off'], ['water_on', 'Turn back on']]],
+];
+const BK_ONLY = [['all', 'Every flat'], ['occupied', 'Occupied'], ['empty', 'Empty'], ['maintenance', 'In maintenance']];
+function bkState() {
+  if (!s.bkf) s.bkf = { kind: 'building', block: '', floors: [], flats: '', only: 'all', rows: {}, hours: (s.b.maintenance_mode || {}).hours || 4, permanent: false, temp: 20, reason: '' };
+  return s.bkf;
+}
+function bkFlats() {
+  const f = bkState();
+  const all = s.b.floors.flatMap((x) => x.flats);
+  let flats = f.kind === 'building' ? all
+    : f.kind === 'block' ? (((s.bk && s.bk.blocks) || []).find((b) => b.id === f.block) || { flats: [] }).flats.filter((x) => all.includes(x))
+      : f.kind === 'floors' ? s.b.floors.filter((x) => f.floors.includes(x.id)).flatMap((x) => x.flats)
+        : f.flats.split(/[\s,;]+/).map((x) => x.trim()).filter((x) => all.includes(x));
+  const st = (x) => s.b.flats[x] || {};
+  if (f.only === 'occupied') flats = flats.filter((x) => s.b.occupancy[x]);
+  else if (f.only === 'empty') flats = flats.filter((x) => !s.b.occupancy[x]);
+  else if (f.only === 'maintenance') flats = flats.filter((x) => st(x).maintenance);
+  return [...new Set(flats)];
+}
+function bkScopeWords() {
+  const f = bkState();
+  const base = f.kind === 'building' ? 'Whole building' : f.kind === 'block' ? ((((s.bk && s.bk.blocks) || []).find((b) => b.id === f.block) || {}).name || 'A block')
+    : f.kind === 'floors' ? `Floor${f.floors.length === 1 ? '' : 's'} ${f.floors.join(', ')}` : 'Chosen flats';
+  return base + (f.only === 'all' ? '' : `, ${BK_ONLY.find(([k]) => k === f.only)[1].toLowerCase()} flats`);
+}
+function bkActions() {
+  const f = bkState();
+  return Object.values(f.rows).filter(Boolean).map((k) => ({ do: k, ...(k === 'maintenance_start' ? (f.permanent ? { permanent: true } : { hours: Number(f.hours) }) : {}),
+    ...(k === 'heating_set' || k === 'heating_max' ? { target: Number(f.temp) } : {}) }));
+}
+function bkWhat(a) {
+  if (a.do === 'maintenance_start') return a.permanent ? 'Permanent maintenance mode' : `Maintenance mode for ${a.hours} hours`;
+  if (a.do === 'heating_set') return `Heating set to ${a.target}°`;
+  if (a.do === 'heating_max') return `Heating at most ${a.target}°`;
+  const row = BK_ROWS.find((r) => r[4].some(([k]) => k === a.do));
+  return `${row[1]}: ${row[4].find(([k]) => k === a.do)[1].toLowerCase()}`;
+}
+function controlPage() {
+  $('title').textContent = 'Control many flats';
+  if (!s.bk && !s.bkLoading) {
+    s.bkLoading = true;
+    api('GET', '/api/bulk').then((r) => { s.bkLoading = false; s.bk = r.ok ? r : { blocks: [], floors: [], history: [] }; if (route().page === 'control') render(); });
+  }
+  if (!s.bk) { $('page').innerHTML = '<p class="lede">Loading…</p>'; return; }
+  const f = bkState();
+  const total = s.b.floors.reduce((n, x) => n + x.flats.length, 0);
+  const opt = (kind, title, sub, extra = '') => `<button type="button" class="bk-opt${f.kind === kind && (kind !== 'block' || f.block === extra) ? ' is-on' : ''}" data-act="bk-kind" data-kind="${kind}" data-block="${esc(extra)}" aria-pressed="${f.kind === kind && (kind !== 'block' || f.block === extra)}"><i></i><span><b>${esc(title)}</b><small>${esc(sub)}</small></span></button>`;
+  const blocks = s.bk.blocks || [];
+  const flats = bkFlats();
+  const inMm = flats.filter((x) => (s.b.flats[x] || {}).maintenance).length;
+  const away = flats.filter((x) => (s.b.flats[x] || {}).away).length;
+  const which = `<section class="card" aria-labelledby="bk-which"><div class="card__head">${icoSq('building')}<h3 id="bk-which">Which flats<small>${total} in the building</small></h3></div>
+    <div class="card__body"><div class="bk-scope">
+      ${opt('building', 'Whole building', `${blocks.length > 1 ? blocks.map((b) => b.name).join(' and ') + ' · ' : ''}${total} flats`)}
+      ${blocks.map((b) => opt('block', b.name, `${b.flats.length} flats`, b.id)).join('')}
+      ${opt('floors', 'Floors', f.kind === 'floors' && f.floors.length ? `Floor${f.floors.length === 1 ? '' : 's'} ${f.floors.join(', ')}` : 'Choose one or more')}
+      ${f.kind === 'floors' ? `<div class="chips bk-floors" role="group" aria-label="Floors">${s.b.floors.map((x) => `<button type="button" class="chip${f.floors.includes(x.id) ? ' is-on' : ''}" data-act="bk-floor" data-floor="${esc(x.id)}" aria-pressed="${f.floors.includes(x.id)}">Floor ${esc(x.id)}</button>`).join('')}</div>` : ''}
+      ${opt('flats', 'Flats I choose', 'Type their numbers')}
+      ${f.kind === 'flats' ? `<label class="field"><span>Flat numbers</span><input id="bk-flats" value="${esc(f.flats)}" placeholder="For example 1.01, 1.02, 3.04" autocomplete="off"></label>` : ''}
+    </div>
+    <div><span class="t-label">Only these</span><div class="chips bk-only" role="group" aria-label="Only these">${BK_ONLY.map(([k, l]) => `<button type="button" class="chip${f.only === k ? ' is-on' : ''}" data-act="bk-only" data-only="${k}" aria-pressed="${f.only === k}">${l}</button>`).join('')}</div></div>
+    <div class="card__actions"><span class="kit-note"><b>${flats.length} flat${flats.length === 1 ? '' : 's'}.</b>${inMm ? ` ${inMm} in maintenance mode.` : ''}${away ? ` ${away} away.` : ''}${blocks.length ? '' : ' Blocks show once the building has a 3D model.'}</span></div></div></section>`;
+  const rows = BK_ROWS.filter((r) => can(r[3])).map(([id, label, icon, , choices]) => {
+    const on = f.rows[id];
+    const extra = id === 'maintenance' && on === 'maintenance_start'
+      ? (f.permanent ? '' : `<label class="bk-num"><input id="bk-hours" type="number" min="0.25" step="0.25" value="${esc(f.hours)}" aria-label="Hours"><small>hours</small></label>`)
+        + (s.me.role === 'owner' ? `<button type="button" class="chip${f.permanent ? ' is-on' : ''}" data-act="bk-permanent" aria-pressed="${f.permanent}">Permanent (Luxeia only)</button>` : '')
+      : id === 'heating' && (on === 'heating_set' || on === 'heating_max') ? `<label class="bk-num"><input id="bk-temp" type="number" min="5" max="30" step="0.5" value="${esc(f.temp)}" aria-label="Temperature"><small>°</small></label>` : '';
+    return `<div class="bk-row${on ? ' is-on' : ''}"><b>${ico(icon)}${esc(label)}</b><div class="kit-row">${choices.map(([k, l]) => `<button type="button" class="chip${on === k ? ' is-on' : ''}" data-act="bk-do" data-row="${id}" data-do="${k}" aria-pressed="${on === k}">${esc(l)}</button>`).join('')}${extra}</div></div>`;
+  }).join('');
+  const what = `<section class="card" aria-labelledby="bk-what"><div class="card__head">${icoSq('sliders')}<h3 id="bk-what">What to change<small>Choose one or more</small></h3></div><div class="card__body"><div class="bk-rows">${rows}</div></div></section>`;
+  const acts = bkActions();
+  const floorsUp = s.b.floors.filter((x) => x.online).length;
+  const mmNote = acts.some((a) => a.do === 'maintenance_start') ? 'Everything in these flats is set by hand until it ends: their screens and the controls here work the devices directly, and heaters\' own buttons are unlocked. The leak shut-off still works.'
+    : acts.some((a) => a.do === 'water_off') ? 'Their water is turned off at each flat\'s valve until someone turns it back on.' : '';
+  const ready = flats.length && acts.length;
+  const send = `<section class="card" aria-labelledby="bk-check"><div class="card__head">${icoSq('check')}<h3 id="bk-check">Before it's sent<small>Check, then send</small></h3></div>
+    <div class="card__body"><dl class="facts"><dt>Flats</dt><dd>${esc(bkScopeWords())} · ${flats.length}</dd><dt>Change</dt><dd>${acts.length ? acts.map((a) => esc(bkWhat(a))).join('<br>') : 'Nothing chosen yet'}</dd>
+      ${acts.some((a) => a.do === 'maintenance_start') ? `<dt>Already in maintenance</dt><dd>${inMm} · kept as they are</dd>` : ''}<dt>Floors answering</dt><dd>${floorsUp} of ${s.b.floors.length}</dd></dl>
+      ${mmNote ? `<p class="kit-note">${esc(mmNote)}</p>` : ''}
+      <label class="field"><span>Why (for the log)</span><input id="bk-reason" value="${esc(f.reason)}" autocomplete="off"></label>
+      <div class="card__actions"><button type="button" class="btn btn--primary btn--lg bk-send${s.bkSending ? ' btn--busy' : ''}" data-act="bk-send"${ready ? '' : ' disabled'}>${ready ? `Send to ${flats.length} flat${flats.length === 1 ? '' : 's'}` : 'Choose flats and a change'}</button></div></div></section>`;
+  const job = s.bk.history[0];
+  const fl = job ? Object.entries(job.floors || {}) : [];
+  const sending = `<section class="card" aria-labelledby="bk-prog"><div class="card__head">${icoSq('refresh')}<h3 id="bk-prog">${job && job.running ? 'Sending' : 'Last sent'}<small>Floor by floor, each flat ticked off as its floor confirms</small></h3>${job ? `<span class="pill pill--${job.running ? 'info' : job.failed.length ? 'look' : 'ok'}">${job.done} of ${job.total}</span>` : ''}</div>
+    <div class="card__body">${job ? `<p class="kit-note"><b>${esc(job.what)}</b> · ${esc(job.scope)}</p><div class="meter"><i data-pct="${job.total ? Math.round(job.done / job.total * 100) : 0}"></i></div>
+      <dl class="facts">${fl.map(([id, x]) => `<dt>Floor ${esc(id)}</dt><dd>${x.state === 'waiting' ? 'Waiting' : x.state === 'sending' ? 'Sending' : `${x.done} of ${x.total}${x.state === 'done' ? ' · done' : ' · not all reached'}`}</dd>`).join('')}</dl>
+      ${job.skipped && job.skipped.length ? `<p class="kit-note">Kept as they were: flat${job.skipped.length === 1 ? '' : 's'} ${esc(job.skipped.join(', '))}.</p>` : ''}
+      ${job.failed.length ? `<p class="kit-note bk-failed">Not reached, to send again: ${esc(job.failed.join('; '))}</p>` : ''}` : '<p class="kit-note">Nothing sent yet.</p>'}
+      <div class="card__actions"><span class="kit-note">A floor that doesn't answer is listed with its flats, to send again; nothing is guessed.</span></div></div></section>`;
+  const hist = `<section class="card card--scroll" aria-labelledby="bk-hist"><div class="card__head">${icoSq('history')}<h3 id="bk-hist">Sent before<small>The last 20</small></h3></div>
+    <div class="card__scroll"><div class="activity">${s.bk.history.length ? s.bk.history.map((h) => `<div class="act"><time>${esc(when(h.at))}</time><div><b>${esc(h.what)} · ${esc(h.scope)}</b><span>${h.done} of ${h.total} flats · ${esc(h.by)}${h.reason ? ` · “${esc(h.reason)}”` : ''}</span></div></div>`).join('') : '<p class="kit-note bk-none">Nothing sent yet.</p>'}</div></div></section>`;
+  $('page').innerHTML = `<p class="lede page-sub">Change many flats at once: the whole building, a block, floors or the flats you choose. Every change is logged with your reason.</p>
+    <div class="bk-grid">${which}${what}${send}</div><div class="bk-under">${sending}${hist}</div>`;
+  const keep = (id, key) => { const el = $(id); if (el) el.oninput = (e) => { f[key] = e.target.value; if (key !== 'reason') soonBk(); }; };
+  keep('bk-flats', 'flats'); keep('bk-hours', 'hours'); keep('bk-temp', 'temp'); keep('bk-reason', 'reason');
+}
+// Typing a flat number or a temperature redraws the summary once typing stops, keeping the box being typed in
+function soonBk() { clearTimeout(s.bkTimer); s.bkTimer = setTimeout(() => { const id = document.activeElement && document.activeElement.id; const pos = document.activeElement && document.activeElement.selectionStart; render(); const el = id && $(id); if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch { /* a number box */ } } }, 400); }
+async function controlClick(act, el) {
+  const f = bkState();
+  if (act === 'bk-kind') { f.kind = el.dataset.kind; f.block = el.dataset.block || ''; render(); return true; }
+  if (act === 'bk-floor') { const id = el.dataset.floor; f.floors = f.floors.includes(id) ? f.floors.filter((x) => x !== id) : [...f.floors, id]; render(); return true; }
+  if (act === 'bk-only') { f.only = el.dataset.only; render(); return true; }
+  if (act === 'bk-do') { const r = el.dataset.row; f.rows[r] = f.rows[r] === el.dataset.do ? '' : el.dataset.do; if (r === 'maintenance' && f.rows[r] !== 'maintenance_start') f.permanent = false; render(); return true; }
+  if (act === 'bk-permanent') { f.permanent = !f.permanent; render(); return true; }
+  if (act === 'bk-send') {
+    const flats = bkFlats(); const acts = bkActions();
+    if (!flats.length || !acts.length) return true;
+    if (!f.reason.trim()) { toast('Say why, for the log.'); const r = $('bk-reason'); if (r) r.focus(); return true; }
+    if (acts.some((a) => a.do === 'water_off')) {
+      const ok = await ask({ title: `Turn off the water in ${flats.length} flats?`, fields: [{ html: '<p class="note">Each flat\'s valve closes, and stays closed until someone turns it back on.</p>' }], ok: 'Turn it off', danger: true });
+      if (!ok) return true;
+    }
+    const scope = { kind: f.kind, block: f.block, floors: f.floors, flats: f.kind === 'flats' ? flats : [], only: f.only };
+    s.bkSending = true; render();
+    const r = await api('POST', '/api/bulk', { scope, scope_words: bkScopeWords(), actions: acts, reason: f.reason.trim() });
+    s.bkSending = false;
+    if (!r.ok) { toast(r.error || "That couldn't be sent."); render(); return true; }
+    s.bk.history.unshift(r.job);
+    f.rows = {}; f.reason = ''; f.permanent = false;
+    toast(`Sending to ${r.job.total} flats.`);
+    render();
+    return true;
+  }
+  return false;
+}
+
+// --- a flat's air and sound, and its water cylinder (the owner's approved mock-up, 21 December 2026) ---
+function airAndSound(st) {
+  const e = st.environment || {};
+  const keys = ['presence', 'co2', 'pm25', 'pm10', 'voc', 'nox', 'humidity', 'sound'];
+  const extra = ['pm1', 'pm4', 'pm10', 'pm25', 'voc', 'nox', 'sound'].some((k) => k in e);
+  if (!extra) return '';           // only where the flat has an Ultimate Sensor (or a sensor like it)
+  const a = s.b.air || {};
+  const lim = (k, d) => (a[k] != null ? a[k] : d);
+  const band = (v, good, poor, words) => (v == null ? ['off', 'No reading'] : v < good ? ['ok', words[0]] : v <= poor ? ['look', words[1]] : ['urgent', words[2]]);
+  const n = (v, d = 0) => (v == null ? '–' : Number(v).toFixed(d));
+  const rows = [];
+  const row = (icon, name, what, val, unit, [tone, word]) => rows.push(`<div class="aq-row"><span class="ico-sq">${ico(icon)}</span><div><b>${esc(name)}</b><small>${esc(what)}</small></div><div class="aq-v">${esc(val)}${unit ? `<small> ${esc(unit)}</small>` : ''}</div><span class="pill pill--${tone}">${esc(word)}</span></div>`);
+  if ('presence' in e) row('user', 'Someone in the room', 'From the sensor\'s presence detection (its “occupancy” reading). Used for empty-flat and welfare checks; never shown to tenants.', e.presence == null ? '–' : e.presence ? 'Yes' : 'No', '', e.presence == null ? ['off', 'No reading'] : e.presence ? ['ok', 'In'] : ['off', 'Nobody']);
+  if ('co2' in e) row('wind', 'Carbon dioxide', `How stale the air is. Fresh below ${lim('co2_fresh', 800)}; open a window or boost above ${lim('co2_stale', 1000)}.`, n(e.co2), 'ppm', band(e.co2, lim('co2_fresh', 800), lim('co2_stale', 1000), ['Fresh', 'Getting stale', 'Stale']));
+  if ('pm25' in e) row('dust', 'Fine dust (PM2.5)', `Tiny particles from cooking, candles or vaping. Clean below ${lim('pm25_good', 10)}; above ${lim('pm25_poor', 25)} is poor.`, n(e.pm25, 1), 'µg/m³', band(e.pm25, lim('pm25_good', 10), lim('pm25_poor', 25), ['Clean', 'Fair', 'Poor']));
+  if ('pm10' in e) row('dust', 'Larger dust (PM10)', `Dust and pollen. Clean below ${lim('pm10_good', 20)}; above ${lim('pm10_poor', 50)} is poor.${'pm1' in e || 'pm4' in e ? ` PM1 ${n(e.pm1, 1)} · PM4 ${n(e.pm4, 1)} also read.` : ''}`, n(e.pm10, 1), 'µg/m³', band(e.pm10, lim('pm10_good', 20), lim('pm10_poor', 50), ['Clean', 'Fair', 'Poor']));
+  if ('voc' in e) row('signal', 'Chemicals in the air (VOC)', `Smells from cleaning sprays, paint or cooking. 100 is the room's usual; above ${lim('voc_look', 250)} is something new in the air.`, n(e.voc), 'index', e.voc == null ? ['off', 'No reading'] : e.voc > lim('voc_look', 250) ? ['look', 'Something new'] : ['ok', 'Usual']);
+  if ('nox' in e) row('signal', 'Fumes (NOx)', `Gases from burning: a hob, candles, smoke, traffic outside. 1 is clean; above ${lim('nox_look', 20)} is worth a look.`, n(e.nox), 'index', e.nox == null ? ['off', 'No reading'] : e.nox > lim('nox_look', 20) ? ['look', 'Worth a look'] : ['ok', 'Clean']);
+  if ('humidity' in e) row('drop', 'Humidity', `Comfortable between ${lim('humidity_low', 40)} and ${lim('humidity_high', 70)}%; damp above that for long, mould can grow.`, n(e.humidity), '%', e.humidity == null ? ['off', 'No reading'] : e.humidity < lim('humidity_low', 40) ? ['info', 'Dry'] : e.humidity > lim('humidity_high', 70) ? ['look', 'Damp'] : ['ok', 'Comfortable']);
+  if ('sound' in e) row('ear', 'Sound', `How loud the room is, measured, never recorded: the sensor hears levels only, no words. Quiet below ${lim('sound_quiet', 45)}; above ${lim('sound_loud', 70)} is loud.`, n(e.sound), 'dB', band(e.sound, lim('sound_quiet', 45), lim('sound_loud', 70), ['Quiet', 'Lively', 'Loud']));
+  const worst = rows.some((r) => r.includes('pill--urgent')) ? ['urgent', 'Needs a look'] : rows.some((r) => r.includes('pill--look')) ? ['look', 'Worth a look'] : ['ok', 'All good'];
+  return `<section class="card card--air" aria-labelledby="c-airq"><div class="card__head">${icoSq('wind')}<h3 id="c-airq">Air and sound<small>Room sensor</small></h3><span class="pill pill--${worst[0]}">${worst[1]}</span></div>
+    <div class="card__body"><div class="aq">${rows.join('')}</div><div class="card__actions"><span class="kit-note">Each line is Home Assistant's own reading. The levels are the building's settings (Settings › Air and sound).</span></div></div></section>`;
+}
+// A flat's sound (docs/ui-kit/flat-sound-damp-light.html): tonight's levels and the loud spells logged.
+// Levels only, never a recording.
+function soundCard(fid, st) {
+  const v = st.sound;
+  if (!v) return '';
+  const loud = v.loud_db || 70;
+  const pts = v.tonight || [];
+  let chart = '<p class="kit-note">Tonight’s levels start at 6pm.</p>';
+  if (pts.length > 1) {
+    const W = 600, H = 150, top = Math.max(loud + 10, ...pts.map((p) => p[1])), bottom = Math.min(30, ...pts.map((p) => p[1]));
+    const t0 = pts[0][0], t1 = Math.max(pts[pts.length - 1][0], t0 + 6 * 3600);
+    const x = (t) => ((t - t0) / (t1 - t0)) * W, y = (db) => H - ((db - bottom) / (top - bottom)) * H;
+    const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join(' ');
+    const ticks = [0, 2, 4, 6].map((h) => `<text x="${x(t0 + h * 3600).toFixed(0)}" y="${H + 18}" class="snd-tick" text-anchor="${h ? (h === 6 ? 'end' : 'middle') : 'start'}">${esc(time(new Date((t0 + h * 3600) * 1000)))}</text>`).join('');
+    chart = `<svg class="snd-chart" viewBox="0 -14 ${W} ${H + 36}" role="img" aria-label="Sound tonight, every 10 minutes, against the loud level of ${loud} dB"><line x1="0" x2="${W}" y1="${y(loud).toFixed(1)}" y2="${y(loud).toFixed(1)}" class="snd-limit"/><text x="2" y="${(y(loud) - 5).toFixed(1)}" class="snd-tick">Loud above ${loud}</text><path d="${line}" class="snd-line"/>${ticks}</svg>
+      <table class="sr"><caption>Sound tonight</caption><tr><th>Time</th><th>dB</th></tr>${pts.map((p) => `<tr><td>${esc(time(new Date(p[0] * 1000)))}</td><td>${p[1]}</td></tr>`).join('')}</table>`;
+  }
+  const rows = [...(v.going ? [v.going] : []), ...(v.spells || [])].slice(0, 4).map((x) => {
+    const d = new Date(x.start * 1000);
+    const name = x.now ? 'Tonight' : new Intl.DateTimeFormat('en-GB', { weekday: 'long', timeZone: tz() }).format(d);
+    return `<div class="snd-row"><div><b>${esc(name)}</b><small>${esc(time(d))}, ${x.minutes} min</small></div><span>Above ${loud} dB, loudest ${x.peak}</span><span class="pill pill--${x.now ? 'look' : 'off'}">${x.now ? 'Now' : 'Ended'}</span></div>`;
+  }).join('');
+  const nowDb = v.now == null ? null : Math.round(v.now);
+  const tone = nowDb != null && nowDb >= loud ? 'look' : 'ok';
+  const hour = (h) => { const n = Number(h); return n === 0 ? 'midnight' : n === 12 ? 'noon' : n < 12 ? `${n}am` : `${n - 12}pm`; };
+  return `<section class="card card--snd" aria-labelledby="c-snd"><div class="card__head">${icoSq('ear')}<h3 id="c-snd">Sound<small>Tonight, and loud spells logged</small></h3>${nowDb == null ? '' : `<span class="pill pill--${tone}">${nowDb} dB now</span>`}</div>
+    <div class="card__body">${chart}<div class="snd-rows">${rows || '<p class="kit-note">No loud spells during quiet hours.</p>'}</div>
+    <div class="card__actions"><span class="kit-note">Quiet hours ${hour(v.quiet_from)} to ${hour(v.quiet_to)}, loud above ${loud} dB for ${v.loud_minutes} minutes: the building’s settings. Levels only, never a recording.</span>
+    <a class="btn btn--secondary btn--sm" href="/api/flats/${encodeURIComponent(fid)}/sound.csv" download>Download</a></div></div></section>`;
+}
+
+// A flat's damp and mould: the last 30 days' hours above the damp level, kept for evidence
+function dampCard(fid, st) {
+  const v = st.damp;
+  if (!v || !v.days || !v.days.length) return '';
+  const days = v.days;
+  const hours = days.reduce((a, d) => a + (d.hours || 0), 0);
+  const dampDays = days.filter((d) => (d.hours || 0) >= 4).length;
+  const longest = days.reduce((a, d) => ((d.longest || 0) > (a.longest || 0) ? d : a), {});
+  const boosts = days.reduce((a, d) => a + (d.boosts || 0), 0);
+  const coldest = days.filter((d) => d.coldest != null).reduce((a, d) => (a == null || d.coldest < a ? d.coldest : a), null);
+  const W = 600, H = 130, bw = W / 30, top = Math.max(6, ...days.map((d) => d.hours || 0));
+  const bars = days.map((d, i) => {
+    const h = ((d.hours || 0) / top) * H;
+    return `<rect x="${(i * bw + 2).toFixed(1)}" y="${(H - Math.max(h, 2)).toFixed(1)}" width="${(bw - 4).toFixed(1)}" height="${Math.max(h, 2).toFixed(1)}" rx="2" class="dmp-bar${(d.hours || 0) >= 4 ? ' dmp-bar--bad' : ''}"/>`;
+  }).join('');
+  const dd = (iso) => new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(`${iso}T12:00:00Z`));
+  const pct = Math.round((hours / (days.length * 24)) * 100);
+  return `<section class="card card--dmp" aria-labelledby="c-dmp"><div class="card__head">${icoSq('drop')}<h3 id="c-dmp">Damp and mould<small>Humidity, ${days.length === 1 ? 'today so far' : `the last ${days.length} days`}</small></h3><span class="pill pill--${dampDays ? 'look' : 'ok'}">${dampDays} damp day${dampDays === 1 ? '' : 's'}</span></div>
+    <div class="card__body"><svg class="dmp-chart" viewBox="0 0 ${W} ${H + 22}" role="img" aria-label="Hours above the damp level each day, in the table below">${bars}<text x="0" y="${H + 18}" class="snd-tick">${esc(dd(days[0].date))}</text><text x="${W / 2}" y="${H + 18}" class="snd-tick" text-anchor="middle">Hours above the damp level each day</text><text x="${W}" y="${H + 18}" class="snd-tick" text-anchor="end">Today</text></svg>
+    <table class="sr"><caption>Damp each day</caption><tr><th>Day</th><th>Hours</th></tr>${days.map((d) => `<tr><td>${esc(d.date)}</td><td>${(d.hours || 0).toFixed(1)}</td></tr>`).join('')}</table>
+    <dl class="facts"><dt>Above the damp level</dt><dd>${Math.round(hours)} hour${Math.round(hours) === 1 ? '' : 's'} in ${days.length} day${days.length === 1 ? '' : 's'} · ${pct}%</dd>
+      <dt>Longest stretch</dt><dd>${longest.longest ? `${longest.longest.toFixed(1)} hours, ${esc(dd(longest.date))}` : 'None'}</dd>
+      <dt>Damp days (4 hours or more)</dt><dd>${dampDays}</dd>
+      <dt>Fresh air boosted after showers</dt><dd>${boosts}${boosts ? ', each ended once dry' : ''}</dd>
+      ${coldest == null ? '' : `<dt>Coldest the room got</dt><dd>${coldest}°${coldest < 16 ? ' (cold walls make mould likelier)' : ''}</dd>`}</dl>
+    <div class="card__actions"><span class="kit-note">Kept for every flat for 12 months, each day’s figures, as evidence if mould is reported.</span>
+    <a class="btn btn--secondary btn--sm" href="/api/flats/${encodeURIComponent(fid)}/damp.csv" download>Download 12 months</a></div></div></section>`;
+}
+
+// --- a move-out inspection (docs/ui-kit/move-out-inspection-light.html) ------------------------
+async function loadInspection(id) {
+  const r = await api('GET', `/api/inspections/${encodeURIComponent(id)}`);
+  s.ins = r.ok ? r.inspection : { id, missing: true };
+  if (route().page === 'inspection') render();
+}
+
+function inspectionPage(id) {
+  const ins = s.ins && s.ins.id === id ? s.ins : null;
+  if (!ins) { $('title').textContent = 'Move-out inspection'; $('page').innerHTML = '<div class="card empty"><span>Opening…</span></div>'; loadInspection(id); return; }
+  if (ins.missing) { $('title').textContent = 'Move-out inspection'; $('page').innerHTML = '<div class="card empty"><strong>That inspection isn\'t one of yours</strong>It may be for a flat you don\'t look after.</div>'; return; }
+  const job = s.j && s.j.jobs.find((x) => x.id === ins.job);
+  const manage = can('jobs.manage'), work = manage || (job && canWork(job));
+  const signed = Boolean(ins.signed);
+  const c = ins.counts;
+  const t = ins.tenancy;
+  $('title').textContent = `Move-out inspection · Flat ${ins.flat}`;
+  const sub = [t ? `Tenancy ${t.ref} ended ${dateText(t.end)}` : 'No tenancy found for it', `started by ${ins.started_by}, ${when(ins.started_at)}`].join(' · ');
+  const words = { good: ['Good', 'ok'], work: ['Needs work', 'look'], todo: ['To do', 'off'] };
+  const items = ins.items.map((it) => {
+    const [w, tone] = words[it.status];
+    const pics = Array.from({ length: it.photos || 0 }, (_, k) => `<a href="/api/inspections/${encodeURIComponent(ins.id)}/items/${it.id}/photos/${k + 1}" target="_blank" rel="noopener" aria-label="Open photo ${k + 1}: ${esc(it.name)}"><img src="/api/inspections/${encodeURIComponent(ins.id)}/items/${it.id}/photos/${k + 1}" alt="Photo ${k + 1}: ${esc(it.name)}" loading="lazy"></a>`).join('');
+    const btns = signed || !work ? '' : `<div class="kit-row ins-btns">
+        <button type="button" class="btn btn--sm ${it.status === 'good' ? 'btn--primary' : 'btn--secondary'}" data-act="ins-set" data-n="${it.id}" data-v="good" aria-pressed="${it.status === 'good'}">Good<span class="sr">: ${esc(it.name)}</span></button>
+        <button type="button" class="btn btn--sm ${it.status === 'work' ? 'btn--primary' : 'btn--secondary'}" data-act="ins-set" data-n="${it.id}" data-v="work" aria-pressed="${it.status === 'work'}">Needs work<span class="sr">: ${esc(it.name)}</span></button>
+        <button type="button" class="btn btn--quiet btn--sm" data-act="ins-note" data-n="${it.id}">${it.note ? 'Change the note' : 'Add a note'}<span class="sr">: ${esc(it.name)}</span></button>
+        <button type="button" class="btn btn--quiet btn--sm" data-act="ins-photos" data-n="${it.id}">${ico('upload')}Photos<span class="sr">: ${esc(it.name)}</span></button></div>`;
+    return `<li class="ins-item"><div class="ins-item__head"><div><b>${esc(it.name)}</b><small>${esc(it.note || (it.status === 'todo' ? 'Not checked yet' : it.status === 'good' ? 'Nothing to note' : ''))}${it.job ? ` · <a href="#/job/${encodeURIComponent(it.job)}">${esc(it.job)}</a>` : ''}</small></div><span class="pill pill--${tone}">${w}</span></div>
+      ${pics ? `<div class="job-photos">${pics}</div>` : ''}${btns}</li>`;
+  }).join('');
+  const r = ins.readings || {};
+  const rd = [['Electricity, the tenancy', r.electricity], ['Water, the tenancy', r.water], ['Leaks', r.leaks], ['Damp days', r.damp_days], ['Devices', r.devices]]
+    .filter(([, v]) => v).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
+  const acts = [];
+  if (manage && !signed && c.unraised) acts.push(`<button type="button" class="btn btn--secondary" data-act="ins-raise">Raise ${c.unraised === 1 ? 'a job for it' : `${c.unraised} jobs`}</button>`);
+  if (work && !signed) acts.push(`<button type="button" class="btn btn--gold" data-act="ins-sign"${c.checked < c.total ? ' aria-disabled="true"' : ''}>Sign it off</button>`);
+  if (manage && signed) acts.push('<button type="button" class="btn btn--secondary" data-act="ins-unsign">Undo the sign-off</button>');
+  $('page').innerHTML = `<div class="toolbar--head"><a class="btn btn--secondary" href="/api/inspections/${encodeURIComponent(ins.id)}/report.pdf" download>${ico('upload')}Download the report (PDF)</a></div>
+    <p class="lede page-sub">${esc(sub)}${signed ? ` · signed off by ${esc(ins.signed.by)}, ${esc(when(ins.signed.at))}` : ''}</p>
+    <div class="split split--ins">
+      <section class="card card--scroll" aria-labelledby="ins-rooms"><div class="card__head">${icoSq('clipboard')}<h3 id="ins-rooms">Room by room<small>${c.checked} of ${c.total} checked</small></h3><span class="pill pill--${c.work ? 'look' : c.checked === c.total ? 'ok' : 'off'}">${c.work ? `${c.work} need${c.work === 1 ? 's' : ''} work` : c.checked === c.total ? 'All good' : 'In progress'}</span></div>
+        <div class="card__scroll"><ul class="ins-items">${items}</ul></div></section>
+      <section class="card" aria-labelledby="ins-read"><div class="card__head">${icoSq('check')}<h3 id="ins-read">Read by itself<small>From the flat's devices</small></h3>${work && !signed ? '<button type="button" class="btn btn--quiet btn--sm" data-act="ins-readings">Read again</button>' : ''}</div>
+        <div class="card__body"><dl class="facts">${rd || '<dt>Readings</dt><dd>None yet</dd>'}</dl>
+        <div class="card__actions"><span class="kit-note">Ticked items and photos make the report; it's kept with the tenancy for two years after it's signed off, and downloads as a PDF for the deposit.</span>${acts.length ? `<div class="kit-row">${acts.join('')}</div>` : ''}</div></div></section>
+    </div>`;
+}
+
+async function inspectionClick(act, el) {
+  const ins = s.ins;
+  if (!ins || !act.startsWith('ins-')) return false;
+  const url = `/api/inspections/${encodeURIComponent(ins.id)}`;
+  const done = (r, said) => { if (!r.ok) { toast(r.error || "That didn't work."); return; } s.ins = r.inspection; if (said) toast(said); render(); };
+  if (act === 'ins-set') done(await api('PUT', `${url}/items/${el.dataset.n}`, { status: el.dataset.v }));
+  else if (act === 'ins-note') {
+    const it = ins.items.find((x) => String(x.id) === el.dataset.n);
+    const v = await ask({ title: it.name, fields: [{ name: 'note', label: 'What you found (for the report)', textarea: true, rows: 3, value: it.note || '' }], ok: 'Save' });
+    if (v) done(await api('PUT', `${url}/items/${el.dataset.n}`, { note: v.note }));
+  } else if (act === 'ins-photos') {
+    const photos = await pickPhotos();
+    if (photos.length) done(await api('POST', `${url}/items/${el.dataset.n}/photos`, { photos }), `${photos.length} photo${photos.length === 1 ? '' : 's'} added.`);
+  } else if (act === 'ins-readings') done(await api('POST', `${url}/readings`, {}), 'Read again from the flat\'s devices.');
+  else if (act === 'ins-raise') {
+    const r = await api('POST', `${url}/raise`, {});
+    done(r, r.ok ? `${r.raised.length} job${r.raised.length === 1 ? '' : 's'} raised, with their photos.` : '');
+  } else if (act === 'ins-sign') {
+    if (ins.counts.checked < ins.counts.total) { toast(`Check every item first (${ins.counts.total - ins.counts.checked} still to do).`); return true; }
+    done(await api('POST', `${url}/sign`, {}), 'Signed off. The report is ready to download.');
+  } else if (act === 'ins-unsign') done(await api('POST', `${url}/sign`, { undo: true }), 'The sign-off is undone.');
+  return true;
+}
+
+function cylinderCard(st) {
+  const c = st.cylinder;
+  const heating = c.power != null && c.power > 50;
+  const pill = !c.online ? ['off', 'Not responding'] : c.on === false ? ['off', 'Supply off'] : heating ? ['ok', 'Heating water'] : ['off', 'Idle'];
+  const pct = c.temperature == null ? 0 : Math.max(5, Math.min(100, Math.round((c.temperature - 10) / 55 * 100)));
+  return `<section class="card" aria-labelledby="c-cyl"><div class="card__head">${icoSq('flame')}<h3 id="c-cyl">Water cylinder<small>${c.probe ? 'Its supply switch and temperature probe' : 'Its supply switch'}</small></h3><span class="pill pill--${pill[0]}">${pill[1]}</span></div>
+    <div class="card__body"><div class="cyl">${c.probe ? `<div class="tank" aria-hidden="true"><i data-pct="${pct}"></i></div>` : ''}<dl class="facts"><dt>Water</dt><dd>${c.probe ? (c.temperature == null ? 'No reading' : `${esc(deg(c.temperature))} · probe`) : 'No temperature probe yet'}</dd>
+      <dt>Supply</dt><dd>${c.on == null ? 'Not responding' : c.on ? 'On' : 'Off'}</dd><dt>Using now</dt><dd>${c.power == null ? '–' : c.power >= 1000 ? `${(c.power / 1000).toFixed(1)} kW` : `${Math.round(c.power)} W${c.on && !heating ? ' · hot already' : ''}`}</dd></dl></div>
+    <div class="card__actions"><span class="kit-note">${c.probe ? 'Monitored only: the building never switches the cylinder.' : 'Turn on its add-on\'s temperature in Home Assistant and it shows here within a minute.'}</span></div></div></section>`;
+}

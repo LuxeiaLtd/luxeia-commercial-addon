@@ -44,6 +44,7 @@ def acl(building: Building, extra_readers: list[str] = (), addon_users: bool = T
         f"topic write {base}/flat/+/command",
         f"topic write {base}/flat/+/tenant",
         f"topic write {base}/site/occupancy",
+        f"topic write {base}/site/welcome/+",
         f"topic write {base}/site/settings",
         f"topic write {base}/site/messages",
         # Which floor speaks for which flats, once this list lets it (flats found in Home Assistant)
@@ -58,6 +59,7 @@ def acl(building: Building, extra_readers: list[str] = (), addon_users: bool = T
         lines += [f"user {floor_user(f.id)}",
                   f"topic write {base}/floor/{f.id}/#",
                   f"topic read {base}/site/occupancy",
+                  f"topic read {base}/site/welcome/{f.id}",
                   f"topic read {base}/site/settings",
                   f"topic read {base}/site/messages",
                   f"topic read {base}/site/flats",

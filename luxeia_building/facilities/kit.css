@@ -366,6 +366,7 @@
 .v2 .banner + .banner, .v2 .banner + .card, .v2 .card.mm-card { margin-bottom: 14px; }
 .v2 .note { margin: 0; }
 .v2 .note--red { color: var(--red); font-weight: 600; }
+.v2 .note--amber { color: var(--amber); font-weight: 600; }
 .v2 .tabs { border-bottom: 0; margin: 0; overflow: visible; }
 .v2 .tabs a { padding: 8px 16px; border-radius: 9px; font-weight: 600; font-size: 13.5px; color: var(--text-secondary); text-decoration: none; }
 .v2 .tabs a.is-on { background: var(--charcoal); color: var(--on-charcoal); }
@@ -833,3 +834,73 @@
   .v2 .b3d { height: 440px; padding: 0; }
   .v2 .levels-col .side-col__inner { position: static; }
 }
+
+/* --- Control many flats (docs/ui-kit/control-many-light.html) --- */
+.v2 .bk-grid { display: grid; grid-template-columns: minmax(260px, 0.9fr) minmax(0, 1.6fr) minmax(280px, 1fr); gap: 14px; align-items: stretch; }
+.v2 .bk-under { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 14px; margin-top: 14px; align-items: stretch; }
+.v2 .bk-grid > .card, .v2 .bk-under > .card { display: flex; flex-direction: column; }
+.v2 .bk-grid .card__body, .v2 .bk-under .card__body { flex: 1; display: flex; flex-direction: column; gap: 12px; }
+.v2 .bk-under .card--scroll { max-height: 420px; }
+.v2 .bk-scope { display: grid; gap: 8px; }
+.v2 .bk-opt { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: 12px; background: var(--surface-1); text-align: left; font: inherit; color: var(--text-primary); cursor: pointer; }
+.v2 .bk-opt b { display: block; font-weight: 600; font-size: 14px; }
+.v2 .bk-opt small { display: block; color: var(--text-secondary); font-size: 12.5px; }
+.v2 .bk-opt i { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--border-strong); flex: none; display: grid; place-items: center; background: var(--surface-1); }
+.v2 .bk-opt.is-on { border-color: var(--accent); background: var(--accent-tint); }
+.v2 .bk-opt.is-on i { border-color: var(--accent); }
+.v2 .bk-opt.is-on i::after { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+.v2 .bk-floors { padding-left: 30px; }
+.v2 .bk-rows { display: grid; }
+.v2 .bk-row { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 14px; align-items: center; padding: 12px 10px; border-bottom: 1px solid var(--border-subtle); border-radius: 12px; }
+.v2 .bk-row:last-child { border-bottom: 0; }
+.v2 .bk-row > b { display: flex; gap: 10px; align-items: center; font-size: 14px; font-weight: 600; }
+.v2 .bk-row .kit-row { flex-wrap: wrap; gap: 8px; }
+.v2 .bk-row.is-on { background: var(--accent-tint); }
+.v2 .bk-num { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border-strong); border-radius: 10px; padding: 3px 10px; background: var(--surface-1); }
+.v2 .bk-num input { width: 64px; border: 0; background: none; font: inherit; font-weight: 700; color: var(--text-primary); }
+.v2 .bk-num small { color: var(--text-secondary); }
+.v2 .bk-send { width: 100%; white-space: normal; }
+.v2 .bk-failed { color: var(--red-text, var(--red)); }
+@media (max-width: 1200px) { .v2 .bk-grid, .v2 .bk-under { grid-template-columns: 1fr; } }
+
+/* --- a flat's air and sound, and its water cylinder (docs/ui-kit/flat-air-cylinder-light.html) --- */
+.v2 .card--air { grid-column: span 2; }
+.v2 .aq { display: grid; }
+.v2 .aq-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) 96px 132px; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border-subtle); }
+.v2 .aq-row:last-child { border-bottom: 0; }
+.v2 .aq-row b { display: block; font-size: 14px; font-weight: 600; }
+.v2 .aq-row small { display: block; color: var(--text-secondary); font-size: 12.5px; line-height: 1.35; }
+.v2 .aq-v { font-weight: 700; font-size: 18px; text-align: right; }
+.v2 .aq-v small { display: inline; font-size: 12px; font-weight: 500; }
+.v2 .aq-row .pill { justify-self: end; }
+.v2 .cyl { display: flex; align-items: flex-end; gap: 16px; }
+.v2 .cyl .facts { flex: 1; }
+.v2 .tank { width: 50px; height: 100px; border-radius: 24px; border: 2px solid var(--border-strong); position: relative; overflow: hidden; flex: none; background: var(--surface-2); }
+.v2 .tank i { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: linear-gradient(to top, var(--accent), var(--accent-tint)); }
+@media (max-width: 1200px) { .v2 .card--air { grid-column: auto; } .v2 .aq-row { grid-template-columns: 30px minmax(0, 1fr) 80px; } .v2 .aq-row .pill { grid-column: 2 / -1; justify-self: start; } }
+
+/* A tenant's photos on their report's job */
+.v2 .job-photos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; max-width: 420px; }
+.v2 .job-photos img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 10px; border: 1px solid var(--border-subtle); display: block; }
+
+/* A flat's Sound and Damp and mould cards */
+.v2 .snd-chart, .v2 .dmp-chart { width: 100%; height: auto; display: block; }
+.v2 .snd-line { fill: none; stroke: var(--series-1); stroke-width: 2.5; stroke-linejoin: round; }
+.v2 .snd-limit { stroke: var(--red); stroke-width: 1.5; stroke-dasharray: 5 5; }
+.v2 .snd-tick { fill: var(--text-secondary); font-size: 13px; font-family: inherit; }
+.v2 .snd-rows { display: grid; }
+.v2 .snd-row { display: grid; grid-template-columns: minmax(0, 9em) 1fr auto; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border-subtle); }
+.v2 .snd-row:last-child { border-bottom: 0; }
+.v2 .snd-row small { display: block; color: var(--text-secondary); }
+.v2 .dmp-bar { fill: var(--series-1); }
+.v2 .dmp-bar--bad { fill: var(--red); }
+
+/* A move-out inspection */
+.v2 .split--ins { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 20px; align-items: stretch; }
+@media (max-width: 1000px) { .v2 .split--ins { grid-template-columns: 1fr; } }
+.v2 .ins-items { list-style: none; margin: 0; padding: 0 24px 8px; display: grid; }
+.v2 .ins-item { display: grid; gap: 10px; padding: 14px 0; border-bottom: 1px solid var(--border-subtle); }
+.v2 .ins-item:last-child { border-bottom: 0; }
+.v2 .ins-item__head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.v2 .ins-item__head small { display: block; color: var(--text-secondary); margin-top: 2px; }
+.v2 .ins-btns .ico { width: 16px; height: 16px; }

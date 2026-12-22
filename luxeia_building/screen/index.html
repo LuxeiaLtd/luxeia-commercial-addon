@@ -22,27 +22,27 @@
         <div class="top__day" id="day">&nbsp;</div>
       </div>
       <div class="top__time" id="time">&nbsp;</div>
-      <div class="chip" id="env" aria-label="Inside your flat"></div>
+      <div class="chip" id="env" aria-label="Inside your flat" data-t-label></div>
+      <button type="button" class="round round--top" id="lang-btn" data-action="display-open" aria-label="Language and display" data-t-label><span data-icon="globe"></span></button>
     </header>
-    <div class="banners" id="banners"></div>
 
     <div class="pages" id="pages">
       <!-- Home: the lights along the top, the heating and the quick controls below -->
       <section class="page page--home" data-page="home" aria-label="Home">
         <section class="card lights" aria-labelledby="lights-title">
-          <h2 class="card__head"><span class="card__icon" data-icon="light"></span><span id="lights-title">Lights</span>
-            <button type="button" class="pill" data-action="all-off" id="all-off">All off</button></h2>
+          <h2 class="card__head"><span class="card__icon" data-icon="light"></span><span id="lights-title" data-t>Lights</span>
+            <button type="button" class="pill" data-action="all-off" id="all-off" data-t>All off</button></h2>
           <div class="tiles" id="tiles"></div>
         </section>
         <div class="home__bottom" id="home-bottom">
           <section class="card heating" aria-labelledby="heating-title">
-            <h2 class="card__head"><span class="card__icon" data-icon="heat"></span><span id="heating-title">Heating</span></h2>
+            <h2 class="card__head"><span class="card__icon" data-icon="heat"></span><span id="heating-title" data-t>Heating</span></h2>
             <div class="heating__row">
-              <button type="button" class="round" data-action="cooler" aria-label="Lower the heating">
+              <button type="button" class="round" data-action="cooler" aria-label="Lower the heating" data-t-label>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
               </button>
               <output class="heating__target" id="target" aria-live="polite"></output>
-              <button type="button" class="round" data-action="warmer" aria-label="Raise the heating">
+              <button type="button" class="round" data-action="warmer" aria-label="Raise the heating" data-t-label>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
               </button>
             </div>
@@ -50,18 +50,18 @@
           </section>
           <div class="home__stack" id="home-stack">
             <section class="card quick air" aria-labelledby="air-title">
-              <h2 class="card__head"><span class="card__icon" data-icon="air"></span><span id="air-title">Fresh air</span>
+              <h2 class="card__head"><span class="card__icon" data-icon="air"></span><span id="air-title" data-t>Fresh air</span>
                 <span class="card__now" id="air-mode"></span></h2>
               <button type="button" class="action" data-action="boost" id="boost"></button>
             </section>
             <section class="card quick towel" aria-labelledby="towel-title">
-              <h2 class="card__head"><span class="card__icon" data-icon="towel"></span><span id="towel-title">Towel rail</span>
+              <h2 class="card__head"><span class="card__icon" data-icon="towel"></span><span id="towel-title" data-t>Towel rail</span>
                 <span class="card__now" id="towel-now"></span></h2>
               <button type="button" class="action" data-action="towel" id="towel"></button>
             </section>
           </div>
           <section class="card nothing" id="nothing" hidden>
-            <p class="card__status">There's nothing in this flat to control from here yet.</p>
+            <p class="card__status" data-t>There's nothing in this flat to control from here yet.</p>
           </section>
         </div>
       </section>
@@ -69,44 +69,44 @@
       <!-- Comfort: the towel rail's timer, fresh air, the room's readings, going away -->
       <section class="page page--comfort" data-page="comfort" aria-label="Comfort" hidden>
         <section class="card comfort-towel" id="comfort-towel" aria-labelledby="ct-title">
-          <h2 class="card__head"><span class="card__icon" data-icon="towel"></span><span id="ct-title">Towel rail</span>
+          <h2 class="card__head"><span class="card__icon" data-icon="towel"></span><span id="ct-title" data-t>Towel rail</span>
             <span class="card__now" id="ct-reads"></span></h2>
           <p class="big-state" id="ct-state"></p>
           <div class="bar" id="ct-bar"><i></i></div>
           <div class="pair-buttons" id="ct-buttons"></div>
         </section>
         <section class="card comfort-air" id="comfort-air" aria-labelledby="ca-title">
-          <h2 class="card__head"><span class="card__icon" data-icon="air"></span><span id="ca-title">Fresh air</span></h2>
+          <h2 class="card__head"><span class="card__icon" data-icon="air"></span><span id="ca-title" data-t>Fresh air</span></h2>
           <p class="big-state" id="ca-state"></p>
           <div class="bar" id="ca-bar"><i></i></div>
           <button type="button" class="action" data-action="boost" id="ca-boost"></button>
         </section>
         <section class="card readings" id="readings" aria-labelledby="rd-title">
-          <h2 class="card__head"><span class="card__icon" data-icon="heat"></span><span id="rd-title">Your room</span></h2>
+          <h2 class="card__head"><span class="card__icon" data-icon="heat"></span><span id="rd-title" data-t>Your room</span></h2>
           <div class="reads" id="reads"></div>
         </section>
         <button type="button" class="card away-card" id="away-card" data-action="away-open">
           <span class="away-card__icon" data-icon="bag"></span>
-          <span class="away-card__text"><b>Going away?</b><span>The building looks after your flat while you're gone, warm again for when you're back</span></span>
-          <span class="pill pill--gold">Set it up</span>
+          <span class="away-card__text"><b data-t>Going away?</b><span data-t>The building looks after your flat while you're gone, warm again for when you're back</span></span>
+          <span class="pill pill--gold" data-t>Set it up</span>
         </button>
       </section>
 
       <!-- Energy: today, this week against last, and the floor's average flat -->
       <section class="page page--energy" data-page="energy" aria-label="Energy" hidden>
         <section class="card fig" aria-labelledby="fe-title">
-          <h2 class="card__head"><span class="card__icon" data-icon="bolt"></span><span id="fe-title">Electricity today</span></h2>
+          <h2 class="card__head"><span class="card__icon" data-icon="bolt"></span><span id="fe-title" data-t>Electricity today</span></h2>
           <p class="fig__value" id="fe-value">–</p>
           <p class="fig__note" id="fe-note"></p>
         </section>
         <section class="card fig" aria-labelledby="fw-title">
-          <h2 class="card__head"><span class="card__icon" data-icon="drop"></span><span id="fw-title">Water today</span></h2>
+          <h2 class="card__head"><span class="card__icon" data-icon="drop"></span><span id="fw-title" data-t>Water today</span></h2>
           <p class="fig__value" id="fw-value">–</p>
           <p class="fig__note" id="fw-note"></p>
         </section>
         <section class="card chart" aria-labelledby="ch-title">
-          <h2 class="card__head"><span class="card__icon" data-icon="bolt"></span><span id="ch-title">Electricity this week, kWh</span>
-            <span class="keys"><span><i class="key key--last"></i>Last week</span><span><i class="key key--this"></i>This week</span></span></h2>
+          <h2 class="card__head"><span class="card__icon" data-icon="bolt"></span><span id="ch-title" data-t>Electricity this week, kWh</span>
+            <span class="keys"><span><i class="key key--last"></i><span data-t>Last week</span></span><span><i class="key key--this"></i><span data-t>This week</span></span></span></h2>
           <div class="chart__plot" id="chart"></div>
           <table class="visually-hidden" id="chart-table"></table>
         </section>
@@ -115,29 +115,29 @@
       <!-- Building: messages, the students' app, the water, reporting a problem -->
       <section class="page page--building" data-page="building" aria-label="Building" hidden>
         <section class="card messages" aria-labelledby="ms-title">
-          <h2 class="card__head"><span class="card__icon" data-icon="message"></span><span id="ms-title">Messages from building management</span></h2>
+          <h2 class="card__head"><span class="card__icon" data-icon="message"></span><span id="ms-title" data-t>Messages from building management</span></h2>
           <div class="msg-list" id="msg-list"></div>
         </section>
         <section class="card app-card" id="app-card" aria-labelledby="ap-title">
-          <div class="app-card__code" id="app-qr" role="img" aria-label="QR code for the students' phone app"></div>
-          <b id="ap-title">Your flat on your phone</b>
-          <span>Scan with your camera, then sign in with your tenancy email</span>
+          <div class="app-card__code" id="app-qr" role="img" aria-label="QR code for the students' phone app" data-t-label></div>
+          <b id="ap-title" data-t>Your flat on your phone</b>
+          <span data-t>Scan with your camera, then sign in with your tenancy email</span>
         </section>
         <div class="building__row">
           <div class="tile-row" id="water-tile"></div>
           <button type="button" class="tile-row tile-row--gold" data-action="report-open" id="report-open">
             <span class="tile-row__icon" data-icon="wrench"></span>
-            <span><b>Report a problem</b><span>Facilities get it straight away</span></span>
+            <span><b data-t>Report a problem</b><span data-t>Facilities get it straight away</span></span>
           </button>
         </div>
       </section>
     </div>
 
-    <nav class="tabs" id="tabs" aria-label="Pages">
-      <button type="button" class="tab" data-tab="home"><span data-icon="home"></span><span class="tab__name">Home</span></button>
-      <button type="button" class="tab" data-tab="comfort"><span data-icon="flame"></span><span class="tab__name">Comfort</span></button>
-      <button type="button" class="tab" data-tab="energy"><span data-icon="bolt"></span><span class="tab__name">Energy</span></button>
-      <button type="button" class="tab" data-tab="building"><span data-icon="building"></span><span class="tab__name">Building</span><i class="tab__dot" id="tab-dot" hidden></i></button>
+    <nav class="tabs" id="tabs" aria-label="Pages" data-t-label>
+      <button type="button" class="tab" data-tab="home"><span data-icon="home"></span><span class="tab__name" data-t>Home</span></button>
+      <button type="button" class="tab" data-tab="comfort"><span data-icon="flame"></span><span class="tab__name" data-t>Comfort</span></button>
+      <button type="button" class="tab" data-tab="energy"><span data-icon="bolt"></span><span class="tab__name" data-t>Energy</span></button>
+      <button type="button" class="tab" data-tab="building"><span data-icon="building"></span><span class="tab__name" data-t>Building</span><i class="tab__dot" id="tab-dot" hidden></i></button>
     </nav>
   </main>
 
@@ -153,11 +153,11 @@
     </header>
     <div class="away__body">
       <span class="away__icon" data-icon="bag"></span>
-      <h1 class="away__title" id="away-title"><small>You're away</small><span id="away-back"></span></h1>
-      <p class="away__care">Your flat is now under automatic control, looked after by building management.</p>
+      <h1 class="away__title" id="away-title"><small data-t>You're away</small><span id="away-back"></span></h1>
+      <p class="away__care" data-t>Your flat is now under automatic control, looked after by building management.</p>
       <div class="away__buttons">
-        <button type="button" class="action action--two" data-action="away-controls">Use the controls<small>Away stays on</small></button>
-        <button type="button" class="action action--two action--gold" data-action="away-end">I'm back<small>End away now</small></button>
+        <button type="button" class="action action--two" data-action="away-controls"><span data-t>Use the controls</span><small data-t>Away stays on</small></button>
+        <button type="button" class="action action--two action--gold" data-action="away-end"><span data-t>I'm back</span><small data-t>End away now</small></button>
       </div>
     </div>
   </section>
@@ -167,21 +167,21 @@
     <p class="notice__title" id="notice-title">Opening…</p>
     <p class="notice__text" id="notice-text"></p>
     <div class="pair" id="pair" hidden>
-      <p class="pair__code" id="pair-code" aria-label="Set-up code"></p>
-      <div class="pair__qr" id="pair-qr" role="img" aria-label="QR code to set up this screen from a phone"></div>
+      <p class="pair__code" id="pair-code" aria-label="Set-up code" data-t-label></p>
+      <div class="pair__qr" id="pair-qr" role="img" aria-label="QR code to set up this screen from a phone" data-t-label></div>
     </div>
   </div>
 
-  <!-- A message from the building (docs/messages.md), opened from its banner or the Building page -->
+  <!-- A message from the building (docs/messages.md): pops up when new, or opened from the Building page -->
   <div class="sheet" id="message" role="dialog" aria-modal="true" aria-labelledby="message-title" hidden>
     <div class="sheet__box">
       <p class="sheet__kind" id="message-kind"></p>
-      <h2 class="sheet__title" id="message-title">A message from your building</h2>
+      <h2 class="sheet__title" id="message-title" data-t>A message from your building</h2>
       <p class="sheet__text" id="message-text"></p>
       <p class="sheet__when" id="message-when"></p>
       <div class="sheet__actions">
-        <button type="button" class="button" data-action="msg-next" id="msg-next">Next message</button>
-        <button type="button" class="button button--gold" data-action="msg-close" id="msg-close">Got it</button>
+        <button type="button" class="button" data-action="msg-next" id="msg-next" data-t>Next message</button>
+        <button type="button" class="button button--gold" data-action="msg-close" id="msg-close" data-t>Got it</button>
       </div>
     </div>
   </div>
@@ -189,25 +189,73 @@
   <!-- Report a problem: what it's about, sent as a job to facilities -->
   <div class="sheet" id="report" role="dialog" aria-modal="true" aria-labelledby="report-title" hidden>
     <div class="sheet__box sheet__box--wide">
-      <h2 class="sheet__title" id="report-title">What's the problem?</h2>
+      <h2 class="sheet__title" id="report-title" data-t>What's the problem?</h2>
       <div class="choices" id="choices"></div>
-      <p class="sheet__when">Facilities get it with your flat number. For an emergency, call the number by your door.</p>
-      <button type="button" class="sheet__close" data-action="sheet-close" aria-label="Close"><span data-icon="close"></span></button>
+      <p class="sheet__when" data-t>Facilities get it with your flat number. For an emergency, call the number by your door.</p>
+      <button type="button" class="sheet__close" data-action="sheet-close" aria-label="Close" data-t-label><span data-icon="close"></span></button>
     </div>
   </div>
 
   <!-- Going away: the day they're back -->
   <div class="sheet" id="away-sheet" role="dialog" aria-modal="true" aria-labelledby="as-title" hidden>
     <div class="sheet__box sheet__box--wide">
-      <h2 class="sheet__title" id="as-title">Going away?</h2>
+      <h2 class="sheet__title" id="as-title" data-t>Going away?</h2>
       <div class="datepick">
-        <button type="button" class="round" data-action="back-earlier" aria-label="A day earlier"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
-        <div class="datepick__day"><span>Back on</span><b id="back-day"></b></div>
-        <button type="button" class="round" data-action="back-later" aria-label="A day later"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+        <button type="button" class="round" data-action="back-earlier" aria-label="A day earlier" data-t-label><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+        <div class="datepick__day"><span data-t>Back on</span><b id="back-day"></b></div>
+        <button type="button" class="round" data-action="back-later" aria-label="A day later" data-t-label><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
       </div>
-      <p class="sheet__text sheet__text--quiet">While you're away the building looks after your flat: the heating kept low so it doesn't get cold or damp, the towel rail and lights off, and warm again the day before you're back.</p>
-      <button type="button" class="action action--gold" data-action="away-start" id="away-start">Start going away</button>
-      <button type="button" class="sheet__close" data-action="sheet-close" aria-label="Close"><span data-icon="close"></span></button>
+      <p class="sheet__text sheet__text--quiet" data-t>While you're away the building looks after your flat: the heating kept low so it doesn't get cold or damp, the towel rail and lights off, and warm again the day before you're back.</p>
+      <button type="button" class="action action--gold" data-action="away-start" id="away-start" data-t>Start going away</button>
+      <button type="button" class="sheet__close" data-action="sheet-close" aria-label="Close" data-t-label><span data-icon="close"></span></button>
+    </div>
+  </div>
+
+  <!-- Alerts and the fresh-air nudge pop up (never a banner: the owner, 22 December 2026) -->
+  <div class="sheet" id="pop" role="alertdialog" aria-modal="true" aria-labelledby="pop-title" hidden>
+    <div class="sheet__box">
+      <p class="sheet__kind" id="pop-kind"></p>
+      <h2 class="sheet__title" id="pop-title"></h2>
+      <p class="sheet__text" id="pop-text"></p>
+      <ol class="pop__steps" id="pop-steps"></ol>
+      <div class="pop__actions">
+        <button type="button" class="action" id="pop-other" data-action="pop-close"></button>
+        <button type="button" class="action action--gold" id="pop-main" data-action="pop-close"></button>
+      </div>
+    </div>
+  </div>
+  <!-- An urgent alert dismissed: the screen's edge glows red until it's sorted -->
+  <div class="glow" id="glow" aria-hidden="true" hidden></div>
+
+  <!-- Language and display: the flat's language, this screen's text size and display -->
+  <div class="sheet" id="display" role="dialog" aria-modal="true" aria-labelledby="display-title" hidden>
+    <div class="sheet__box sheet__box--wide">
+      <h2 class="sheet__title" id="display-title" data-t>Language and display</h2>
+      <p class="opt-label" data-t>Language · for your flat: your screen and your phone app</p>
+      <div class="opts opts--4" id="lang-grid"></div>
+      <p class="opt-label" data-t>Text size · this screen</p>
+      <div class="opts" id="size-grid"></div>
+      <p class="opt-label" data-t>Display · this screen</p>
+      <div class="opts" id="look-grid"></div>
+            <button type="button" class="sheet__close" data-action="sheet-close" aria-label="Close" data-t-label><span data-icon="close"></span></button>
+    </div>
+  </div>
+
+  <!-- The move-in welcome: hello and the flat's language, then a short tour -->
+  <div class="spot" id="spot" aria-hidden="true" hidden></div>
+  <div class="welcome" id="welcome" role="dialog" aria-modal="true" aria-labelledby="wl-hello" hidden>
+    <div class="sheet__box sheet__box--wide welcome__box" id="welcome-box">
+      <p class="sheet__kind" id="wl-kind"></p>
+      <h2 class="welcome__hello" id="wl-hello"></h2>
+      <p class="sheet__text" id="wl-text"></p>
+      <div class="opts opts--4" id="wl-langs"></div>
+      <div class="welcome__foot">
+        <div class="dots" id="wl-dots"></div>
+        <div class="welcome__buttons">
+          <button type="button" class="pill" data-action="wl-skip" id="wl-skip" hidden></button>
+          <button type="button" class="pill pill--gold" data-action="wl-next" id="wl-next"></button>
+        </div>
+      </div>
     </div>
   </div>
 

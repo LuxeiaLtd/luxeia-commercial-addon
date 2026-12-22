@@ -38,14 +38,14 @@ DEVICE_TYPES: dict[str, dict] = {
 DEFAULT_SETTINGS: dict = {
     # thermostat "auto": a heater whose own reading is more than heater_error out from the room's
     # (room sensor, else the screen) is worked from the room's; "room": always; "heater": never
-    "heating": {"min": 16, "max": 23, "void": 12, "step": 0.5, "start": 20, "thermostat": "auto", "heater_error": 2,
+    "heating": {"min": 16, "max": 23, "void": 12, "step": 0.5, "start": 20, "room_reading": "heater", "thermostat": "auto", "heater_error": 2,
                 # standby: what a heater worked from the room's reading waits at while the room is warm
                 # enough (never its lowest, 1° on the pilot's panel heaters, so it still guards against
                 # frost if the floor stops); reassert_minutes: every heater set again even if it seems right
                 "standby": 7, "reassert_minutes": 15},
     # purge: a rapid air change started by building management; bypass_above: the summer bypass opens
     # at or above this room temperature (0: the building leaves the bypass to the unit and to people)
-    "ventilation": {"boost_minutes": 30, "boost_max_minutes": 60, "purge_minutes": 20, "purge_max_minutes": 120, "bypass_above": 0},
+    "ventilation": {"boost_minutes": 30, "boost_max_minutes": 60, "purge_minutes": 20, "purge_pulse_seconds": 3, "bypass_above": 0},
     # Towel rails (docs/flat-rules.md › Towel rails): a tap on the flat's screen runs one for a while
     "towel_rails": {"minutes": 60, "extend_minutes": 30, "max_minutes": 180},
     # Going away (docs/flat-rules.md › Going away): a tenant tells the screen when they're back; the
@@ -81,10 +81,35 @@ DEFAULT_SETTINGS: dict = {
         "heater_child_lock": "on",  # heaters' own buttons locked, where they have a child lock
         "towel_rail_timer": "on",  # an occupied flat's towel rails run only while their timer does
         "put_back": "on",          # a heater or the ventilation changed by hand is put back at once
+        "shower_boost": "on",      # the ventilation boosts by itself when a shower raises the humidity
+        "air_nudge": "on",         # the flat's screen suggests fresh air when the air's stale
         "custom": [],              # the building's own policies, made by Luxeia (custom_policies.py)
     },
     # A screen's set-up code must come from that flat's own Wall Display (its address in Home Assistant)
-    "screens": {"match_display": "on"},
+    "screens": {"match_display": "on",
+                # A screen's pop-ups (docs/apps.md › Pop-ups): a red one dismissed comes back this often until
+                # it's sorted (its edge glows meanwhile), an amber one at most this often
+                "red_again_minutes": 20, "amber_again_minutes": 60,
+                # The move-in welcome greets a tenancy that began this recently (one already running doesn't)
+                "welcome_days": 14},
+    # Air and sound (the Ultimate Sensor), as the facilities app words each reading: below the first
+    # level it's good, above the second it needs a look (World Health Organization guides for dust)
+    "air": {"co2_fresh": 800, "co2_stale": 1000, "pm25_good": 10, "pm25_poor": 25, "pm10_good": 20, "pm10_poor": 50,
+            "voc_look": 250, "nox_look": 20, "humidity_low": 40, "humidity_high": 70, "sound_quiet": 45, "sound_loud": 70,
+            # A shower: the humidity up this much within 10 minutes (or above humidity_high) boosts the fresh air
+            # until it's back within a few points of where it was, at most shower_minutes
+            "shower_rise": 8, "shower_minutes": 60,
+            # The screen's fresh-air nudge: stale (co2_stale) or damp (humidity_high) for this long
+            "nudge_minutes": 10},
+    # The move-out inspection's checklist (luxeia_sitectl/inspections.py), room by room
+    "inspections": {"items": ["Kitchen: worktop, hob, sink, cupboards", "Fridge, freezer and microwave",
+                              "Bathroom: shower tray, seals, extractor", "Toilet and basin", "Walls and doors",
+                              "Flooring", "Window and blind", "Bed, mattress and furniture", "Heaters and towel rail",
+                              "Smoke detector and door closer (looked at, not tested)", "Keys and fob returned"]},
+    # Sound (luxeia_floor/logbook.py): levels only, never a recording. Above loud_db during the quiet
+    # hours (from quiet_from to quiet_to, hours of the day) for loud_minutes is a loud spell: logged, and
+    # the amber "Loud during quiet hours" alert (no phone alert unless the building chooses one)
+    "sound": {"quiet_from": 23, "quiet_to": 7, "loud_db": 70, "loud_minutes": 15},
     # Maintenance mode (docs/maintenance-mode.md): the floor leaves a flat's devices alone
     "maintenance_mode": {
         "hours": 4,                # how long the work is planned to take, unless people say

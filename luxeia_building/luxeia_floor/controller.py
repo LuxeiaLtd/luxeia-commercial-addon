@@ -18,7 +18,7 @@ from luxeia_site import Building
 from luxeia_site import custom_policies
 from luxeia_site import settings as site_settings
 
-from . import alerts, leak, policy, rules
+from . import alerts, leak, logbook, policy, rules
 from .ha import HA, HAError
 from .mapping import FlatEntities, map_floor
 from .state import GONE, available, flat_state, heating_kind, parse_time, room_heaters, room_reading, tenant_view, towel_rails
@@ -62,6 +62,7 @@ def _deg(v) -> str:
 ACTIONS = {
     "lights.set": "switch the light", "lights.all": "switch the lights", "heating.set": "set the heating",
     "ventilation.boost": "boost the ventilation", "ventilation.cancel_boost": "stop the boost",
+    "language.set": "set the flat's language", "welcome.done": "finish the screen's welcome",
     "heating.override": "set the heating", "ventilation.override": "set the ventilation",
     "occupancy.set": "change whether the flat is occupied", "water.close": "turn the water off",
     "water.reopen": "turn the water back on",
@@ -73,6 +74,10 @@ ACTIONS = {
 
 def refused(command: str, error: str) -> str:
     return f"Couldn't {ACTIONS.get(command, 'do that')}: {error[:1].lower()}{error[1:]}"
+
+
+LANGUAGE_NAMES = {"en": "English", "zh-Hans": "Chinese (Simplified)", "zh-Hant": "Chinese (Traditional)", "hi": "Hindi", "ur": "Urdu",
+                  "ar": "Arabic", "es": "Spanish", "fr": "French", "de": "German", "it": "Italian", "pt": "Portuguese"}
 
 
 def describe(command: str, changes: dict, body: dict, flat) -> str:
@@ -92,10 +97,14 @@ def describe(command: str, changes: dict, body: dict, flat) -> str:
         return f"Heating set to {_deg(changes['target'])}"
     if command == "ventilation.boost":
         return "Ventilation boosted"
+    if command == "language.set" and changes.get("language"):
+        return f"The flat's language set to {LANGUAGE_NAMES.get(changes['language'], changes['language'])}"
+    if command == "welcome.done":
+        return "The screen's move-in welcome finished"
     if command == "ventilation.cancel_boost":
         return "Ventilation boost stopped"
     if command == "ventilation.purge" and changes.get("purge_until"):
-        return f"Ventilation purge started for {body['minutes']} minutes" if body.get("minutes") else "Ventilation purge started"
+        return "Ventilation purge started (the MVHR runs it for its own set time)"
     if command == "ventilation.cancel_purge":
         return "Ventilation purge stopped"
     if command == "ventilation.bypass":
@@ -256,6 +265,7 @@ class Controller:
         self.looked_again = True  # False from each connection until the first second look (look_again)
         self._held: dict[str, object] = {}
         self._manual_now: set[str] = set()   # flats in maintenance mode with a press to carry out (_maintenance)
+        self._humid: dict[str, list] = {}    # each flat's recent humidity readings, for spotting a shower
         self._pol_active: dict[str, set[str]] = {}
         self.ha_ok = False
         self.ready = False  # connected, every flat mapped and its leak automation saved
@@ -308,6 +318,25 @@ class Controller:
                 log.info("Areas that aren't flats: %s", ", ".join(found.ignored))
         return changed
 
+    def take_welcome(self, data: dict) -> None:
+        """The site's current tenancies on this floor (site/welcome/<floor>): a new tenancy's screen
+        shows the move-in welcome once, greeting the tenant by first name if facilities gave one."""
+        now = self.clock()
+        changed = False
+        for fid, rec in self.store.flats.items():
+            cur = data.get(fid) if isinstance(data.get(fid), dict) else None
+            tid = str(cur.get("t") or "") if cur else ""
+            name = str(cur.get("name") or "")[:30] if cur else ""
+            want_name = name if tid and rec.get("welcomed") != tid else None
+            if rec.get("tenancy") != (tid or None) or rec.get("welcome_name") != want_name:
+                rec["tenancy"] = tid or None
+                rec["welcome_name"] = want_name
+                changed = True
+                if fid in self.entities:
+                    self._refresh(fid, now)
+        if changed:
+            self.store.save()
+
     def on_event(self, event: str, data: dict) -> None:
         """An area, device or entity changed in Home Assistant: the flats are looked at again
         once the changes stop for a moment."""
@@ -357,15 +386,18 @@ class Controller:
                                     # what each entity was taken to be, not only which there are: a second look
                                     # after Home Assistant restarts can find a leak sensor or meter the first missed
                                     {fid: dataclasses.asdict(fe) for fid, fe in entities.items()}], sort_keys=True, default=str)
+            # The MVHR's relays as Home Assistant names them (Boost, Purge, Bypass), in place of the template's.
+            # Before anything else: take_flats has just put back fresh flats with the layout's order, and a look
+            # that finds nothing new stops below (Studio 05, 21 December 2026: from then on its Purge worked
+            # the Boost relay and its Bypass the Purge relay)
+            for fid, fe in entities.items():
+                if fe.vent and fid in self.flats and self.flats[fid].ventilation != fe.vent:
+                    self.flats[fid] = dataclasses.replace(self.flats[fid], ventilation=fe.vent)
             if only_if_changed and signature == self._signature:
                 return
             self._signature = signature
             self.states = snapshot
             self.entities = entities
-            for fid, fe in entities.items():
-                # The MVHR's relays as Home Assistant names them (Boost, Purge, Bypass), in place of the template's
-                if fe.vent and fid in self.flats and self.flats[fid].ventilation != fe.vent:
-                    self.flats[fid] = dataclasses.replace(self.flats[fid], ventilation=fe.vent)
             self.owner = {e: fid for fid, fe in self.entities.items() for e in fe.all_entities()}
         finally:
             self._loading = False
@@ -799,6 +831,20 @@ class Controller:
             # (the leak shut-off apart, which doesn't come through here)
             await self._maintenance(fid, rec, now)
             return
+        # A shower: the humidity jumping boosts the fresh air by itself until it's dry (policies.shower_boost)
+        hum = _num_or((self.states.get(fe.humidity) or {}).get("state"), None) if fe.humidity else None
+        if hum is not None and fe.ventilation:
+            samples = self._humid.setdefault(fid, [])
+            happened = rules.shower(rec, samples, hum, now, self.settings)
+            if not samples or now - samples[-1][0] >= 30:
+                samples.append((now, hum))
+                del samples[:-60]
+            if happened:
+                if happened == "start":
+                    rec["shower_started"] = True
+                self.store.save()
+                self.store.audit(fid, "Fresh air boosted by itself after a shower" if happened == "start" else "The shower's boost ended: the air is dry again",
+                                 by="the building", reason=f"humidity {hum:g}%")
         fx = self.effects(fid, now)
         # Heating
         target, why = rules.heating_why(rec, self.settings, fx, now)
@@ -806,7 +852,7 @@ class Controller:
         if kind == "climate":
             # Every room heater to the flat's temperature: from the room's own reading (the room
             # sensor, else the screen) by default, else each heater's own thermostat
-            room, read_at = room_reading(fe, self.states)
+            room, read_at = room_reading(fe, self.states, self.settings)
             age = now - parse_time(read_at) if read_at else float("inf")
             for c in room_heaters(fe, self.states, self.settings):
                 if not available(self.states, c):
@@ -903,12 +949,12 @@ class Controller:
         if len(fe.ventilation) == 3 and all(available(self.states, e) for e in fe.ventilation):
             vent = flat.ventilation
             mode, vwhy = rules.ventilation_why(rec, vent, now, self.settings, fx)
-            for key in ("boost", "purge"):
+            for key in ("boost",):
                 if rec.get(f"{key}_until", 0) > now and mode == key and vwhy.endswith("is running"):
                     vwhy += f" until {_clock_words(rec[f'{key}_until'], self.building.timezone)}"
             have = [self.states[e].get("state") == "on" for e in fe.ventilation]
             bidx = vent.get("bypass") if isinstance(vent.get("bypass"), int) and 0 <= vent["bypass"] < 3 else None
-            room, _ = room_reading(fe, self.states)
+            room, _ = room_reading(fe, self.states, self.settings)
             bypass, bwhy = rules.bypass_why(rec, vent, room, bool(have[bidx]) if bidx is not None else False, self.settings, fx)
             want = rules.relays_for(mode, vent, bypass=bypass, have=have)
             held = next((e for e in fe.ventilation if e in self._held), None)
@@ -945,7 +991,10 @@ class Controller:
                                      "the flat is in maintenance mode, so everything can be set by hand; locked again when it ends")
             mm["unlocked"] = True
             self.store.save()
-        if fid not in self._manual_now:
+        pidx = (flat.ventilation.get("modes") or {}).get("purge")
+        pulse_over = isinstance(pidx, int) and pidx < len(fe.ventilation) and rec.get("purge_pulse_until", 0) <= now \
+            and (self.states.get(fe.ventilation[pidx]) or {}).get("state") == "on"
+        if fid not in self._manual_now and not pulse_over:
             return
         self._manual_now.discard(fid)
         # Heating: every room heater to the flat's temperature as chosen, its own thermostat doing the rest
@@ -963,7 +1012,7 @@ class Controller:
         # Ventilation: boost or purge while asked for, else normal running (both off); the bypass as set
         if len(fe.ventilation) == 3 and all(available(self.states, e) for e in fe.ventilation):
             vent = flat.ventilation
-            mode = "purge" if rec.get("purge_until", 0) > now and "purge" in (vent.get("modes") or {}) else \
+            mode = "purge" if rec.get("purge_pulse_until", 0) > now and "purge" in (vent.get("modes") or {}) else \
                 "boost" if rec.get("boost_until", 0) > now and "boost" in (vent.get("modes") or {}) else "normal"
             have = [self.states[e].get("state") == "on" for e in fe.ventilation]
             ov = rec.get("bypass_override")
@@ -1002,11 +1051,27 @@ class Controller:
         fx = self.effects(fid, now)
         st = flat_state(self.flats[fid], self.entities[fid], self.states, rec, self.settings, now, fx)
         self._note_life(rec, st, now)
+        # Sound and damp (logbook.py): for facilities, never the tenant
+        env = st.get("environment") or {}
+        if logbook.track(rec, env, now, self.building.timezone, self.settings, bool(rec.pop("shower_started", False))):
+            self.store.save()
+        snd, dmp = logbook.sound_view(rec, env, now, self.settings), logbook.damp_view(rec, env)
+        if snd:
+            st["sound"] = snd
+        if dmp:
+            st["damp"] = dmp
         st["messages"] = self.messages_for(fid, now)
         # The students' phone app's address (the site controller's, from its settings), for the screen's QR
         st["app"] = getattr(self, "app_link", "") or ""
         st["alerts"] = alerts.evaluate(st, rec, self.settings, self.conditions[fid], now, self.guard_running.get(fid),
                                        self.screen_facts(fid, now))
+        # For the screen: the fresh-air nudge (policies.air_nudge), and how often a dismissed pop-up comes back
+        v = st.get("ventilation") or {}
+        boosting = bool(v.get("boost_until") or v.get("shower"))
+        n = rules.nudge(rec, st.get("environment") or {}, self.conditions[fid], now, self.settings, boosting)
+        st["prompts"] = [n] if n else []
+        sc = self.settings.get("screens") or {}
+        st["again"] = {"red": int(sc.get("red_again_minutes", 20)), "amber": int(sc.get("amber_again_minutes", 60))}
         if not self.ha_ok:
             st["stale"] = True
         if json.dumps(st, sort_keys=True) != json.dumps(self.views.get(fid), sort_keys=True):
@@ -1357,6 +1422,9 @@ class Controller:
         if rules.in_maintenance(rec) and command.split(".")[0] in ("heating", "ventilation", "towel_rail"):
             # Maintenance mode is manual: this press is carried out at once, as it is, and nothing after
             self._manual_now.add(fid)
+        if command == "ventilation.purge" and not problem and rec.get("purge_pulse_until", 0) > now:
+            # The purge relay's pulse ends on time, not at the next tick
+            self._soon(fid, rec["purge_pulse_until"] - now + 0.2)
         await self._reconcile(fid, now)
         self._refresh(fid, now)
         return {"ok": not problem, **({"error": problem} if problem else {})}

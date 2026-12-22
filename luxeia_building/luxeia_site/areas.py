@@ -144,7 +144,10 @@ def fold_parts(devices: list[dict], entities: list[dict]) -> tuple[list[dict], l
         did = e.get("device_id")
         if did in parent_of:
             part = by_id[did]
-            e = {**e, "device_id": top(did), "part_device_id": did}
+            e = {**e, "device_id": top(did), "part_device_id": did,
+                 "part_name": str(part.get("name_by_user") or ""), "part_default": str(part.get("name") or ""),
+                 "part_key": next((str(i[1]).split("-", 1)[1] for i in part.get("identifiers") or []
+                                   if len(i) == 2 and "-" in str(i[1])), "")}
             if not (e.get("name") or e.get("original_name")):
                 e["original_name"] = str(part.get("name_by_user") or part.get("name") or "")
         ents.append(e)
@@ -263,27 +266,56 @@ def is_spare(name: str, *prefixes: str) -> bool:
     return bool(SPARE.match(FLAT_WORDS.sub("", n).strip(" -:")))
 
 
-def spare_channels(ents: list[dict], device: dict) -> list[int]:
+def _channel(e: dict) -> int:
+    """A Shelly channel's number: from its unique id ('…-switch:2'), else its part's ('switch:2')."""
+    for text in (e.get("unique_id") or "", e.get("part_key") or ""):
+        m = re.findall(r"[a-z]:(\d+)", text)
+        if m:
+            return int(m[-1])
+    return 0
+
+
+def relay_channels(ents: list[dict], states: dict | None = None) -> list[dict]:
+    """The Pro 4PM's circuits, one per channel in output order, each with the entity that switches it.
+    A circuit shown as a light in Home Assistant (its switch hidden, a light in its place) is that light."""
+    by_chan: dict[int, dict] = {}
+    for e in sorted(ents, key=lambda e: (_domain(e["entity_id"]) != "switch", e["entity_id"])):
+        if _domain(e["entity_id"]) not in ("switch", "light") or e.get("hidden_by"):
+            continue
+        by_chan.setdefault(_channel(e), e)
+    return [by_chan[c] for c in sorted(by_chan)][:4]
+
+
+def channel_name(e: dict, device_name: str, states: dict | None = None) -> str:
+    """What Home Assistant calls a circuit, without the unit's name in front: the entity's own name,
+    its channel device's name, or what it shows. '' when it's only called 'Switch 0' or the like."""
+    st = (states or {}).get(e["entity_id"]) or {}
+    friendly = str((st.get("attributes") or {}).get("friendly_name") or "")
+    for raw in (e.get("name"), e.get("part_name"), e.get("original_name"), e.get("part_default"), friendly):
+        n = str(raw or "").strip()
+        for prefix in (device_name,):
+            if prefix and n.lower().startswith(prefix.lower()):
+                n = n[len(prefix):].strip(" -:")
+        if n and not GENERIC_CHANNEL.match(n):
+            return n
+    return ""
+
+
+def spare_channels(ents: list[dict], device: dict, states: dict | None = None) -> list[int]:
     """The Pro 4PM's circuits named Spare or Unused in Home Assistant, by position (0 to 3)."""
-    chans = sorted([e for e in ents if _domain(e["entity_id"]) in ("switch", "light")],
-                   key=lambda e: (int(m.group(1)) if (m := re.search(r":(\d+)", e.get("unique_id") or "")) else 0, e["entity_id"]))
     dev_name = str(device.get("name_by_user") or device.get("name") or "")
-    return [i for i, e in enumerate(chans[:4]) if is_spare(str(e.get("name") or e.get("original_name") or ""), dev_name)]
+    return [i for i, e in enumerate(relay_channels(ents, states)) if is_spare(channel_name(e, dev_name, states), dev_name)]
 
 
-def _light_names(ents: list[dict], device: dict, template: list[str]) -> list[str]:
-    """The Pro 4PM's channel names in Home Assistant, where someone has named them."""
-    chans = sorted([e for e in ents if _domain(e["entity_id"]) in ("switch", "light")],
-                   key=lambda e: (int(m.group(1)) if (m := re.search(r":(\d+)", e.get("unique_id") or "")) else 0, e["entity_id"]))
+def _light_names(ents: list[dict], device: dict, template: list[str], states: dict | None = None) -> list[str]:
+    """The Pro 4PM's channel names in Home Assistant, each from its own circuit (never by position:
+    Studio 05's output 0 is its spots, Studio 07's its bathroom light)."""
+    chans = relay_channels(ents, states)
     out = []
     dev_name = str(device.get("name_by_user") or device.get("name") or "")
-    for i in range(max(len(template), len(chans[:4]))):
-        name = ""
-        if i < len(chans):
-            name = str(chans[i].get("name") or chans[i].get("original_name") or "").strip()
-            if dev_name and name.lower().startswith(dev_name.lower()):
-                name = name[len(dev_name):].strip(" -:")
-        if not name or GENERIC_CHANNEL.match(name):
+    for i in range(max(len(template), len(chans))):
+        name = channel_name(chans[i], dev_name, states) if i < len(chans) else ""
+        if not name:
             name = template[i] if i < len(template) else f"Light {i + 1}"
         out.append(name)
     return out[:4]
@@ -360,10 +392,12 @@ def find(floor: str, areas: list[dict], devices: list[dict], entities: list[dict
             if role == "heating" and _towel_rail(name, ents, states):
                 extra["label"] = "Towel rail"   # named for what it is, not "Radiator" (docs/flat-rules.md › Towel rails)
             if t == "shelly_pro_4pm":
-                names = _light_names(ents, d, lights)
-                hidden = spare_channels(ents, d)
+                names = _light_names(ents, d, lights, states)
+                hidden = spare_channels(ents, d, states)
                 if hidden:
                     extra["hidden"] = hidden
+                # each circuit's own switch, so a name always works the circuit it names
+                extra["circuits"] = [e["entity_id"] for i, e in enumerate(relay_channels(ents, states)) if i not in hidden]
                 lights = [n for i, n in enumerate(names) if i not in hidden]
             elif t == "light":
                 generic_lights += _generic_light_names(ents, name)

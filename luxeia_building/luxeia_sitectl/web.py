@@ -80,6 +80,9 @@ def _lockdown_name(request: web.Request) -> str:
 
 
 def _refuse(status: int, error: str):
+    if status == 413:
+        raise web.HTTPRequestEntityTooLarge(max_size=PHOTOS_BODY, actual_size=0, text=json.dumps({"ok": False, "error": error}),
+                                            content_type="application/json")
     cls = {401: web.HTTPUnauthorized, 403: web.HTTPForbidden, 404: web.HTTPNotFound}[status]
     raise cls(text=json.dumps({"ok": False, "error": error}), content_type="application/json")
 
@@ -105,7 +108,13 @@ def _counted(request: web.Request) -> None:
         guard.counts["refused"] += 1
 
 
-async def _body(request: web.Request) -> dict:
+SMALL_BODY = 64 * 1024
+PHOTOS_BODY = 4_200_000  # up to five photos, made small in the browser first
+
+
+async def _body(request: web.Request, limit: int = SMALL_BODY) -> dict:
+    if request.content_length is not None and request.content_length > limit:
+        _refuse(413, "That's too big to send. Try fewer photos.")
     try:
         b = await request.json()
     except ValueError:
@@ -433,6 +442,7 @@ def building_for(site: Site, who: dict) -> dict:
     st = site.settings()
     snap["policy_names"] = {p["id"]: p["name"] for p in (st.get("policies") or {}).get("custom") or []}
     snap["maintenance_mode"] = st.get("maintenance_mode") or {"hours": 4, "max_hours": 72}
+    snap["air"] = st.get("air") or {}
     if "settings" not in who["rights"]:
         snap["phones"] = {"connected": snap["phones"]["connected"], "list": {}}
     return snap
@@ -528,13 +538,54 @@ async def sign_out_tenant(request: web.Request) -> web.Response:
 # The students' app's invite in words, as the facilities app says it (appShort in app.js)
 INVITE_WORDS = {"sent": "Invited, not signed in", "failed": "Invite couldn't send", "waiting": "Inviting",
                 "later": "Not started", "no_email": "No email", "no_address": "Not set up"}
-TEMPLATE = "Flat,Reference,Start,End,Email\r\n1.01,INC-2027-0001,29/01/2027,30/06/2027,\r\n"
+TEMPLATE = "Flat,Reference,Start,End,Email,First name\r\n1.01,INC-2027-0001,29/01/2027,30/06/2027,,\r\n"
 
 
 async def tenancy_template(request: web.Request) -> web.Response:
     _need(request, "tenancies")
     return web.Response(body=("\ufeff" + TEMPLATE).encode("utf-8"), content_type="text/csv", charset="utf-8",
                         headers={"Content-Disposition": 'attachment; filename="tenancies-template.csv"'})
+
+
+async def flat_damp_csv(request: web.Request) -> web.Response:
+    """A flat's damp days, the last 12 months: evidence if mould is reported (flatlog.py)."""
+    from . import safecsv
+    import io
+
+    who = _need(request, "view")
+    site = request.app[SITE]
+    fid = request.match_info["id"]
+    _flat_ok(request, who, fid)
+    buf = io.StringIO()
+    w = safecsv.writer(buf)
+    w.writerow(["Flat", "Day", "Hours above the damp level", "Longest stretch (hours)", "Coldest (°C)", "Fresh air boosted after a shower"])
+    for day, d in sorted((site.flatlog.damp.get(fid) or {}).items()):
+        w.writerow([fid, day, round(d.get("hours") or 0, 1), round(d.get("longest") or 0, 1), "" if d.get("coldest") is None else d["coldest"], d.get("boosts") or 0])
+    site.note(f"Damp history downloaded for flat {fid}", who["name"], fid)
+    return web.Response(body=("\ufeff" + buf.getvalue()).encode("utf-8"), content_type="text/csv", charset="utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="flat-{fid}-damp.csv"'})
+
+
+async def flat_sound_csv(request: web.Request) -> web.Response:
+    """A flat's loud spells during quiet hours, the last 12 months (levels only, never a recording)."""
+    from . import safecsv
+    import io
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    who = _need(request, "view")
+    site = request.app[SITE]
+    fid = request.match_info["id"]
+    _flat_ok(request, who, fid)
+    tz = ZoneInfo(site.building.timezone)
+    buf = io.StringIO()
+    w = safecsv.writer(buf)
+    w.writerow(["Flat", "Began", "Minutes", "Loudest (dB)"])
+    for s in site.flatlog.spells.get(fid) or []:
+        w.writerow([fid, datetime.fromtimestamp(s["start"], tz).strftime("%Y-%m-%d %H:%M"), s.get("minutes"), s.get("peak")])
+    site.note(f"Sound log downloaded for flat {fid}", who["name"], fid)
+    return web.Response(body=("\ufeff" + buf.getvalue()).encode("utf-8"), content_type="text/csv", charset="utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="flat-{fid}-sound.csv"'})
 
 
 async def tenancies_csv(request: web.Request) -> web.Response:
@@ -654,6 +705,7 @@ async def send_message(request: web.Request) -> web.Response:
     if error:
         return web.json_response({"ok": False, "error": error}, status=422)
     site.publish_messages()
+    site.push_messages()
     site.note(f"Message to {_to_words(m['to'])}{' (important)' if m['level'] == 'important' else ''}: “{m['text']}”", who["name"],
               m["to"][5:] if m["to"].startswith("flat:") else "")
     return web.json_response({**_messages_view(request, who), "message": site.messages.view(m)})
@@ -829,6 +881,16 @@ async def get_policies(request: web.Request) -> web.Response:
          "what": "Each heater's own buttons are locked (its child lock), so nobody changes its temperature at the heater, and it's locked again if anyone unlocks it. "
                  "A heater without a child lock in Home Assistant can't be locked this way. Maintenance mode leaves them alone.",
          "now": "" if pol.get("heater_child_lock", "on") == "on" else "Off: heaters' own buttons work"},
+        {"id": "shower_boost", "setting": "policies.shower_boost", "on": pol.get("shower_boost", "on") == "on", "group": "Acting by itself",
+         "name": "Boost the fresh air after a shower",
+         "what": f"When a flat's humidity jumps {int((st.get('air') or {}).get('shower_rise', 8))} points or more within 10 minutes, its ventilation boosts by "
+                 f"itself until the air is dry again (at most {int((st.get('air') or {}).get('shower_minutes', 60))} minutes). The tenant can stop it from the screen.",
+         "now": "" if pol.get("shower_boost", "on") == "on" else "Off: the ventilation boosts only when someone asks",
+         "saves": "Steam cleared quickly is the simplest guard against damp and mould."},
+        {"id": "air_nudge", "setting": "policies.air_nudge", "on": pol.get("air_nudge", "on") == "on", "group": "Acting by itself",
+         "name": "Suggest fresh air on the flat's screen",
+         "what": "When a flat's air has been stale or damp for a while, its screen suggests a boost or opening a window, at most once an hour.",
+         "now": "" if pol.get("air_nudge", "on") == "on" else "Off: the screen doesn't suggest it"},
         {"id": "towel_rail_timer", "setting": "policies.towel_rail_timer", "on": pol.get("towel_rail_timer", "on") == "on", "group": "Acting by itself",
          "name": "Towel rails run on a timer from the flat's screen",
          "what": f"In an occupied flat, a towel rail is on only while its timer from the flat's screen runs "
@@ -920,6 +982,7 @@ def _floor_order(f: str):
 
 # What each switch on the Policies page changes underneath (the same settings as elsewhere, logged)
 TOGGLES = {"void_heating", "void_ventilation", "void_lights_off", "void_towel_rails_off", "void_water", "put_back", "heater_child_lock", "towel_rail_timer",
+           "shower_boost", "air_nudge",
            "heater_by_room", "lights_void_auto", "water_running_auto", "flush_jobs", "check_jobs", "moveout_jobs"}
 
 
@@ -931,7 +994,8 @@ async def put_policy(request: web.Request) -> web.Response:
     on = bool((await _body(request)).get("on"))
     name = who["name"]
     error = ""
-    if pid in ("void_heating", "void_ventilation", "void_lights_off", "void_towel_rails_off", "put_back", "heater_child_lock", "towel_rail_timer"):
+    if pid in ("void_heating", "void_ventilation", "void_lights_off", "void_towel_rails_off", "put_back", "heater_child_lock", "towel_rail_timer",
+               "shower_boost", "air_nudge"):
         error = " ".join(site.save_settings({f"policies.{pid}": "on" if on else "off"}, name))
     elif pid == "void_water":
         error = " ".join(site.save_settings({"void_water": "closed" if on else "open"}, name))
@@ -1027,6 +1091,53 @@ async def floor_maintenance(request: web.Request) -> web.Response:
     if failed and len(failed) == len(flats):
         return web.json_response({"ok": False, "error": results[0].get("error") or "The floor didn't answer."}, status=422)
     return web.json_response({"ok": True, "failed": failed})
+
+
+async def get_bulk(request: web.Request) -> web.Response:
+    """Control many flats (docs/control-many.md): the blocks, what was sent before."""
+    from . import bulk
+    who = _need(request, "control")
+    site = request.app[SITE]
+    mine = visible_flats(site, who)
+    blocks = [{**b, "flats": [f for f in b["flats"] if f in mine]} for b in bulk.blocks(getattr(getattr(site, "model3d", None), "model", None))]
+    return web.json_response({"ok": True, "blocks": [b for b in blocks if b["flats"]],
+                              "floors": sorted(visible_floors(site, who), key=lambda x: (len(x), x)),
+                              "history": [h for h in reversed(site.bulk.history[-20:]) if not who.get("scope") or h.get("by") == who["name"]]})
+
+
+async def post_bulk(request: web.Request) -> web.Response:
+    """One or more changes sent to many flats, with a reason; each needs its own right."""
+    from . import bulk
+    who = _need(request, "control")
+    if "view" not in who["rights"]:
+        _refuse(403, CANT)
+    site = request.app[SITE]
+    body = await _body(request)
+    reason = str(body.get("reason") or "").strip()[:200]
+    if not reason:
+        return web.json_response({"ok": False, "error": "Say why, for the log."}, status=422)
+    actions = [a for a in body.get("actions") or [] if isinstance(a, dict)]
+    if not actions or any(a.get("do") not in bulk.ACTIONS for a in actions):
+        return web.json_response({"ok": False, "error": "Choose what to change."}, status=422)
+    for a in actions:
+        if FACILITIES[bulk.ACTIONS[a["do"]][1]] not in who["rights"]:
+            _refuse(403, CANT)
+        if a["do"] == "maintenance_start" and a.get("permanent") and who["role"] != "owner":
+            _refuse(403, "Only Luxeia starts or ends permanent maintenance mode.")
+        if a["do"] in ("heating_set", "heating_max"):
+            try:
+                float(a.get("target"))
+            except (TypeError, ValueError):
+                return web.json_response({"ok": False, "error": "Choose a temperature."}, status=422)
+    if sum(1 for a in actions if a["do"].startswith("maintenance_")) > 1:
+        return web.json_response({"ok": False, "error": "Start or end maintenance mode, not both."}, status=422)
+    scope = body.get("scope") if isinstance(body.get("scope"), dict) else {}
+    flats, why = site.bulk.choose(scope, visible_flats(site, who))
+    if why:
+        return web.json_response({"ok": False, "error": why}, status=422)
+    words = str(body.get("scope_words") or "")[:80] or f"{len(flats)} flats"
+    job = site.bulk.start(scope, actions, flats, reason, who, words)
+    return web.json_response({"ok": True, "job": job})
 
 
 async def floor_unblock(request: web.Request) -> web.Response:
@@ -1487,6 +1598,41 @@ async def put_notify(request: web.Request) -> web.Response:
     return await get_notify(request)
 
 
+# --- text alerts (texts.py) ----------------------------------------------------------
+async def get_texts(request: web.Request) -> web.Response:
+    _need(request, "settings")
+    site = request.app[SITE]
+    return web.json_response({"ok": True, **site.texts.view(site.staff.list()), "luxeia_ready": bool(site.watched)})
+
+
+async def put_texts(request: web.Request) -> web.Response:
+    who = _need(request, "settings")
+    site = request.app[SITE]
+    body = await _body(request)
+    was = site.texts.config["on"]
+    error = site.texts.set_config(body, set(site.staff.people))
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    on = site.texts.config["on"]
+    site.note("Text alerts " + ("switched on" if on and not was else "switched off" if was and not on else "changed"), who["name"])
+    return await get_texts(request)
+
+
+async def test_text(request: web.Request) -> web.Response:
+    who = _need(request, "settings")
+    site = request.app[SITE]
+    body = await _body(request)
+    p = site.staff.people.get(str(body.get("email") or ""))
+    if not p or not p.get("mobile"):
+        return web.json_response({"ok": False, "error": "Add their mobile on their Staff page first."}, status=422)
+    error = await site.send_text(p["mobile"], f"Luxeia · {site.building.name}: a test text from {who['name']}, to check text alerts reach you. No need to reply.",
+                                 f"test:{p['mobile']}:{int(site.clock())}")
+    if error:
+        return web.json_response({"ok": False, "error": f"The test couldn't be sent: {error}."}, status=422)
+    site.note(f"Test text sent to {p.get('name')}", who["name"])
+    return web.json_response({"ok": True})
+
+
 async def test_notify(request: web.Request) -> web.Response:
     who = _need(request, "settings")
     site = request.app[SITE]
@@ -1610,6 +1756,173 @@ def _jobs_view(request: web.Request, who: dict) -> dict:
     return {"ok": True, "jobs": [{**j, "assignee_name": names.get(j.get("assignee"), "")} for j in jobs], "workers": workers,
             "settings": site.jobs.settings, "priorities": jb.PRIORITIES, "statuses": jb.STATUSES, "sources": jb.SOURCES,
             "auto_names": {k: ALERT_NAMES.get(k, k) for k in jb.AUTO_KINDS}}
+
+
+async def job_photo(request: web.Request) -> web.StreamResponse:
+    """A photo on a job (a tenant's report from their phone), for whoever may see the job."""
+    who = _need(request)
+    site = request.app[SITE]
+    job = site.jobs.get(request.match_info["id"])
+    if not job or not job_visible(site, job, who):
+        _refuse(404, "That job isn't one of yours.")
+    try:
+        n = int(request.match_info["n"])
+    except ValueError:
+        n = 0
+    path = site.photo(job["id"], n) if 1 <= n <= 10 else None
+    if not path:
+        _refuse(404, "That photo isn't here.")
+    return web.FileResponse(path, headers={"Content-Type": "image/jpeg", "Cache-Control": "private, max-age=3600"})
+
+
+async def add_job_photos(request: web.Request) -> web.Response:
+    """Photos added to a job: by whoever manages jobs, or the person it's given to."""
+    who = _need(request)
+    site = request.app[SITE]
+    job = site.jobs.get(request.match_info["id"])
+    if not job or not job_visible(site, job, who):
+        _refuse(404, "That job isn't one of yours.")
+    if "jobs.manage" not in who["rights"] and not (job.get("assignee") == who["email"] and "jobs.work" in who["rights"]):
+        _refuse(403, CANT)
+    body = await _body(request, PHOTOS_BODY)
+    job, why = site.add_job_photos(job["id"], body.get("photos"), who["name"])
+    if not job:
+        return web.json_response({"ok": False, "error": why}, status=422)
+    site.note(f"Photos added to {job['id']}: {job['title']}", who["name"], job["flat"], job=job["id"])
+    return web.json_response({**_jobs_view(request, who), "job": job})
+
+
+# --- move-out inspections (inspections.py): through their job -----------------------------
+def _inspection(request: web.Request, work: bool = False) -> tuple[dict, dict, dict]:
+    """(who, the inspection, its job), or refused: seen by whoever sees its job; changed by whoever
+    manages jobs or has the job given to them."""
+    who = _need(request)
+    site = request.app[SITE]
+    ins = site.inspections.get(request.match_info["id"])
+    job = site.jobs.get(ins["job"]) if ins else None
+    if not ins or not job or not job_visible(site, job, who):
+        _refuse(404, "That inspection isn't one of yours.")
+    if work and "jobs.manage" not in who["rights"] and not (job.get("assignee") == who["email"] and "jobs.work" in who["rights"]):
+        _refuse(403, CANT)
+    return who, ins, job
+
+
+def _ins_view(site, ins: dict) -> dict:
+    return {"ok": True, "inspection": {**ins, "counts": site.inspections.counts(ins)}}
+
+
+async def start_inspection(request: web.Request) -> web.Response:
+    who = _need(request)
+    site = request.app[SITE]
+    body = await _body(request)
+    job = site.jobs.get(str(body.get("job") or ""))
+    if not job or not job_visible(site, job, who):
+        _refuse(404, "That job isn't one of yours.")
+    if "jobs.manage" not in who["rights"] and not (job.get("assignee") == who["email"] and "jobs.work" in who["rights"]):
+        _refuse(403, CANT)
+    ins, why = site.start_inspection(job, who["name"])
+    if not ins:
+        return web.json_response({"ok": False, "error": why}, status=422)
+    if not ins.get("readings"):
+        await site.inspection_readings(ins)
+    return web.json_response(_ins_view(site, ins))
+
+
+async def get_inspection(request: web.Request) -> web.Response:
+    _, ins, _ = _inspection(request)
+    return web.json_response(_ins_view(request.app[SITE], ins))
+
+
+async def set_inspection_item(request: web.Request) -> web.Response:
+    who, ins, job = _inspection(request, work=True)
+    site = request.app[SITE]
+    body = await _body(request)
+    why = site.inspections.set_item(ins, request.match_info["n"], body.get("status"), body.get("note"))
+    if why:
+        return web.json_response({"ok": False, "error": why}, status=422)
+    it = site.inspections.item(ins, request.match_info["n"])
+    if "status" in body:
+        site.note(f"Move-out inspection {ins['id']}: {it['name']}: {({'good': 'good', 'work': 'needs work', 'todo': 'not checked'})[it['status']]}",
+                  who["name"], ins["flat"], job=job["id"])
+    return web.json_response(_ins_view(site, ins))
+
+
+async def add_inspection_photos(request: web.Request) -> web.Response:
+    who, ins, job = _inspection(request, work=True)
+    site = request.app[SITE]
+    it = site.inspections.item(ins, request.match_info["n"])
+    if not it or ins.get("signed"):
+        return web.json_response({"ok": False, "error": "That item can't take photos now."}, status=422)
+    body = await _body(request, PHOTOS_BODY)
+    have = int(it.get("photos") or 0)
+    photos, why = site.read_photos(body.get("photos"), min(5, 8 - have))
+    if why or not photos:
+        return web.json_response({"ok": False, "error": why or "An item keeps at most 8 photos."}, status=422)
+    site.keep_photos(f"{ins['id']}-{it['id']}", photos, have + 1)
+    it["photos"] = have + len(photos)
+    site.inspections.save()
+    return web.json_response(_ins_view(site, ins))
+
+
+async def inspection_photo(request: web.Request) -> web.StreamResponse:
+    _, ins, _ = _inspection(request)
+    site = request.app[SITE]
+    try:
+        k = int(request.match_info["k"])
+    except ValueError:
+        k = 0
+    path = site.photo(f"{ins['id']}-{request.match_info['n']}", k) if 1 <= k <= 20 else None
+    if not path:
+        _refuse(404, "That photo isn't here.")
+    return web.FileResponse(path, headers={"Content-Type": "image/jpeg", "Cache-Control": "private, max-age=3600"})
+
+
+async def inspection_readings(request: web.Request) -> web.Response:
+    _, ins, _ = _inspection(request, work=True)
+    site = request.app[SITE]
+    await site.inspection_readings(ins)
+    return web.json_response(_ins_view(site, ins))
+
+
+async def raise_inspection_jobs(request: web.Request) -> web.Response:
+    who, ins, job = _inspection(request)
+    if "jobs.manage" not in who["rights"]:
+        _refuse(403, CANT)
+    site = request.app[SITE]
+    made = site.raise_inspection_jobs(ins, who["name"], _people(request))
+    return web.json_response({**_ins_view(site, ins), "raised": [j["id"] for j in made]})
+
+
+async def sign_inspection(request: web.Request) -> web.Response:
+    who, ins, job = _inspection(request, work=True)
+    site = request.app[SITE]
+    body = await _body(request)
+    if body.get("undo"):
+        if "jobs.manage" not in who["rights"]:
+            _refuse(403, CANT)
+        site.inspections.unsign(ins)
+        site.note(f"Move-out inspection {ins['id']}: sign-off undone", who["name"], ins["flat"], job=job["id"])
+        return web.json_response(_ins_view(site, ins))
+    why = site.inspections.sign(ins, who["name"])
+    if why:
+        return web.json_response({"ok": False, "error": why}, status=422)
+    c = site.inspections.counts(ins)
+    site.note(f"Move-out inspection {ins['id']} signed off: {c['work']} item{'s' if c['work'] != 1 else ''} needing work", who["name"], ins["flat"], job=job["id"])
+    return web.json_response(_ins_view(site, ins))
+
+
+async def inspection_pdf(request: web.Request) -> web.Response:
+    from .inspections import report_pdf
+
+    _, ins, _ = _inspection(request)
+    site = request.app[SITE]
+
+    def photo(key, n):
+        p = site.photo(key, n)
+        return p.read_bytes() if p else None
+    data = report_pdf(ins, site.building.name, site.building.timezone, photo)
+    return web.Response(body=data, content_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="move-out-inspection-flat-{ins["flat"]}-{ins["id"]}.pdf"'})
 
 
 async def get_jobs(request: web.Request) -> web.Response:
@@ -1751,9 +2064,20 @@ async def update_job(request: web.Request) -> web.Response:
         c, _ = site.maintenance.record(job["check_id"], site.maintenance.today().isoformat(), note or f"Done through {job['id']}", who["name"], job["id"])
         if c:
             site.note(f"Maintenance done ({c['last']}): {c['task']} (through {job['id']})", who["name"], job["flat"], job=job["id"])
+    cleared = ""
+    if job["status"] == "done" and was != "done" and str(job.get("alert_key") or "").endswith(":leak") and job.get("flat"):
+        # A leak's job done is the leak dealt with (the owner, 21 December 2026): its alert is cleared
+        # (and the water turned back on, where the flat has a valve), once the sensor is dry
+        r = await site.command(job["flat"], "water.reopen", {"reason": f"{job['id']} marked done"}, who["name"])
+        if r.get("ok"):
+            cleared = f"Flat {job['flat']}'s leak alert is cleared."
+            site.jobs.add_note(job["id"], "Marked done, so the leak alert was cleared (the water turned back on, where the flat has a valve).", "the site controller", "system")
+        elif "already on" not in str(r.get("error") or ""):
+            cleared = f"The leak alert stays: {r.get('error') or 'the floor did not answer'}"
+            site.jobs.add_note(job["id"], f"Marked done, but the leak alert stays: {r.get('error') or 'the floor did not answer'}", "the site controller", "system")
     if job.get("assignee") and job["assignee"] != before:
         await _tell_assignee(request, job)
-    return web.json_response({**_jobs_view(request, who), "job": job})
+    return web.json_response({**_jobs_view(request, who), "job": site.jobs.get(job["id"]) or job, **({"leak": cleared} if cleared else {})})
 
 
 async def add_job_note(request: web.Request) -> web.Response:
@@ -1963,6 +2287,9 @@ def _live_message(site: Site, who: dict, kind: str, data) -> dict | None:
             return {"id": data["id"], "gone": True}
         names = {e: p["name"] for e, p in site.staff.people.items()} if site.staff else {}
         return {**data, "assignee_name": names.get(data.get("assignee"), "")}
+    if kind == "bulk":
+        # Control many flats: its progress, to those who can send one (a floor-limited person sees their own)
+        return data if "control" in who["rights"] and (not who.get("scope") or data.get("by") == who["name"]) else None
     if kind in ("settings", "updates"):
         return data if "view" in who["rights"] else None
     if kind == "tenant_app":
@@ -2023,7 +2350,7 @@ def _app_dir() -> Path | None:
 
 def make_app(site: Site, staff: Staff, app_dir: Path | None = None, first_code: str | None = None,
              remote=None, remote_ports=()) -> web.Application:
-    app = web.Application(client_max_size=64 * 1024, middlewares=[remote_gate, headers])
+    app = web.Application(client_max_size=PHOTOS_BODY, middlewares=[remote_gate, headers])
     app[SITE] = site
     app[STAFF] = staff
     app[SIGN_IN_FAILS] = {}
@@ -2067,6 +2394,8 @@ def make_app(site: Site, staff: Staff, app_dir: Path | None = None, first_code: 
     r.add_put("/api/custom-policies/{id}", save_custom_policy)
     r.add_delete("/api/custom-policies/{id}", save_custom_policy)
     r.add_post("/api/floors/{floor}/maintenance", floor_maintenance)
+    r.add_get("/api/bulk", get_bulk)
+    r.add_post("/api/bulk", post_bulk)
     r.add_post("/api/floors/{floor}/unblock", floor_unblock)
     r.add_get("/api/power", get_power)
     r.add_get("/api/devices", get_devices)
@@ -2079,6 +2408,9 @@ def make_app(site: Site, staff: Staff, app_dir: Path | None = None, first_code: 
     r.add_get("/api/notify", get_notify)
     r.add_put("/api/notify", put_notify)
     r.add_post("/api/notify/test", test_notify)
+    r.add_get("/api/texts", get_texts)
+    r.add_put("/api/texts", put_texts)
+    r.add_post("/api/texts/test", test_text)
     r.add_post("/api/alerts/on-it", on_it)
     r.add_post("/api/alerts/snooze", snooze)
     r.add_post("/api/alerts/wake", wake)
@@ -2098,6 +2430,8 @@ def make_app(site: Site, staff: Staff, app_dir: Path | None = None, first_code: 
     r.add_put("/api/roles/{role}", put_role)
     r.add_get("/api/tenancies-template.csv", tenancy_template)
     r.add_get("/api/tenancies.csv", tenancies_csv)
+    r.add_get("/api/flats/{id}/damp.csv", flat_damp_csv)
+    r.add_get("/api/flats/{id}/sound.csv", flat_sound_csv)
     r.add_post("/api/tenancies-import", import_tenancies)
     r.add_post("/api/move-out", move_out)
     r.add_put("/api/turnover", put_turnover)
@@ -2112,6 +2446,17 @@ def make_app(site: Site, staff: Staff, app_dir: Path | None = None, first_code: 
     r.add_delete("/api/maintenance/{id}", remove_check)
     r.add_post("/api/maintenance/{id}/done", record_check)
     r.add_get("/api/jobs", get_jobs)
+    r.add_get("/api/jobs/{id}/photos/{n}", job_photo)
+    r.add_post("/api/jobs/{id}/photos", add_job_photos)
+    r.add_post("/api/inspections", start_inspection)
+    r.add_get("/api/inspections/{id}", get_inspection)
+    r.add_put("/api/inspections/{id}/items/{n}", set_inspection_item)
+    r.add_post("/api/inspections/{id}/items/{n}/photos", add_inspection_photos)
+    r.add_get("/api/inspections/{id}/items/{n}/photos/{k}", inspection_photo)
+    r.add_post("/api/inspections/{id}/readings", inspection_readings)
+    r.add_post("/api/inspections/{id}/raise", raise_inspection_jobs)
+    r.add_post("/api/inspections/{id}/sign", sign_inspection)
+    r.add_get("/api/inspections/{id}/report.pdf", inspection_pdf)
     r.add_post("/api/jobs", add_job)
     r.add_put("/api/jobs-settings", put_jobs_settings)
     r.add_put("/api/jobs/{id}", update_job)

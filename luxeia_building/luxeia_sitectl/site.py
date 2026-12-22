@@ -117,13 +117,26 @@ class Site:
         self.jobs = Jobs(self.folder, building.timezone, clock)
         self.maintenance = Maintenance(self.folder, building.timezone, clock)
         self.messages = Messages(self.folder, building.timezone, clock)
+        from .push import Push
+        self.push = Push(self.folder, clock)
+        from .flatlog import FlatLog
+        self.flatlog = FlatLog(self.folder, clock)
+        from .inspections import Inspections
+        self.inspections = Inspections(self.folder, clock)
+        from .texts import Texts
+        self.texts = Texts(self.folder, clock)
+        self._texts_retry = 0.0
+        self._replies_at = 0.0
+        self._pushing: set = set()
         self.power = PowerToday(self.folder, building.timezone, clock)
         self.support: list[dict] = self._read("support.json", [])
         # Tenants' phone app (docs/tenant-app.md): sessions, codes, invites; its address, for the invite
         self.tenants = Tenants(self.folder, clock)
         self.guard = None   # the building's lockdown and tripwires (guard.py), set when it starts
         self.remote = None  # the facilities app from outside the building (remote.py), set when it starts
-        self.commissioning = Commissioning(self.folder, clock)  # docs/commissioning.md › In the facilities app
+        self.commissioning = Commissioning(self.folder, clock)
+        from .bulk import Bulk
+        self.bulk = Bulk(self)  # docs/control-many.md  # docs/commissioning.md › In the facilities app
         self.tenant_url = os.environ.get("LUXEIA_TENANT_URL", "").rstrip("/")
         # Whether the tenants' app opens from the internet through the building's tunnel, checked by
         # asking it, at its own address, for a word only this controller knows (check_tenant_app)
@@ -217,6 +230,8 @@ class Site:
             if kind == "state" and isinstance(data, dict):
                 self.flats[fid] = data
                 self.power.reading(fid, data)
+                self.push_alerts(fid, data)
+                self.flatlog.take(fid, data)
                 if self.commissioning.see_flat(fid, data):
                     self.note("Commissioning: the leak shut-off was seen working (the sensor wet, the water off)", "system", fid)
                 self._tell("flat", data)
@@ -262,6 +277,334 @@ class Site:
             self.tell_job(job)
         else:
             log.warning("a problem reported from flat %s's screen couldn't be raised as a job: %s", fid, err)
+
+    # --- the students' phone app: their reports, and alerts on their phones (push.py) ----------
+    REPORT_KINDS = {"heating": "Heating", "water": "Water or a leak", "lights": "Lights", "air": "Fresh air",
+                    "towel_rail": "Towel rail", "damp": "Damp or mould", "other": "Something else"}
+    PHOTOS_MAX = 3
+    PHOTO_BYTES = 600_000
+
+    @staticmethod
+    def read_photos(items, most: int) -> tuple[list[bytes], str]:
+        """JPEG photos sent as base64 (made small in the browser): (photos, '') or ([], why)."""
+        import base64
+        import binascii
+
+        out = []
+        for p in (items or [])[: most + 1]:
+            try:
+                raw = base64.b64decode(str(p).split(",", 1)[-1], validate=True)
+            except (binascii.Error, ValueError):
+                return [], "A photo couldn't be read. Try another."
+            if not raw.startswith(b"\xff\xd8\xff") or len(raw) > Site.PHOTO_BYTES:
+                return [], "A photo couldn't be read. Try another."
+            out.append(raw)
+        if len(out) > most:
+            return [], f"At most {most} photos."
+        return out, ""
+
+    def keep_photos(self, key: str, photos: list[bytes], first: int = 1) -> None:
+        """Photos beside a job or an inspection's item (photos/<key>/<n>.jpg), numbered on from `first`."""
+        folder = self.folder / "photos" / key
+        folder.mkdir(parents=True, exist_ok=True)
+        for i, raw in enumerate(photos):
+            (folder / f"{first + i}.jpg").write_bytes(raw)
+
+    JOB_PHOTOS_MAX = 12
+
+    def add_job_photos(self, jid: str, items, by: str) -> tuple[dict | None, str]:
+        """Photos added to a job from the facilities app (before, during, after)."""
+        job = self.jobs.get(jid)
+        if not job:
+            return None, "That job isn't here any more."
+        have = int(job.get("photos") or 0)
+        room = self.JOB_PHOTOS_MAX - have
+        if room <= 0:
+            return None, f"A job keeps at most {self.JOB_PHOTOS_MAX} photos."
+        photos, why = self.read_photos(items, min(5, room))
+        if why or not photos:
+            return None, why or "Choose a photo."
+        self.keep_photos(job["id"], photos, have + 1)
+        job["photos"] = have + len(photos)
+        self.jobs.save()
+        self.jobs.add_note(job["id"], f"{len(photos)} photo{'s' if len(photos) != 1 else ''} added", by, "system")
+        self.tell_job(job)
+        return job, ""
+
+    def tenant_report(self, t: dict, data: dict) -> tuple[dict | None, str]:
+        """A problem a tenant reports from their phone, with what they wrote and up to three photos: a
+        job for facilities, logged (the screen's Report a problem, with more to it)."""
+        what = str(data.get("what") or "")
+        if what not in self.REPORT_KINDS:
+            return None, "Choose what it's about."
+        text = " ".join(str(data.get("text") or "").split())[:500]
+        photos, why = self.read_photos(data.get("photos"), self.PHOTOS_MAX)
+        if why:
+            return None, why
+        recent = [j for j in self.jobs.jobs if j.get("tenancy") == t["tenancy"] and self.clock() - j["created"] < 3600]
+        if len(recent) >= 3:
+            return None, "You've reported three problems in the last hour. Facilities have them; for an emergency, call the number by your door."
+        title = self.REPORT_KINDS[what]
+        job, err = self.jobs.create({"title": f"{title}: reported from flat {t['flat']}'s phone app",
+                                     "detail": text or f"The tenant reported a problem with {title.lower()} from their phone.",
+                                     "where": f"flat:{t['flat']}", "priority": "P3", "source": "resident"},
+                                    "the tenant's phone app", self.flat_ids, set(self.floors), {},
+                                    tenancy=t["tenancy"], what=what, photos=len(photos))
+        if not job:
+            return None, err or "That couldn't be sent. Try again."
+        if photos:
+            self.keep_photos(job["id"], photos)
+        self.note(f"Raised {job['id']}: {job['title']}{f' ({len(photos)} photo' + ('s' if len(photos) != 1 else '') + ')' if photos else ''}",
+                  "the tenant's phone app", t["flat"], job=job["id"])
+        self.push.stages[job["id"]] = "received"
+        self.tell_job(job)
+        return job, ""
+
+    PHOTO_KEEP_DAYS = 365
+
+    def tidy_photos(self) -> int:
+        """A tenant's photos go a year after their job is closed (or with the job): nothing personal kept longer."""
+        import shutil
+
+        folder = self.folder / "photos"
+        if not folder.is_dir():
+            return 0
+        cut = self.clock() - self.PHOTO_KEEP_DAYS * 86400
+        gone = 0
+        for d in folder.iterdir():
+            if d.name.startswith("INS-"):
+                ins = self.inspections.get(d.name.rsplit("-", 1)[0]) if hasattr(self, "inspections") else None
+                if not ins or (ins.get("signed") and ins["signed"]["at"] < self.clock() - 2 * 365 * 86400):
+                    shutil.rmtree(d, ignore_errors=True)
+                    gone += 1
+                continue
+            job = self.jobs.get(d.name)
+            if not job or (job.get("closed") and job["closed"] < cut):
+                shutil.rmtree(d, ignore_errors=True)
+                gone += 1
+        return gone
+
+    def photo(self, job_id: str, n: int) -> Path | None:
+        p = self.folder / "photos" / job_id / f"{n}.jpg"
+        return p if re.fullmatch(r"JOB-\d+|INS-\d+-\d+", job_id) and p.is_file() else None
+
+    # --- move-out inspections (inspections.py) ------------------------------------------
+    def start_inspection(self, job: dict, by: str) -> tuple[dict | None, str]:
+        if not job.get("flat"):
+            return None, "An inspection is of a flat."
+        tid = job.get("moved_out")
+        tenancy = next((t for t in self.tenancies if t["id"] == tid), None)
+        if not tenancy:
+            # The flat's tenancy that ended last before the job was raised
+            ended = [t for t in self.tenancies if t["flat"] == job["flat"] and self._day_start(t["end"]) < job["created"] + 86400]
+            tenancy = max(ended, key=lambda t: t["end"], default=None)
+        checklist = [str(x)[:80] for x in ((self.settings().get("inspections") or {}).get("items") or []) if str(x).strip()][:40]
+        if not checklist:
+            return None, "The building's move-out checklist is empty (Settings)."
+        fresh = not self.inspections.for_job(job["id"])
+        ins = self.inspections.start(job, tenancy, checklist, by)
+        if fresh:
+            self.note(f"Move-out inspection {ins['id']} started", by, job["flat"], job=job["id"])
+        return ins, ""
+
+    async def inspection_readings(self, ins: dict) -> dict:
+        """What the building reads by itself for an inspection: the tenancy's electricity and water,
+        leaks, damp days and the flat's devices now."""
+        fid = ins["flat"]
+        t = ins.get("tenancy") or {}
+        out: dict = {}
+        if t.get("start") and t.get("end"):
+            first, last = date.fromisoformat(t["start"]), min(date.fromisoformat(t["end"]), self.today())
+            try:
+                rep = await self.report(first, last, compare=False)
+                row = next((r for r in rep.get("flats", []) if r["flat"] == fid), None)
+            except Exception:  # noqa: BLE001
+                row = None
+            if row:
+                if row.get("kwh") is not None:
+                    out["electricity"] = f"{row['kwh']:,.0f} kWh" + (f" · £{row['cost']:,.0f}" if row.get("cost") is not None else "")
+                if row.get("litres") is not None:
+                    out["water"] = f"{row['litres'] / 1000:,.1f} m³"
+                out["leaks"] = "None" if not row.get("leak_hours") else f"{row['leak_hours']:g} hours with a leak"
+            days = [d for day, d in (self.flatlog.damp.get(fid) or {}).items() if t["start"] <= day <= t["end"]]
+            if days:
+                out["damp_days"] = f"{sum(1 for d in days if (d.get('hours') or 0) >= 4)} in the tenancy"
+        st = self.flats.get(fid) or {}
+        devs = st.get("devices") or []
+        if devs:
+            off = sum(1 for d in devs if d.get("online") is False)
+            out["devices"] = f"All {len(devs)} answering" if not off else f"{off} of {len(devs)} not answering"
+        out["at"] = self.clock()
+        ins["readings"] = out
+        self.inspections.save()
+        return out
+
+    def raise_inspection_jobs(self, ins: dict, by: str, people: dict) -> list[dict]:
+        """A job for each item that needs work and hasn't one, with its note and photos."""
+        made = []
+        for it in ins["items"]:
+            if it["status"] != "work" or it.get("job"):
+                continue
+            job, _ = self.jobs.create({"title": f"{it['name']}: found at move-out, flat {ins['flat']}"[:120],
+                                       "detail": it.get("note") or "Needs work, found at the move-out inspection.",
+                                       "where": f"flat:{ins['flat']}", "priority": "P3", "source": "inspection"},
+                                      by, self.flat_ids, set(self.floors), people, inspection=ins["id"], photos=0)
+            if not job:
+                continue
+            n = int(it.get("photos") or 0)
+            if n:
+                pics = [p.read_bytes() for p in (self.photo(f"{ins['id']}-{it['id']}", k) for k in range(1, n + 1)) if p]
+                self.keep_photos(job["id"], pics)
+                job["photos"] = len(pics)
+                self.jobs.save()
+            it["job"] = job["id"]
+            self.note(f"Raised {job['id']}: {job['title']}", by, ins["flat"], job=job["id"])
+            self.tell_job(job)
+            made.append(job)
+        ins["raised"] = [*ins.get("raised", []), *[j["id"] for j in made]]
+        self.inspections.save()
+        return made
+
+    @staticmethod
+    def stage(job: dict) -> str:
+        """A report's progress, as the tenant sees it: Received, Someone's on it, Done."""
+        st = job.get("status")
+        return "done" if st in ("done", "cancelled") else "on_it" if st in ("assigned", "in_progress", "waiting") else "received"
+
+    def tenant_reports(self, t: dict) -> list[dict]:
+        """The flat's problems reported by its tenant (screen or phone) since their tenancy began."""
+        tenancy = next((x for x in self.tenancies if x["id"] == t["tenancy"]), None)
+        if not tenancy:
+            return []
+        start = self._day_start(tenancy["start"])
+        out = []
+        for j in sorted(self.jobs.jobs, key=lambda j: -j["created"]):
+            if j.get("flat") != t["flat"] or j.get("source") != "resident" or j["created"] < start:
+                continue
+            if j.get("tenancy") not in (None, t["tenancy"]):
+                continue
+            out.append({"id": j["id"], "what": j.get("what") or "", "title": j["title"].split(":")[0], "text": j.get("detail", "") if j.get("tenancy") else "",
+                        "created": j["created"], "stage": self.stage(j), "closed": j.get("closed") or None,
+                        "photos": j.get("photos", 0), "from": "phone" if j.get("tenancy") else "screen"})
+        return out[:30]
+
+    def _day_start(self, iso: str) -> float:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        return datetime.fromisoformat(iso).replace(tzinfo=ZoneInfo(self.building.timezone)).timestamp()
+
+    def _current(self) -> set[str]:
+        today = self.today()
+        return {t["id"] for t in self.tenancies if date.fromisoformat(t["start"]) <= today <= date.fromisoformat(t["end"])}
+
+    def _push(self, flat: str, kind: str, payload: dict, urgent: bool = False) -> None:
+        subs = self.push.phones(flat, self.tenants.sessions, self._current(), kind)
+        if not subs:
+            return
+
+        async def go():
+            import aiohttp
+
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as http:
+                await self.push.send(http, subs, payload, urgent)
+        task = self.loop.create_task(go())
+        self._pushing.add(task)
+        task.add_done_callback(self._pushing.discard)
+
+    PUSH_TITLES = {"leak": "Water under your shower", "water_off": "Your water is off", "damp": "Your flat is damp",
+                   "heating_offline": "Your heating isn't responding", "water_running": "Water has been running for a while"}
+
+    def push_alerts(self, fid: str, data: dict) -> None:
+        """A new alert in the flat that its tenant would see: on their phones once (a leak or the water
+        off always; never one that began more than half an hour ago, so nothing old arrives at once)."""
+        from luxeia_floor.state import tenant_view
+
+        from . import words
+
+        try:
+            alerts = tenant_view(data).get("alerts") or []
+        except Exception:  # noqa: BLE001
+            return
+        lang = data.get("language") or "en"
+        for a in alerts:
+            since = float(a.get("since") or 0)
+            if not since or self.clock() - since > 1800 or not self.push.once(f"{fid}:{a.get('id')}:{round(since)}"):
+                continue
+            title = self.PUSH_TITLES.get(a.get("id"), "")
+            self._push(fid, "alerts", {"kind": "alert", "tag": f"alert-{a.get('id')}", "url": "/#/home",
+                                       "title": words.t(title, lang) if title else words.t(a.get("text") or "", lang),
+                                       "body": words.t(a.get("text") or "", lang) if title else ""}, urgent=a.get("level") == "red")
+        # The screen's fresh-air reminder, for phones that asked for it
+        for p in data.get("prompts") or []:
+            since = float(p.get("since") or 0)
+            if since and self.clock() - since < 1800 and self.push.once(f"{fid}:prompt:{p.get('id')}:{round(since)}"):
+                title = "The air is damp" if p.get("why") == "damp" else "The air's getting stale"
+                self._push(fid, "air", {"kind": "air", "tag": "air", "url": "/#/home", "title": words.t(title, lang),
+                                        "body": words.t("Open a window for a few minutes. Fresh air helps you sleep and keeps damp away.", lang)})
+
+    def push_messages(self) -> None:
+        """Each message from facilities on its phones once, when it starts (sent now or set for later)."""
+        now = self.clock()
+        for m in self.messages.live():
+            if m["from"] <= now < m["until"] and self.push.once(f"msg:{m['id']}"):
+                self.push_message(m)
+
+    def push_message(self, m: dict) -> None:
+        """A message from facilities, to the phones of the flats it's for that want messages."""
+        from . import words
+
+        to = m.get("to") or ""
+        flats = [to[5:]] if to.startswith("flat:") else [f.id for f in self.building.flats if to == "building" or to == f"floor:{f.floor}"]
+        for fid in flats:
+            lang = (self.flats.get(fid) or {}).get("language") or "en"
+            title = words.t("Important", lang) if m.get("level") == "important" else words.t("A message from your building", lang)
+            self._push(fid, "messages", {"kind": "message", "tag": f"msg-{m['id']}", "url": "/#/messages", "title": title, "body": m["text"][:300]})
+
+    def push_report(self, job: dict) -> None:
+        """A tenant's report moving on (someone's on it, done): on their phones, if they want it."""
+        from . import words
+
+        if job.get("source") != "resident" or not job.get("flat"):
+            return
+        stage = self.stage(job)
+        if self.push.stages.get(job["id"]) == stage:
+            return
+        first = job["id"] not in self.push.stages
+        self.push.stages[job["id"]] = stage
+        self.push._save()
+        if first and stage == "received":
+            return
+        tid = job.get("tenancy")
+        current = [t for t in self.tenancies if t["id"] in self._current() and t["flat"] == job["flat"]]
+        if not tid:
+            # From the screen: whoever lives there now, if their tenancy had begun when it was reported
+            tid = next((t["id"] for t in current if self._day_start(t["start"]) <= job["created"]), None)
+        if not tid or stage == "received":
+            return
+        lang = (self.flats.get(job["flat"]) or {}).get("language") or "en"
+        what = words.t(self.REPORT_KINDS.get(job.get("what") or "", job["title"].split(":")[0]), lang)
+        title = words.t("Done: {what}", lang, what=what) if stage == "done" else words.t("Someone's on it: {what}", lang, what=what)
+        subs = [s for s in self.push.phones(job["flat"], self.tenants.sessions, self._current(), "reports") if s["tenancy"] == tid]
+        if subs:
+            payload = {"kind": "report", "tag": f"report-{job['id']}", "url": "/#/report", "title": title,
+                       "body": words.t("Your report, sent {day}", lang, day=self._day_words(job["created"], lang))}
+
+            async def go():
+                import aiohttp
+
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as http:
+                    await self.push.send(http, subs, payload)
+            task = self.loop.create_task(go())
+            self._pushing.add(task)
+            task.add_done_callback(self._pushing.discard)
+
+    def _day_words(self, ts: float, lang: str) -> str:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        d = datetime.fromtimestamp(ts, ZoneInfo(self.building.timezone))
+        return d.strftime("%d/%m/%Y") if lang != "en" else f"{d.day} {d.strftime('%B')}"
 
     # --- flats found in the floors' Home Assistant (luxeia_site/areas.py) ----------------
     FLAT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,23}$")
@@ -357,7 +700,7 @@ class Site:
         cid = uuid.uuid4().hex
         fut = self.loop.create_future()
         self.waiting[cid] = fut
-        allowed = {k: v for k, v in body.items() if k in ("circuit", "on", "target")}
+        allowed = {k: v for k, v in body.items() if k in ("circuit", "on", "target", "language")}
         self.client.publish(f"{self.base}/flat/{flat}/tenant", json.dumps({**allowed, "command": command, "id": cid}), qos=1)
         try:
             return await asyncio.wait_for(fut, COMMAND_SECONDS)
@@ -394,6 +737,8 @@ class Site:
     async def invite_tenants(self) -> None:
         """Each tenancy with an email is invited to the phone app once, when it starts (only once
         the app has an address, LUXEIA_TENANT_URL)."""
+        self.push.tidy(self.tenants.sessions)
+        self.tidy_photos()
         if not self.tenant_url:
             return
         self.tenants.tidy(self.tenancies, self.today())
@@ -574,6 +919,27 @@ class Site:
             self._occupancy_sent = occ
             self.client.publish(f"{self.base}/site/occupancy", json.dumps(occ, sort_keys=True), qos=1, retain=True)
             self._tell("occupancy", occ)
+        self.publish_welcome(force)
+
+    def publish_welcome(self, force: bool = False) -> None:
+        """Each floor's flats' tenancies begun lately (screens.welcome_days), for the screen's move-in welcome: the tenancy (so a
+        new one is welcomed once) and the tenant's first name where facilities gave one. Each floor
+        gets only its own flats' (site/welcome/<floor>), never another floor's names."""
+        today = self.today()
+        # Only a tenancy just begun is welcomed: one already running when this arrived (or for months) isn't
+        days = int((self.settings().get("screens") or {}).get("welcome_days", 14))
+        by_floor: dict[str, dict] = {f.id: {} for f in self.building.floors}
+        for t in self.tenancies:
+            start = date.fromisoformat(t["start"])
+            if t["flat"] in self.flat_ids and start <= today <= date.fromisoformat(t["end"]) and (today - start).days <= days:
+                fl = self.building.flat(t["flat"]).floor
+                by_floor.setdefault(fl, {})[t["flat"]] = {"t": t["id"], "name": t.get("first_name") or ""}
+        sent = getattr(self, "_welcome_sent", {})
+        for fl, data in by_floor.items():
+            if force or sent.get(fl) != data:
+                self.client.publish(f"{self.base}/site/welcome/{fl}", json.dumps(data, sort_keys=True), qos=1, retain=True)
+                sent[fl] = data
+        self._welcome_sent = sent
 
     def save_tenancy(self, t: dict, by: str) -> tuple[dict | None, str]:
         clean, error = tn.check(t, self.flat_ids, self.tenancies)
@@ -639,7 +1005,7 @@ class Site:
                 due = on + timedelta(days=int(tv["clean_days"]))
                 job, _ = self.jobs.create({"title": f"{tv['clean_title']}: flat {fid}", "detail": f"Moved out on {on.isoformat()}. {tv['clean_detail']}",
                                            "where": f"flat:{fid}", "priority": tv["clean_priority"], "due": due.isoformat(), "source": "turnover"},
-                                          by, self.flat_ids, set(self.floors), people)
+                                          by, self.flat_ids, set(self.floors), people, moved_out=t["id"])
                 if job:
                     item["job"] = job["id"]
                     self.note(f"Raised {job['id']}: {job['title']}", by, fid, job=job["id"])
@@ -744,6 +1110,8 @@ class Site:
             except Exception:
                 log.exception("an escalation step failed")
         actions = [x for x in actions if not x.get("kind")]
+        if self.texts.active:
+            actions = []  # texts take the place of the app's notifications (texts.py)
         if not actions or not self.phones or not self.phones.connected:
             return
         names = self.phone_list()
@@ -777,6 +1145,99 @@ class Site:
             self.note(f"Nobody responded in {step['minutes']} min, so the site controller {done}: {title}" if result.get("ok")
                       else f"The site controller tried to act on “{title}” but couldn't: {result.get('error', 'no answer')}", "the site controller", a["flat"])
         self._tell("alerts", self.notifier.view())
+
+    # --- text alerts (texts.py), through Luxeia's update server -------------------------------
+    async def send_text(self, to: str, text: str, key: str) -> str:
+        """'' or why not."""
+        import aiohttp
+
+        w = self.watched
+        if not w:
+            return "this building isn't set up with Luxeia's update server"
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as http:
+                hkey = await w.key(http)
+                if not hkey:
+                    return "this building hasn't finished setting up with Luxeia's update server"
+                async with http.post(f"{w.server}/v1/building-sms", json={"to": to, "text": text, "key": key},
+                                     headers={**w._ua(), "Authorization": f"Bearer {hkey}"}) as r:
+                    if r.status == 200:
+                        self.texts.available = True
+                        return ""
+                    try:
+                        why = (await r.json()).get("error", "")
+                    except Exception:  # noqa: BLE001
+                        why = ""
+                    if r.status == 503:
+                        self.texts.available = False
+                    return why or f"the update server answered {r.status}"
+        except Exception as e:  # noqa: BLE001
+            return f"the update server couldn't be reached ({type(e).__name__})"
+
+    def _mobiles(self) -> dict[str, str]:
+        if not self.staff:
+            return {}
+        return {e: p["mobile"] for e, p in self.staff.people.items() if p.get("mobile") and p.get("status", "active") == "active"}
+
+    async def send_texts(self) -> None:
+        from .texts import words
+
+        if not self.texts.config["on"] or (self.texts.failing and self.clock() < self._texts_retry):
+            return
+        names = {e: p.get("name", e) for e, p in (self.staff.people.items() if self.staff else [])}
+        for t in self.texts.due(self.notifier, self._mobiles(), self.building.timezone):
+            error = await self.send_text(t["to"], words(t["alert"], self.building.name, self.notifier.options.get("app_url", "")), t["key"])
+            if error:
+                first = not self.texts.failing
+                self.texts.failing = error
+                self._texts_retry = self.clock() + 120
+                if first:
+                    self.note(f"Texts couldn't be sent ({error}), so the Home Assistant app's notifications are used until they can", "the site controller")
+                # The app's notifications for it go again, and Luxeia is told once
+                st = self.notifier.active.get(t["alert_key"])
+                if st:
+                    st["sent"] = {}
+                if t["alert_key"] not in self.texts.told_luxeia:
+                    self.texts.told_luxeia.add(t["alert_key"])
+                    a = dict(t["alert"])
+                    a["text"] = f"{a.get('text', '')} (texts to facilities couldn't be sent: {error})"
+                    age = int((self.clock() - (st or {}).get("raised", self.clock())) // 60)
+                    await self.tell_luxeia(a, (st or {}).get("since", self.clock()), age)
+                self._tell("texts", self.texts.view(self.staff.list() if self.staff else []))
+                return
+            if self.texts.failing:
+                self.texts.failing = ""
+                self.note("Texts are going again", "the site controller")
+            self.texts.mark_sent(t)
+            self.note(f"Text sent to {names.get(t['email'], t['email'])}: {t['alert'].get('text', '')}", "system", t["alert"].get("flat", ""))
+
+    async def text_replies(self) -> None:
+        """Replies of ON IT, collected from the update server every 30 seconds while texts are on."""
+        import aiohttp
+
+        w = self.watched
+        if not self.texts.config["on"] or not w or self.clock() - self._replies_at < 30:
+            return
+        self._replies_at = self.clock()
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as http:
+                hkey = await w.key(http)
+                if not hkey:
+                    return
+                async with http.get(f"{w.server}/v1/building-sms-replies", headers={**w._ua(), "Authorization": f"Bearer {hkey}"}) as r:
+                    if r.status != 200:
+                        return
+                    data = await r.json()
+        except Exception:  # noqa: BLE001
+            return
+        self.texts.available = bool(data.get("texts", True))
+        by_mobile = {m: e for e, m in self._mobiles().items()}
+        for reply in data.get("replies") or []:
+            open_keys = {k for k, st in self.notifier.active.items() if not st.get("on_it")}
+            key = self.texts.latest_for(reply.get("from", ""), open_keys)
+            email = by_mobile.get(reply.get("from", ""))
+            if key and email:
+                await self.on_it(key, self.staff.people[email].get("name", email), by_text=True)
 
     async def tell_luxeia(self, alert: dict, since: float, minutes: int) -> str:
         """'' or why not. Through Luxeia's update server, which emails Luxeia at once."""
@@ -929,7 +1390,7 @@ class Site:
     def alert(self, key: str) -> dict | None:
         return next((a for a in self.snapshot()["alerts"] if a["key"] == key), None)
 
-    async def on_it(self, key: str, who: str) -> bool:
+    async def on_it(self, key: str, who: str, by_text: bool = False) -> bool:
         """False if there's no such alert (it's cleared)."""
         st = self.notifier.active.get(key)
         if st and st["on_it"]:
@@ -939,14 +1400,22 @@ class Site:
             return False
         actions = self.notifier.on_it(key, who, list(self.phone_list()), alert)
         st = self.notifier.active[key]
-        self.note(f"{who} is dealing with it: {title_of(st['alert'])}", who, st["alert"].get("flat", ""))
+        self.note(f"{who} is dealing with it{' (replied ON IT to a text)' if by_text else ''}: {title_of(st['alert'])}", who, st["alert"].get("flat", ""))
         self._tell("alerts", self.notifier.view())
         await self.send_actions(actions)
+        # Everyone else who was texted about it hears who has it
+        if self.texts.active and self.notifier.options.get("tell_others_when_on_it", True):
+            mine = next((m for e, m in self._mobiles().items() if (self.staff.people[e].get("name") == who)), "")
+            for number, sent in list(self.texts.texted.items()):
+                if number != mine and any(k == key for k, _ in sent):
+                    await self.send_text(number, f"Luxeia · {self.building.name}: {who} is dealing with it: {title_of(st['alert'])}."[:320],
+                                         f"{key}:{int(st['since'])}:on-it:{number}")
         return True
 
     # --- jobs (jobs.py) ------------------------------------------------------------------
     def tell_job(self, job: dict) -> None:
         self._tell("job", job)
+        self.push_report(job)
 
     def auto_jobs(self, alerts: list[dict]) -> None:
         new, cleared = self.jobs.auto(alerts, self.clock())
@@ -960,9 +1429,14 @@ class Site:
         while True:
             try:
                 alerts = self.snapshot()["alerts"]
+                self.push_messages()
+                if self.flatlog.dirty and self.clock() - self.flatlog.saved >= 600:
+                    self.flatlog.save()
                 self.track_alerts(alerts)
                 self.auto_jobs(alerts)
                 await self.send_actions(self.notifier.step(alerts, list(self.phone_list()) if self.phones and self.phones.connected else [], self.clock()))
+                await self.send_texts()
+                await self.text_replies()
             except Exception:
                 log.exception("phone alerts failed")
             await asyncio.sleep(ALERT_SECONDS)
@@ -1169,5 +1643,6 @@ class Site:
         }
 
     def stop(self) -> None:
+        self.flatlog.save()
         self.client.loop_stop()
         self.client.disconnect()

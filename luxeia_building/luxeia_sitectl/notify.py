@@ -42,6 +42,7 @@ ALERT_NAMES = {
     "screen_sign_in": "Someone trying to sign in to Home Assistant on a flat's screen",
     "screen_blocked": "A flat's screen blocked after wrong sign-ins on it",
     "screen_away": "A flat's screen not connected",
+    "loud_night": "Loud during quiet hours (levels only)",
 }
 
 DEFAULT_RULES: dict[str, dict] = {

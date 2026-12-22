@@ -45,6 +45,10 @@ class FlatEntities:
     energy: dict[str, str] = field(default_factory=dict)  # whole_flat, sockets, light:0…, appliance:fridge → sensor
     water_total: str = ""
     co2: str = ""
+    # The Ultimate Sensor's other readings (the owner, 21 December 2026): pm1, pm25, pm4, pm10, voc, nox, sound
+    air: dict[str, str] = field(default_factory=dict)
+    # The water cylinder: its supply switch (shown, never switched) and its add-on's temperature probe
+    cylinder: dict[str, str] = field(default_factory=dict)
     devices: dict[str, dict] = field(default_factory=dict)  # MAC → {type, device_id, entities}
     missing: list[str] = field(default_factory=list)  # "3.04 Water valve (A8:…)"
 
@@ -78,6 +82,72 @@ def _domain(entity_id: str) -> str:
 def _pick(ents: list[dict], states: dict, domain: str, device_class: str | None = None) -> list[str]:
     out = [e for e in ents if _domain(e["entity_id"]) == domain and (device_class is None or _dc(e, states) == device_class)]
     return [e["entity_id"] for e in sorted(out, key=_order)]
+
+
+def _meter_for(switch: str, ents: list[dict], states: dict, dc: str) -> str | None:
+    """A circuit's own meter: on the same channel device, else the same channel number."""
+    from luxeia_site.areas import _channel
+    me = next((e for e in ents if e["entity_id"] == switch), None)
+    if not me:
+        return None
+    for e in sorted(ents, key=lambda e: e["entity_id"]):
+        if _domain(e["entity_id"]) != "sensor" or _dc(e, states) != dc:
+            continue
+        if me.get("part_device_id") and e.get("part_device_id") == me.get("part_device_id"):
+            return e["entity_id"]
+    for e in sorted(ents, key=_order):
+        if _domain(e["entity_id"]) == "sensor" and _dc(e, states) == dc and not me.get("part_device_id") \
+                and _channel(e) == _channel(me):
+            return e["entity_id"]
+    return None
+
+
+# A device's own electronics (an Ultimate Sensor's "ESP temperature", a Shelly's "Device temperature"):
+# never the room's, they run far warmer (Studio 36 read 65°, 21 December 2026)
+INTERNAL_TEMP = re.compile(r"\b(esp|chip|cpu|soc|device|internal|board|processor|system|sys|mcu|wifi|module)\b", re.I)
+
+
+def room_temperature(ents: list[dict], states: dict) -> str:
+    """A device's reading of the room's temperature, leaving out its electronics' own."""
+    for eid in _pick(ents, states, "sensor", "temperature"):
+        e = next(x for x in ents if x["entity_id"] == eid)
+        if e.get("entity_category") in ("diagnostic", "config"):
+            continue
+        st = states.get(eid) or {}
+        words = " ".join(str(x or "") for x in (e.get("name"), e.get("original_name"), (st.get("attributes") or {}).get("friendly_name"),
+                                                 eid.split(".", 1)[1].replace("_", " "), e.get("unique_id", "").replace("_", " ")))
+        if INTERNAL_TEMP.search(words):
+            continue
+        return eid
+    return ""
+
+
+# The Ultimate Sensor's readings beyond temperature, humidity and CO2: (key, device classes, name pattern).
+# PM4, VOC and NOx indexes and the microphone have no device class of their own, so their names decide.
+AIR = (
+    ("pm1", ("pm1",), r"pm\s*<?\s*1(?![\d.,])"),
+    ("pm25", ("pm25",), r"pm\s*<?\s*2[.,_ ]?5"),
+    ("pm4", (), r"pm\s*<?\s*4(?![\d.,])"),
+    ("pm10", ("pm10",), r"pm\s*<?\s*10(?![\d.,])"),
+    ("voc", (), r"\bvoc\b"),
+    ("nox", (), r"\bnox\b"),
+    ("sound", ("sound_pressure",), r"microphone|\brms\b|\bsound\b|\bnoise\b"),
+)
+
+
+def _names(e: dict, states: dict) -> str:
+    st = states.get(e["entity_id"]) or {}
+    return " ".join(str(x or "") for x in (e.get("name"), e.get("original_name"), (st.get("attributes") or {}).get("friendly_name"),
+                                           e["entity_id"].split(".", 1)[1].replace("_", " "))).lower()
+
+
+def _named(ents: list[dict], states: dict, domain: str, pattern: str) -> str:
+    """The first entity of a domain whose name matches, leaving out diagnostic ones."""
+    for e in sorted(ents, key=_order):
+        if _domain(e["entity_id"]) == domain and e.get("entity_category") not in ("diagnostic", "config") \
+                and re.search(pattern, _names(e, states)):
+            return e["entity_id"]
+    return ""
 
 
 def _first(ents, states, domain, *classes) -> str:
@@ -118,7 +188,8 @@ def _vent_function(entity: dict, states: dict) -> str:
     name, its channel's name, its friendly name, then its id. A name that mentions more than one
     (a controller called "MVHR (bypass, boost, purge)") says nothing about which relay is which."""
     st = (states.get(entity["entity_id"]) or {}).get("attributes") or {}
-    for text in (entity.get("name"), entity.get("original_name"), st.get("friendly_name"), entity["entity_id"]):
+    for text in (entity.get("name"), entity.get("part_name"), entity.get("original_name"), entity.get("part_default"),
+                 st.get("friendly_name"), entity["entity_id"]):
         words = str(text or "").lower().replace("_", " ")
         hits = [fn for fn in VENT_FUNCTIONS if re.search(rf"\b{fn}", words)]
         if len(hits) == 1:
@@ -214,8 +285,20 @@ def map_flat(flat: Flat, devices: list[dict], entities: list[dict], states: dict
             hidden = set(dev.extra.get("hidden") or [])
             keep = lambda xs: [x for i, x in enumerate(xs[:4]) if i not in hidden]
             n = min(4, len(flat.lights)) if flat.lights else 4
-            chans = keep(_pick(ents, states, "light") or _pick(ents, states, "switch"))[:n]
             base = len(fe.lights)
+            known = [e for e in dev.extra.get("circuits") or [] if any(x["entity_id"] == e for x in ents)]
+            if known:
+                # The very switch each name came from (areas.py), with its own meters: never by position
+                chans = known[:n]
+                fe.light_power += [None] * (len(fe.lights) - len(fe.light_power))
+                for e in chans:
+                    fe.light_power.append(_meter_for(e, ents, states, "power"))
+                    m = _meter_for(e, ents, states, "energy")
+                    if m:
+                        fe.energy[f"light:{len(fe.light_power) - 1}"] = m
+                fe.lights += chans
+                continue
+            chans = keep(_pick(ents, states, "light") or _pick(ents, states, "switch"))[:n]
             fe.lights += chans
             fe.light_power += keep(_pick(ents, states, "sensor", "power"))[: len(chans)]
             for i, ent in enumerate(keep(_pick(ents, states, "sensor", "energy"))[: len(chans)]):
@@ -247,11 +330,18 @@ def map_flat(flat: Flat, devices: list[dict], entities: list[dict], states: dict
             fe.heating_switch = _first(ents, states, "switch", None)
         elif role == "environment":
             # One sensor or several (any make): each reading from the first that has it
-            fe.temperature = fe.temperature or _first(ents, states, "sensor", "temperature")
+            fe.temperature = fe.temperature or room_temperature(ents, states)
             fe.humidity = fe.humidity or _first(ents, states, "sensor", "humidity")
             fe.light_level = fe.light_level or _first(ents, states, "sensor", "illuminance")
-            fe.presence = fe.presence or _first(ents, states, "binary_sensor", "occupancy", "presence", "motion")
+            # Someone in the room: the sensor's own "Occupancy" (not its radar's moving or still targets)
+            fe.presence = fe.presence or _named(ents, states, "binary_sensor", r"\boccupancy\b") \
+                or _first(ents, states, "binary_sensor", "occupancy", "presence", "motion")
             fe.co2 = fe.co2 or _first(ents, states, "sensor", "carbon_dioxide")
+            for key, classes, words in AIR:
+                if key not in fe.air:
+                    eid = (_named(ents, states, "sensor", words) if words else "") or _first(ents, states, "sensor", *classes)
+                    if eid:
+                        fe.air[key] = eid
         elif role == "power":
             sensors = _pick(ents, states, "sensor", "power")
             for name, ent in zip(flat.power, sensors):
@@ -265,10 +355,15 @@ def map_flat(flat: Flat, devices: list[dict], entities: list[dict], states: dict
             meters = _pick(ents, states, "sensor", "energy")
             if meters:
                 fe.energy[f"appliance:{dev.extra.get('appliance')}"] = meters[0]
+            if str(dev.extra.get("appliance")) == "water_cylinder":
+                # Its supply switch, shown but never switched (appliances are monitored only), and the
+                # temperature probe on its Shelly add-on, never the Shelly's own electronics
+                fe.cylinder = {k: v for k, v in {"switch": _first(ents, states, "switch", None), "power": sensors[0] if sensors else "",
+                                                 "temperature": room_temperature(ents, states)}.items() if v}
     # The Wall Display has its own temperature, humidity and light sensors: used where the flat
     # has no room sensor for that reading (a flat whose screen is its only thermometer)
     if screen_ents:
-        fe.temperature = fe.temperature or _first(screen_ents, states, "sensor", "temperature")
+        fe.temperature = fe.temperature or room_temperature(screen_ents, states)
         fe.humidity = fe.humidity or _first(screen_ents, states, "sensor", "humidity")
         fe.light_level = fe.light_level or _first(screen_ents, states, "sensor", "illuminance")
     return fe

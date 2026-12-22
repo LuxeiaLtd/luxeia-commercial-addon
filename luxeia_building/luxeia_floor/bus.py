@@ -142,6 +142,7 @@ class FloorBus:
         self.down_since = None
         self._subscribe_flats()
         client.subscribe(f"{self.base}/site/occupancy", qos=1)
+        client.subscribe(f"{self.base}/site/welcome/{self.floor}", qos=1)
         # The site controller lets a floor speak for flats found in its Home Assistant once it
         # has heard of them (its access list): then they're subscribed and published again
         client.subscribe(f"{self.base}/site/flats", qos=1)
@@ -165,6 +166,8 @@ class FloorBus:
             return
         if msg.topic.endswith("/site/occupancy") and isinstance(data, dict):
             self._run(self._occupancy(data))
+        elif msg.topic.endswith(f"/site/welcome/{self.floor}") and isinstance(data, dict):
+            self.loop.call_soon_threadsafe(self.ctl.take_welcome, data)
         elif msg.topic.endswith("/site/settings") and isinstance(data, dict):
             # The students' phone app's address comes with the settings, for the screens' QR code
             self.ctl.app_link = str(data.get("app") or "")[:200]

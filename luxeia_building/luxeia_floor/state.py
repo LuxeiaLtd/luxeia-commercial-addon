@@ -102,10 +102,24 @@ def towel_rails(fe: FlatEntities, states: dict | None = None, settings: dict | N
     return [c for c in (fe.climates or ([fe.climate] if fe.climate else [])) if is_towel_rail(c, states, settings)]
 
 
-def room_reading(fe: FlatEntities, states: dict) -> tuple[float | None, str]:
-    """The room's own temperature (a room sensor, else the screen) and when it was read."""
-    t = _st(states, fe.temperature)
-    return _num(states, fe.temperature), (t.get("last_reported") or t.get("last_updated") or "")
+def room_reading(fe: FlatEntities, states: dict, settings: dict | None = None) -> tuple[float | None, str]:
+    """The room's temperature and when it was read: the panel heater's own reading by default (the
+    owner, 21 December 2026: every flat's temperature comes from its panel heater), else the room
+    sensor, else the screen (heating.room_reading "sensor" puts the sensor first)."""
+    sensor = (_num(states, fe.temperature), fe.temperature)
+    heater = (None, "")
+    for c in room_heaters(fe, states, settings):
+        a = _st(states, c).get("attributes") or {}
+        try:
+            heater = (round(float(a.get("current_temperature")), 2), c)
+            break
+        except (TypeError, ValueError):
+            continue
+    first = sensor if (((settings or {}).get("heating") or {}).get("room_reading") == "sensor") else heater
+    other = heater if first is sensor else sensor
+    value, eid = first if first[0] is not None else other
+    t = _st(states, eid)
+    return value, (t.get("last_reported") or t.get("last_updated") or "") if eid else ""
 
 
 def heating_kind(flat: Flat, fe: FlatEntities, states: dict | None = None, settings: dict | None = None) -> str:
@@ -122,7 +136,7 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
     for is left out (lights it hasn't, environment readings it has no sensor for) or None
     (heating, ventilation, water), so no app shows a control that does nothing."""
     lo, hi = rules.heating_limits(rec, settings)
-    temp = _num(states, fe.temperature)
+    temp, _ = room_reading(fe, states, settings)
     kind = heating_kind(flat, fe, states, settings)
     if kind == "climate":
         # Several heaters are one heating control: heating if any is, online if any answers. The
@@ -171,10 +185,15 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
     battery = _num(states, fe.flood_battery)
     has_water = bool(fe.valve or fe.flood_moisture or fe.water_flow or fe.water_total)
     env = {"temperature": (fe.temperature, temp), "humidity": (fe.humidity, None), "light": (fe.light_level, None),
-           "presence": (fe.presence, None), "co2": (fe.co2, None)}
+           "presence": (fe.presence, None), "co2": (fe.co2, None), **{k: (eid, None) for k, eid in fe.air.items()}}
     return {
         "flat": flat.id,
         "occupied": bool(rec.get("occupied")),
+        # The flat's language (its screen and the tenant's phone app share it), and the move-in welcome
+        # waiting on its screen for a new tenancy, with the tenant's first name if facilities gave one
+        "language": rec.get("language") or "en",
+        "welcome": {"name": rec.get("welcome_name") or None} if rec.get("occupied") and rec.get("tenancy")
+        and rec.get("welcomed") != rec.get("tenancy") else None,
         # Maintenance mode (docs/maintenance-mode.md) and the building's own policies that apply now
         "maintenance": rec.get("maintenance") or None,
         "policies": list((fx or {}).get("active") or []),
@@ -200,15 +219,24 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
                                        "controls_until": away.get("controls_until") if float(away.get("controls_until") or 0) > now else None,
                                        "since": away.get("since"), "by": away.get("by", "")},
         "ventilation": None if not fe.ventilation else {
-            "mode": rules.mode_from_relays(relays, flat.ventilation) if vent_online else None,
+            # While the MVHR runs a purge (its relay was pulsed), it's purging whatever the relays say
+            "mode": ("purge" if rec.get("purge_until", 0) > now and "purge" in (flat.ventilation.get("modes") or {})
+                     else rules.mode_from_relays(relays, flat.ventilation)) if vent_online else None,
             "modes": list((flat.ventilation.get("modes") or {}).keys()),
             "boost_until": rec.get("boost_until") if rec.get("boost_until", 0) > now else None,
+            # Boosting by itself after a shower (policies.shower_boost), until the air's dry again
+            "shower": bool(rec.get("shower_until", 0) > now and not rec.get("boost_until", 0) > now),
             # How long a boost lasts in this building (a setting), so the button says so
             "boost_minutes": int((settings.get("ventilation") or {}).get("boost_minutes") or 30),
             "purge_until": rec.get("purge_until") if rec.get("purge_until", 0) > now else None,
             "purge_minutes": int((settings.get("ventilation") or {}).get("purge_minutes") or 20),
             "override": ov_v,
             "online": vent_online,
+            # Which Home Assistant switch each of the MVHR's buttons works, by its name there, so facilities
+            # can see it (Studio 05's, 21 December 2026); never given to tenants
+            "relays": {fn: (_st(states, fe.ventilation[i]).get("attributes") or {}).get("friendly_name") or fe.ventilation[i]
+                       for fn, i in list((flat.ventilation.get("modes") or {}).items()) + [("bypass", flat.ventilation.get("bypass"))]
+                       if isinstance(i, int) and 0 <= i < len(fe.ventilation)},
             # The summer bypass relay, where the MVHR has one: open or not, and who decides
             # ("open"/"closed" by building management, "auto" by the room's temperature, or "unit")
             **({"bypass": {"open": bool(relays[flat.ventilation["bypass"]]) if vent_online else None,
@@ -237,6 +265,10 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
             **{name: _num(states, eid) for name, eid in fe.power.items()},
             "appliances": {name: _num(states, eid) for name, eid in fe.appliances.items()},
         },
+        # The water cylinder, for facilities: its supply (shown only), power now and its probe's temperature
+        "cylinder": None if not fe.cylinder else {"on": _on(states, fe.cylinder.get("switch", "")), "power": _num(states, fe.cylinder.get("power", "")),
+                                                  "temperature": _num(states, fe.cylinder.get("temperature", "")),
+                                                  "probe": bool(fe.cylinder.get("temperature")), "online": available(states, fe.cylinder.get("switch") or fe.cylinder.get("power", ""))},
         "offline": len(offline_devices(fe, states)),
         # Heaters (towel rails too) whose own fault sensor is on: for facilities, not the tenant
         "heater_faults": sorted({name for eid, name in fe.heater_faults.items() if _on(states, eid) is True}),
@@ -246,7 +278,7 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
 
 
 TENANT_FIELDS = ("flat", "occupied", "lights", "heating", "towel_rail", "away", "ventilation", "water", "environment", "power",
-                 "alerts", "messages", "app")
+                 "alerts", "messages", "app", "language", "welcome", "prompts", "again")
 
 
 def tenant_view(state: dict) -> dict:
@@ -254,8 +286,16 @@ def tenant_view(state: dict) -> dict:
     out = {k: state[k] for k in TENANT_FIELDS if k in state}
     w = state.get("water")
     out["water"] = {k: w[k] for k in ("valve", "leak", "latched")} if w and (w.get("valve") is not None or w.get("sensor")) else None
-    out["alerts"] = [{"id": a["id"], "level": a["level"], "text": a["tenant"]} for a in state.get("alerts", []) if a.get("tenant")]
-    out["environment"] = {k: v for k, v in (state.get("environment") or {}).items() if k != "presence"}
+    # In maintenance mode the controls work whatever the flat (the owner, 22 December 2026): the screen
+    # only needs to know that it is, never facilities' reason
+    out["manual"] = bool(state.get("maintenance"))
+    out["alerts"] = [{"id": a["id"], "level": a["level"], "since": a.get("since"), "text": a["tenant"],
+                      **({"valve": False} if a["id"] == "leak" and (state.get("water") or {}).get("valve") is None else {})}
+                     for a in state.get("alerts", []) if a.get("tenant")]
+    # Not who's in, and not the room's sound level: those are for facilities' checks only
+    out["environment"] = {k: v for k, v in (state.get("environment") or {}).items() if k not in ("presence", "sound")}
     if out.get("heating"):
         out["heating"] = {k: v for k, v in out["heating"].items() if k != "heaters"}
+    if out.get("ventilation"):
+        out["ventilation"] = {k: v for k, v in out["ventilation"].items() if k != "relays"}
     return out

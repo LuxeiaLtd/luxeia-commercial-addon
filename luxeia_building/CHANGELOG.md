@@ -1,5 +1,85 @@
 # Changelog
 
+## 0.42.0
+
+- Maintenance mode wins over everything but the leak shut-off: in an empty flat too, the screen's
+  controls all work, heating included.
+- A flat's Sound card: tonight's levels, and each loud spell during quiet hours (11pm to 7am, above
+  70 dB for 15 minutes: building settings), with the amber "Loud during quiet hours" alert. Levels
+  only, never a recording. Downloadable, 12 months kept.
+- A flat's Damp and mould card: each of the last 30 days' hours above the damp level, the longest
+  stretch, damp days, shower boosts and the coldest the room got; 12 months downloadable.
+- Photos on any job, from the facilities app (Add photos).
+- Move-out inspections: room by room with notes and photos, what the building measured during the
+  tenancy, jobs raised for what needs work (with their photos), a sign-off, and a PDF report.
+- Text alerts for facilities, through Luxeia's update server: who gets what, the escalation order
+  and a test text in Settings › Text alerts, mobiles on the Staff page, ON IT by reply. If texts
+  can't go, the Home Assistant app's notifications come back and Luxeia is emailed.
+
+## 0.41.0
+
+- Alerts on students' phones, even with the app closed: a leak or the water turned off, messages
+  from building management, news on problems they've reported and, if they ask, fresh-air reminders.
+  Standard web push, sent by the building itself, encrypted to each phone and only while that phone
+  is signed in on a current tenancy. On an iPhone the app is added to the Home Screen first.
+- The phone app speaks the flat's language (the same as its screen: changing it in either changes
+  both), with its own text size, high contrast and less motion, from the globe at the top.
+- Report a problem from the phone, with what's happening and up to three photos: a job for
+  facilities with the photos on it. Your reports shows each one Received, Someone's on it, Done.
+- My use: electricity against the building's average flat, where it went, and tips from the flat's
+  own figures.
+
+## 0.40.0
+
+- The flat's screen never shows a banner. Alerts, messages and suggestions pop up over it, one at a
+  time and urgent first, each saying what to do: a leak lists the steps, with What happens next. An
+  urgent one closed leaves a red glow round the screen's edge and opens again every 20 minutes until
+  it's sorted; others come back at most hourly (Settings › Screens). "Reconnecting…" shows in amber
+  at the top, and "Back to away" there while going away's controls are open.
+- The fresh air boosts by itself after a shower (the humidity jumping), until the air is dry again,
+  and the screen suggests fresh air when the air has been stale or damp for a while (Boost for 30 min
+  or Not now). Both are policies facilities can switch off; their levels are settings (Air and sound).
+- Language and display, from the globe on the screen: the flat's language (English, Simplified and
+  Traditional Chinese, Hindi, Urdu, Arabic, Spanish, French, German, Italian, Portuguese; Arabic and
+  Urdu right to left), kept for the flat so its phone app can follow, and the screen's own text size,
+  high contrast and less motion.
+- A move-in welcome on the screen for a tenancy begun in the last 14 days: "Hello" by first name
+  (a new, optional First name on tenancies and in the import), the language chosen while the greeting
+  cycles through them every 3 seconds, then a short tour lighting up the lights, heating, fresh air
+  and the Building page.
+
+## 0.39.0
+
+- Fixed: an MVHR whose relays aren't wired in the layout's order (Studio 05: Bypass, Boost, Purge) went back
+  to the layout's order whenever the floor looked at Home Assistant again and found nothing new, so Purge
+  worked the Boost relay and the Bypass the Purge relay. The relays' names in Home Assistant now always
+  decide, and the facilities app's Fresh air card says which switch each button works.
+- Control many flats, in the facilities app (the button on the Building page): one change for the whole
+  building, a block (from the building's 3D model), floors or chosen flats, narrowed to occupied, empty or
+  in-maintenance flats. Maintenance mode (for hours, or permanent for Luxeia), lights, heating, fresh air,
+  towel rails and water. Sent floor by floor with a reason, each flat ticked off, and listed afterwards.
+- A flat's Air and sound card, from its Ultimate Sensor: someone in the room (its "Occupancy", not its
+  radar), carbon dioxide, dust (PM1 to PM10), chemicals (VOC), fumes (NOx), humidity and sound (its
+  microphone's level, never a recording), each in plain words. The levels are settings (Air and sound).
+- A flat's Water cylinder card: the water's temperature from the probe on its Shelly's add-on (never the
+  Shelly's own), its supply and its power now. Monitored only.
+
+## 0.38.0
+
+- Fixed: a light button could work another circuit (Studio 05's Bathroom Light switched its spots). Each
+  light is now named from its own circuit in Home Assistant (the entity's name, else its channel's own
+  device name) and works exactly that circuit, never one in the same position in another flat.
+- A flat's temperature is its panel heater's own reading (a building setting, "A flat's temperature is
+  read from", can choose the room sensor instead). A device's own electronics temperature (an Ultimate
+  Sensor's "ESP temperature", a Shelly's) is never taken as the room's (Studio 36 read 65°).
+- The MVHR's Purge pulses its relay for a few seconds (a setting, 3 by default); the MVHR runs the purge
+  for its own set time. In the facilities app an MVHR has just three buttons: Boost, Purge and Bypass.
+- Marking a leak's job done clears its leak alert (and turns the water back on, where the flat has a
+  valve) once the sensor is dry; if it's still wet, the job says why the alert stays.
+- The facilities app: lists keep their place when the page updates; permanent maintenance mode doesn't
+  ask for hours.
+- The flat's screen: the water tile's icon is centred.
+
 ## 0.37.0
 
 - Fixed: a flat's Boost could switch its MVHR's summer bypass (Studio 05). Each of the MVHR's switches is

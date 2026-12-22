@@ -4,7 +4,7 @@
 ARG BUILD_FROM
 FROM $BUILD_FROM
 
-RUN apk add --no-cache mosquitto openssl python3 py3-aiohttp py3-paho-mqtt py3-yaml tzdata
+RUN apk add --no-cache mosquitto openssl python3 py3-aiohttp py3-cryptography py3-paho-mqtt py3-yaml tzdata
 
 # Copied in by scripts/package-addon.sh building
 COPY run.sh config.yaml /opt/luxeia/

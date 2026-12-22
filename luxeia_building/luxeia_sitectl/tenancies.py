@@ -31,13 +31,20 @@ def check(t: dict, flats: set[str], others: list[dict]) -> tuple[dict | None, st
     email = str(t.get("email") or "").strip()[:120]
     if email and not EMAIL.match(email):
         return None, "That email address doesn't look right."
+    # The tenant's first name, only for the screen's move-in welcome ("Hello Aisha"); optional,
+    # forgotten with the email after the tenancy ends
+    first = " ".join(str(t.get("first_name") or "").split())
+    if len(first) > 30:
+        return None, "A first name is at most 30 letters."
+    if first and not re.fullmatch(r"[^\W\d_][\w' .-]*", first):
+        return None, "A first name has letters only."
     for o in others:
         if o.get("id") == t.get("id") or o["flat"] != flat:
             continue
         if date.fromisoformat(o["start"]) <= end and start <= date.fromisoformat(o["end"]):
             return None, f"Flat {flat} already has a tenancy then ({o['ref']}, {o['start']} to {o['end']})."
     return {"id": t.get("id") or secrets.token_hex(6), "flat": flat, "ref": ref,
-            "start": start.isoformat(), "end": end.isoformat(), "email": email}, ""
+            "start": start.isoformat(), "end": end.isoformat(), "email": email, "first_name": first}, ""
 
 
 def occupancy(tenancies: list[dict], flats: set[str], today: date) -> dict[str, bool]:
@@ -53,8 +60,9 @@ def forget_old_emails(tenancies: list[dict], today: date) -> bool:
     """Deletes tenants' emails 30 days after their tenancy ends. True if any went."""
     changed = False
     for t in tenancies:
-        if t.get("email") and (today - date.fromisoformat(t["end"])).days > KEEP_EMAIL_DAYS:
+        if (t.get("email") or t.get("first_name")) and (today - date.fromisoformat(t["end"])).days > KEEP_EMAIL_DAYS:
             t["email"] = ""
+            t["first_name"] = ""
             changed = True
     return changed
 
@@ -66,6 +74,7 @@ HEADINGS = {
     "start": ("start", "start date", "from", "move in", "move-in", "check in", "check-in"),
     "end": ("end", "end date", "to", "until", "move out", "move-out", "check out", "check-out"),
     "email": ("email", "e-mail", "email address", "tenant email"),
+    "first_name": ("first name", "forename", "given name", "first"),
 }
 MAX_ROWS = 2000
 
@@ -114,7 +123,8 @@ def read_sheet(text: str) -> tuple[list[dict], str]:
             continue
         get = lambda f: r[cols[f]].strip() if f in cols and cols[f] < len(r) else ""
         out.append({"line": n, "flat": get("flat"), "ref": get("ref"), "start_text": get("start"), "end_text": get("end"),
-                    "start": parse_date(get("start")), "end": parse_date(get("end")), "email": get("email")})
+                    "start": parse_date(get("start")), "end": parse_date(get("end")), "email": get("email"),
+                    "first_name": get("first_name")})
         if len(out) > MAX_ROWS:
             return [], f"That's more than {MAX_ROWS} tenancies: split the file."
     if not out:

@@ -9,7 +9,7 @@
   <meta name="apple-mobile-web-app-title" content="My flat">
   <title>My flat</title>
   <link rel="icon" href="app/mark.svg">
-  <link rel="apple-touch-icon" href="app/mark.svg">
+  <link rel="apple-touch-icon" href="app/icon-180.png">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="stylesheet" href="app/app.css">
   <script type="module" src="app/app.js"></script>
@@ -20,20 +20,20 @@
   <main class="signin" id="signin" hidden>
     <form class="signin__box" id="signin-form" novalidate>
       <img class="signin__mark" src="app/mark.svg" alt="">
-      <h1>Your flat, on your phone</h1>
+      <h1 data-t>Your flat, on your phone</h1>
       <p id="signin-building"></p>
       <div id="step-email">
-        <label class="field"><span>The email address on your tenancy</span>
+        <label class="field"><span data-t>The email address on your tenancy</span>
           <input type="email" id="email" autocomplete="email" inputmode="email" required></label>
       </div>
       <div id="step-code" hidden>
         <p id="code-said"></p>
-        <label class="field"><span>The 6-digit code</span>
+        <label class="field"><span data-t>The 6-digit code</span>
           <input type="text" id="code" class="code-input" inputmode="numeric" autocomplete="one-time-code" maxlength="7" pattern="[0-9 ]*"></label>
-        <button type="button" class="link" id="other-email">Use a different email, or send a new code</button>
+        <button type="button" class="link" id="other-email" data-t>Use a different email, or send a new code</button>
       </div>
       <p class="error" id="signin-error" role="alert"></p>
-      <button type="submit" class="button button--gold button--wide" id="signin-go">Send me a code</button>
+      <button type="submit" class="button button--gold button--wide" id="signin-go" data-t>Send me a code</button>
     </form>
   </main>
 
@@ -41,13 +41,17 @@
     <header class="top">
       <div class="top__brand"><img src="app/mark.svg" alt="">
         <div><div class="top__flat" id="flat-name"></div><div class="top__building" id="building-name"></div></div></div>
-      <div class="top__env" id="env" aria-label="Inside your flat"></div>
+      <div class="top__end">
+        <div class="top__env" id="env" aria-label="Inside your flat" data-t-label></div>
+        <button type="button" class="top__btn" id="settings-btn" data-act="settings" aria-label="Language, display and alerts" data-t-label aria-pressed="false"><span data-icon="globe"></span></button>
+      </div>
     </header>
     <main class="page" id="page" tabindex="-1"></main>
-    <nav class="tabs" aria-label="The app">
-      <a href="#/home" data-tab="home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11 12 4l8 7v9h-5v-6H9v6H4Z"/></svg>My flat</a>
-      <a href="#/use" data-tab="use"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V10M12 20V4M19 20v-7"/></svg>My use</a>
-      <a href="#/messages" data-tab="messages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5h16v10.5H9.5L5.5 19.5V16H4Z"/></svg>Messages<span class="dot" id="msg-dot" hidden></span></a>
+    <nav class="tabs" aria-label="The app" data-t-label>
+      <a href="#/home" data-tab="home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11 12 4l8 7v9h-5v-6H9v6H4Z"/></svg><span data-t>My flat</span></a>
+      <a href="#/use" data-tab="use"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V10M12 20V4M19 20v-7"/></svg><span data-t>My use</span></a>
+      <a href="#/messages" data-tab="messages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5h16v10.5H9.5L5.5 19.5V16H4Z"/></svg><span data-t>Messages</span><span class="dot" id="msg-dot" hidden></span></a>
+      <a href="#/report" data-tab="report"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94z"/></svg><span data-t>Report</span></a>
     </nav>
   </div>
 

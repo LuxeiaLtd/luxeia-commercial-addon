@@ -15,7 +15,9 @@ from . import rules
 
 TENANT = {"lights.set", "lights.all", "heating.set", "ventilation.boost", "ventilation.cancel_boost",
           "towel_rail.on", "towel_rail.more", "towel_rail.off",
-          "away.start", "away.end", "away.controls", "away.resume", "report"}
+          "away.start", "away.end", "away.controls", "away.resume", "report", "language.set", "welcome.done"}
+# The languages the flat's screen and the tenants' phone app speak (screen-app/i18n.js)
+LANGUAGES = {"en", "zh-Hans", "zh-Hant", "hi", "ur", "ar", "es", "fr", "de", "it", "pt"}
 # What a problem reported from the flat's screen can be about (the job's title says it)
 REPORTS = {"heating": "Heating", "water": "Water or a leak", "lights": "Lights", "air": "Fresh air",
            "towel_rail": "Towel rail", "other": "Something else"}
@@ -30,7 +32,7 @@ EMPTY_HEATING = "While the flat is empty, the building sets the heating."
 MANAGED = "Set by building management."
 # Maintenance mode is manual (the owner, 21 December 2026): no building limits, the screen's controls
 # work the devices directly, each heater and the towel rail can be set by hand from the facilities app
-MANUAL_RANGE = (5.0, 35.0)
+MANUAL_RANGE = rules.MANUAL_RANGE
 NEEDS_MAINTENANCE = "Put the flat in maintenance mode to set its heaters by hand: otherwise the building sets each heater from the flat's temperature."
 
 
@@ -47,7 +49,7 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
     # A flat's screen and its tenant are judged alike, but the screen still works in an empty flat
     # (staff use it there); a tenant's own key or phone only while they live there
     tenant = role in ("tenant", "screen")
-    if role == "tenant" and not rec.get("occupied"):
+    if role == "tenant" and not rec.get("occupied") and command != "language.set":
         return {}, [], EMPTY
     manual = rules.in_maintenance(rec)
 
@@ -88,7 +90,20 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
         return {"boost_until": now + minutes * 60}, [], ""
 
     if command == "ventilation.cancel_boost":
-        return {"boost_until": 0}, [], ""
+        # Stops a shower's boost too, and it isn't started again for half an hour
+        return {"boost_until": 0, "shower_until": 0, "shower_stopped": now}, [], ""
+
+    if command == "language.set":
+        # The flat's language: its screen and the tenant's phone app both follow it
+        lang = str(body.get("language") or "")
+        if lang not in LANGUAGES:
+            return {}, [], "That language isn't available yet."
+        return {"language": lang}, [], ""
+
+    if command == "welcome.done":
+        # The move-in welcome on the screen, done or skipped: not shown again for this tenancy,
+        # and the first name it greeted with forgotten
+        return {"welcomed": rec.get("tenancy"), "welcome_name": None}, [], ""
 
     if command in ("towel_rail.on", "towel_rail.more"):
         if not manual and not rec.get("occupied"):
@@ -162,21 +177,18 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
         return {"ventilation_override": mode}, [], ""
 
     if command == "ventilation.purge":
-        # A rapid air change (heat, odours, fumes) for a while, where the MVHR has a purge relay
+        # A rapid air change (heat, odours, fumes), where the MVHR has a purge relay: the relay is
+        # pulsed on for a few seconds and the unit runs its purge for its own set time (the owner,
+        # 21 December 2026); ventilation.purge_minutes is that time, for showing how long it runs
         if "purge" not in (flat.ventilation.get("modes") or {}):
             return {}, [], "This flat's ventilation has no purge."
         v = settings["ventilation"]
-        try:
-            minutes = int(body.get("minutes", v.get("purge_minutes", 20)))
-        except (TypeError, ValueError):
-            return {}, [], "Choose how long to purge for."
-        most = int(v.get("purge_max_minutes", 120))
-        if not 1 <= minutes <= most:
-            return {}, [], f"A purge can last up to {most} minutes."
-        return {"purge_until": now + minutes * 60}, [], ""
+        pulse = max(1.0, min(30.0, float(v.get("purge_pulse_seconds", 3) or 3)))
+        minutes = max(1, int(v.get("purge_minutes", 20) or 20))
+        return {"purge_until": now + minutes * 60, "purge_pulse_until": now + pulse}, [], ""
 
     if command == "ventilation.cancel_purge":
-        return {"purge_until": 0}, [], ""
+        return {"purge_until": 0, "purge_pulse_until": 0}, [], ""
 
     if command == "ventilation.bypass":
         # The summer bypass: open, closed, or back to the building's setting (null)
