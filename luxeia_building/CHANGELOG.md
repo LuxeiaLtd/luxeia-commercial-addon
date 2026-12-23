@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.44.2
+
+- After an update, the facilities app and the students' app always open with their new script and styles: browsers kept the old ones for hours, so the new page could run the old app (Your account showed an unstyled Alerts page).
+
 ## 0.44.1
 
 - Security (a review of both apps): changes and live connections are accepted only from the app's own address; staff's mobiles reach only those who see Text alerts; nobody can take another person's name, or the system's; changing your email or password limits wrong guesses and no longer holds up alerts; a changed email takes its jobs with it; a temporary password works only to choose your own.

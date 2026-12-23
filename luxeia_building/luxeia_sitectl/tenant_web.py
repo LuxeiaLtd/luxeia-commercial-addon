@@ -62,6 +62,9 @@ async def headers(request: web.Request, handler):
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     if request.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
+    elif "Cache-Control" not in response.headers:
+        # The app's own files too, or a phone runs an old script after an update (as web.py)
+        response.headers["Cache-Control"] = "no-cache"
     if isinstance(response, web.HTTPException) and not isinstance(response, web.HTTPSuccessful):
         raise response
     return response

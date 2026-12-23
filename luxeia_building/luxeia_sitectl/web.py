@@ -293,7 +293,10 @@ async def headers(request: web.Request, handler):
     response.headers["Referrer-Policy"] = "no-referrer"
     if request.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
-    elif request.path.endswith(("/", ".html")):
+    elif "Cache-Control" not in response.headers:
+        # Every file of the app is checked each time (a quick "not changed" when it hasn't): with no
+        # word, browsers kept app.js and its styles for hours after an update while the page was new,
+        # and the new page ran the old script (the owner's Your account, 23 December 2026)
         response.headers["Cache-Control"] = "no-cache"
     return response
 
