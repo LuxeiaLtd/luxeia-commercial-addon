@@ -562,7 +562,7 @@ class Site:
         for fid in flats:
             lang = (self.flats.get(fid) or {}).get("language") or "en"
             title = words.t("Important", lang) if m.get("level") == "important" else words.t("A message from your building", lang)
-            self._push(fid, "messages", {"kind": "message", "tag": f"msg-{m['id']}", "url": "/#/messages", "title": title, "body": m["text"][:300]})
+            self._push(fid, "messages", {"kind": "message", "tag": f"msg-{m['id']}", "url": "/#/building", "title": title, "body": m["text"][:300]})
 
     def push_report(self, job: dict) -> None:
         """A tenant's report moving on (someone's on it, done): on their phones, if they want it."""
@@ -590,7 +590,7 @@ class Site:
         title = words.t("Done: {what}", lang, what=what) if stage == "done" else words.t("Someone's on it: {what}", lang, what=what)
         subs = [s for s in self.push.phones(job["flat"], self.tenants.sessions, self._current(), "reports") if s["tenancy"] == tid]
         if subs:
-            payload = {"kind": "report", "tag": f"report-{job['id']}", "url": "/#/report", "title": title,
+            payload = {"kind": "report", "tag": f"report-{job['id']}", "url": "/#/building", "title": title,
                        "body": words.t("Your report, sent {day}", lang, day=self._day_words(job["created"], lang))}
 
             async def go():
@@ -703,7 +703,8 @@ class Site:
         cid = uuid.uuid4().hex
         fut = self.loop.create_future()
         self.waiting[cid] = fut
-        allowed = {k: v for k, v in body.items() if k in ("circuit", "on", "target", "language", "minutes", "back")}
+        allowed = {k: v for k, v in body.items() if k in ("circuit", "on", "target", "language", "minutes", "back", "brightness",
+                                                           "temperature", "heating", "towel")}
         self.client.publish(f"{self.base}/flat/{flat}/tenant", json.dumps({**allowed, "command": command, "id": cid}), qos=1)
         try:
             return await asyncio.wait_for(fut, COMMAND_SECONDS)

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.46.0
+
+- The students' phone app (approved mock-ups `docs/ui-kit/student-app.html`, `student-tour.html`): the same four pages as the flat's screen (Home, Comfort, Energy, Building), with finer controls: dimming where a light dims, heating in half degrees with what the schedule does next, Boost for 15, 30 or 60 minutes, the towel rail's temperature and more time.
+- Heating and towel rail schedules, set on the phone and run by the floor (`luxeia_floor/schedules.py`): warm times by day and a cooler rest of the day; towel rail times with their length and temperature. Within the building's limits; facilities' own setting, maintenance mode, the building's policies, going away and an empty flat come first; a tap lasts until the schedule's next change.
+- Going away from the phone (Comfort), and a first-time tour, once per tenancy, in the flat's language, again from the globe.
+- Alerts on phones open the Building page for messages and reports.
+- Facilities: a flat's light buttons change the moment they're tapped (and back if refused); Maintenance › Batteries lines up as a grid of sensors.
+- Facilities (approved mock-up `docs/ui-kit/heaters-colour-by.html`): an on/off switch for each heater and towel rail on a flat's page; off stays off until turned back on (the building, schedules, the screen and the phone don't turn it on; frost protection still does), with a reason outside maintenance mode. Colour by has Alerts and Tenancy and presence as two, and "occupancy" is gone from everything people see ("let" and "tenancy" instead).
+
+## 0.45.0
+
+- The facilities app's new menu (approved mock-up `docs/ui-kit/sidebar.html`): the Luxeia mark with Facilities beneath, pages with parts open beneath (the building's floor plans, 3D and Control many flats; each report; each group of settings), counts on Alerts and your jobs, and a fold to icons kept with each person. Change password moves to Your account; light or dark and What's new are buttons in the top bar.
+- What's new (approved mock-up `docs/ui-kit/whats-new.html`): once after an update, to each person who hasn't seen it (kept on their account), and any time from the megaphone.
+- Version numbers everywhere: each app's page is stamped with the add-on's version and its files' build; the facilities app shows them under your name and says "A newer version is ready" with Reload now when the building has been updated since the page opened; the students' app reloads itself and shows them in its settings; the flat's screen shows them on its Building page.
+- More depth in light mode: firmer edges and a soft two-layer shadow on cards, tiles and buttons in all three apps.
+- Messages, Devices, the Log, Ask Luxeia and Maintenance fit the window, their lists scrolling inside; Maintenance's settings are behind a button.
+
 ## 0.44.2
 
 - After an update, the facilities app and the students' app always open with their new script and styles: browsers kept the old ones for hours, so the new page could run the old app (Your account showed an unstyled Alerts page).

@@ -325,19 +325,16 @@ async def security_headers(request: web.Request, handler):
 
 def screen_build(folder: Path) -> str:
     """The screen's files' fingerprint: a screen running another build reloads (screen.js)."""
-    import hashlib
+    from luxeia_site.buildstamp import fingerprint
 
-    h = hashlib.sha256()
-    for p in sorted(folder.rglob("*")):
-        if p.is_file() and "tests" not in p.relative_to(folder).parts:
-            h.update(str(p.relative_to(folder)).encode())
-            h.update(p.read_bytes())
-    return h.hexdigest()[:12]
+    return fingerprint(folder)
 
 
 async def screen_index(request: web.Request) -> web.StreamResponse:
     html = (request.app[SCREEN] / "index.html").read_text()
-    html = html.replace('<meta charset="utf-8">', f'<meta charset="utf-8">\n  <meta name="luxeia-build" content="{request.app[BUILD]}">', 1)
+    from luxeia_site.buildstamp import stamp
+
+    html = stamp(html, request.app[BUILD])
     return web.Response(text=html, content_type="text/html")
 
 

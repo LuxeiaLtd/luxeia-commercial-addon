@@ -114,7 +114,7 @@ RESERVED_NAMES = {"system", "tenancies", "tenancy", "the site controller", "luxe
                   "the building", "automatic", "the flat's screen", "the tenant's phone", "on the device itself or its own app"}
 STARTS = ("flats", "alerts", "jobs")
 TEXT_SIZES = ("normal", "larger", "largest")
-OWN = ("name", "phone", "mobile", "theme", "start", "text_size", "texts")
+OWN = ("name", "phone", "mobile", "theme", "start", "text_size", "texts", "nav", "seen")
 
 
 def picture_key(email: str) -> str:
@@ -244,6 +244,17 @@ class Staff:
             if data["theme"] not in THEMES:
                 raise ValueError("Choose light, dark or as this computer is.")
             out["theme"] = data["theme"]
+        if "nav" in data:
+            # The menu folded to its icons, or open (the owner, 23 December 2026)
+            if data["nav"] not in ("open", "folded"):
+                raise ValueError("Choose an open or a folded menu.")
+            out["nav"] = data["nav"]
+        if "seen" in data:
+            # The newest What's new this person has seen: shown again only after a newer one
+            seen = str(data.get("seen") or "")[:20]
+            if seen and not all(c.isdigit() or c == "." for c in seen):
+                raise ValueError("That isn't a version.")
+            out["seen"] = seen
         if "mobile" in data:
             from .texts import mobile
             raw = str(data.get("mobile") or "").strip()
@@ -519,7 +530,7 @@ class Staff:
             return None
         return {"email": s["email"], "name": p["name"], "role": p["role"], "role_label": ROLES[p["role"]]["label"],
                 "rights": self.rights_of(p["role"]), "scope": list(p.get("scope") or []), "phone": p.get("phone", ""),
-                "contractor": p["role"] == "contractor", "must_change": bool(p.get("must_change")), "theme": p.get("theme", "system"),
+                "contractor": p["role"] == "contractor", "must_change": bool(p.get("must_change")), "theme": p.get("theme", "system"), "nav": p.get("nav", "open"), "seen": p.get("seen", ""),
                 "start": p.get("start", "flats"), "text_size": p.get("text_size", "normal"), "texts": p.get("texts", True),
                 "mobile": p.get("mobile", ""), "picture": p.get("picture", 0), "picture_key": picture_key(s["email"]),
                 "added": p.get("added", 0), "password_at": p.get("password_at", 0), "since": s.get("at", 0)}

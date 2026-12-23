@@ -25,6 +25,7 @@ from .site import Site
 
 SITE = web.AppKey("site", Site)
 APP_DIR = web.AppKey("tenant_app_dir", Path)
+APP_BUILD = web.AppKey("tenant_app_build", str)
 COOKIE = "luxeia_tenant"
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
@@ -205,7 +206,14 @@ async def me(request: web.Request) -> web.Response:
     if not t:
         return web.json_response({"ok": False, "building": site.building.name})
     return web.json_response({"ok": True, "flat": t["flat"], "ends": t["ends"], "building": site.building.name,
-                              "tz": site.building.timezone, "now": site.clock()})
+                              "tz": site.building.timezone, "now": site.clock(), "app": _app(request)})
+
+
+def _app(request: web.Request) -> dict:
+    """The version and the build this controller serves now: a phone on another reloads (app.js)."""
+    from luxeia_site.buildstamp import version
+
+    return {"version": version(), "build": request.app.get(APP_BUILD, "")}
 
 
 # --- their flat ------------------------------------------------------------------------
@@ -223,7 +231,7 @@ async def flat(request: web.Request) -> web.Response:
     t = _need(request)
     site = request.app[SITE]
     v = _view(site, t["flat"])
-    return web.json_response({"ok": True, "flat": v, "now": site.clock(), "tz": site.building.timezone})
+    return web.json_response({"ok": True, "flat": v, "now": site.clock(), "tz": site.building.timezone, "app": _app(request)})
 
 
 async def command(request: web.Request) -> web.Response:
@@ -403,7 +411,10 @@ async def screen_words(request: web.Request) -> web.StreamResponse:
 
 
 async def index(request: web.Request) -> web.StreamResponse:
-    return web.FileResponse(request.app[APP_DIR] / "index.html", headers={"Cache-Control": "no-cache"})
+    from luxeia_site.buildstamp import stamp
+
+    html = (request.app[APP_DIR] / "index.html").read_text()
+    return web.Response(text=stamp(html, request.app[APP_BUILD]), content_type="text/html", headers={"Cache-Control": "no-cache"})
 
 
 async def manifest(request: web.Request) -> web.Response:
@@ -458,7 +469,10 @@ def make_tenant_app(site: Site, app_dir: Path | None = None) -> web.Application:
     r.add_get("/api/here", here)
     folder = app_dir or _app_dir()
     if folder:
+        from luxeia_site.buildstamp import fingerprint
+
         app[APP_DIR] = folder
+        app[APP_BUILD] = fingerprint(folder)
         r.add_get("/", index)
         r.add_get("/sw.js", service_worker)
         r.add_static("/app/", folder, follow_symlinks=False)

@@ -28,7 +28,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 MAX_POLICIES = 30
-OCCUPANCY = {"any": "any flat", "empty": "empty flats", "occupied": "occupied flats"}
+OCCUPANCY = {"any": "any flat", "empty": "empty flats", "occupied": "let flats"}
 READINGS = {"humidity_above": ("humidity", ">", "%", 30, 100, 5),
             "temperature_above": ("temperature", ">", "°", 5, 40, 0.5),
             "temperature_below": ("temperature", "<", "°", 0, 30, 0.5),

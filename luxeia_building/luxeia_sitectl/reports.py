@@ -226,7 +226,7 @@ def compile_report(building, start: float, end: float, period: str, answers: dic
         r["litres_vs_avg"] = _pct(r["litres_per_occupied_day"], avg_l)
         fl = r["flags"]
         if r["kwh_per_occupied_day"] is not None and avg_kwh and r["kwh_per_occupied_day"] > avg_kwh * high:
-            fl.append({"kind": "energy_high", "level": "warn", "text": f"Uses {r['kwh_vs_avg']:g}% more electricity than the average occupied flat"})
+            fl.append({"kind": "energy_high", "level": "warn", "text": f"Uses {r['kwh_vs_avg']:g}% more electricity than the average let flat"})
         if r["void_kwh"] and r["void_days"] and r["void_kwh"] / r["void_days"] > rs["void_energy_kwh_day"]:
             fl.append({"kind": "energy_void", "level": "warn", "text": f"Used {r['void_kwh']:g} kWh while empty"})
         if r["baseload_w"] and base_med and r["baseload_w"] > base_med * 2 and r["baseload_w"] > 30:
@@ -234,7 +234,7 @@ def compile_report(building, start: float, end: float, period: str, answers: dic
         if r["flow_longest"] >= rs["flow_hours"]:
             fl.append({"kind": "water_leak", "level": "bad", "text": f"Possible leak: water ran for {r['flow_longest']} hours without a break"})
         if r["litres_per_occupied_day"] is not None and avg_l and r["litres_per_occupied_day"] > avg_l * high:
-            fl.append({"kind": "water_high", "level": "warn", "text": f"Uses {r['litres_vs_avg']:g}% more water than the average occupied flat"})
+            fl.append({"kind": "water_high", "level": "warn", "text": f"Uses {r['litres_vs_avg']:g}% more water than the average let flat"})
         if r["void_litres"] and r["void_days"] and r["void_litres"] / r["void_days"] > rs["void_water_litres_day"]:
             fl.append({"kind": "water_void", "level": "warn", "text": f"Used {r['void_litres']:g} litres while empty"})
         if r["damp_hours"] >= al["damp_hours"]:
@@ -401,7 +401,7 @@ def _findings(r: dict) -> list[dict]:
         out.append({"level": "warn", "text": f"Stuffy air in {_list(co2)} (CO₂ above {r['settings']['co2_high']:g} ppm).", "flats": co2})
     high = named("energy_high")
     if high:
-        out.append({"level": "warn", "text": f"High electricity use in {_list(high)}, against the average occupied flat.", "flats": high})
+        out.append({"level": "warn", "text": f"High electricity use in {_list(high)}, against the average let flat.", "flats": high})
     ops = r["operations"]
     if ops["acked"]:
         out.append({"level": "info", "text": f"{ops['alerts']} alerts; facilities said “I'm on it” in a median of {_mins(ops['ack_median_min'])}."})
@@ -428,7 +428,7 @@ def _list(flats: list[str]) -> str:
 # --- spreadsheets ------------------------------------------------------------------
 
 FLAT_COLUMNS = [
-    ("Flat", "flat"), ("Floor", "floor"), ("Occupied days", "occupied_days"),
+    ("Flat", "flat"), ("Floor", "floor"), ("Let days", "occupied_days"),
     ("Electricity kWh", "kwh"), ("Electricity £", "cost"), ("Electricity kg CO2e", "carbon_kg"), ("kWh per occupied day", "kwh_per_occupied_day"),
     ("vs average %", "kwh_vs_avg"), ("Lighting kWh", "lighting"), ("Sockets kWh", "sockets"), ("Rest of flat kWh", "rest"),
     ("Overnight baseload W", "baseload_w"), ("Peak W", "peak_w"), ("kWh while empty", "void_kwh"),

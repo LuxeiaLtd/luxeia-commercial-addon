@@ -62,7 +62,7 @@
   --text-secondary: #5E5A52;
   --text-muted: #6A665D;
   --text-on-accent: #1A1A1A;
-  --border-subtle: rgba(34, 34, 34, 0.07);
+  --border-subtle: rgba(34, 34, 34, 0.11);
   --border-strong: rgba(34, 34, 34, 0.16);
   --accent: #BA9947;
   --accent-text: #7C5F1E;
@@ -77,7 +77,7 @@
   --state-warn-border: rgba(176, 99, 47, 0.4);
   --ambient: radial-gradient(120% 60% at 15% -10%, rgba(186, 153, 71, 0.18), transparent 60%);
   --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0) 60%);
-  --shadow: 0 1px 2px rgba(60, 48, 24, 0.06), 0 6px 20px rgba(60, 48, 24, 0.06);
+  --shadow: 0 1px 3px rgba(60, 48, 24, 0.08), 0 6px 20px rgba(60, 48, 24, 0.09);
   --glow: 0 4px 14px rgba(186, 153, 71, 0.4);
 
 }
@@ -389,3 +389,6 @@ p, h1, h2 { margin: 0; }
    direction and stays where English would be (the owner, 22 December 2026) */
 .rtl-text body { text-align: left; }
 .rtl-text :where(h1, h2, h3, p, li, span, b, small, label, button, a, input, textarea, dd, dt) { unicode-bidi: plaintext; }
+
+/* The screen's version and build (the owner, 23 December 2026) */
+.app-card__ver { font-size: 0.7em; color: var(--text-muted); }

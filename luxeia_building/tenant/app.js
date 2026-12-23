@@ -36,6 +36,7 @@ const ICONS = {
   drop: P('<path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11Z"/>'),
   plug: P('<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0Z"/><path d="M12 17v4"/>'),
   close: P('<path d="m6 6 12 12M18 6 6 18"/>'),
+  towel: P('<path d="M6 3v18M18 3v18M6 7h12M6 12h12M6 17h12"/>'),
 };
 // What a problem can be about (site.py's REPORT_KINDS), and what the flat must have for it
 const REPORTS = [['heating', 'Heating', 'heating'], ['water', 'Water or a leak', ''], ['lights', 'Lights', 'lights'],
@@ -53,6 +54,11 @@ const s = {
   reports: null,       // the tenant's reports, and how each is going
   draft: { what: '', text: '', photos: [] },  // the report being written (photos as small JPEG data)
   sending: false,
+  dim: new Map(),      // a dimmer being slid, before the light says so
+  towel: null, towelTemp: null, boostFor: null,
+  edit: null, saving: false,   // the schedule being changed
+  tour: null, tourDone: false, tourAgain: false,
+  sliding: false, awayBack: '',
 };
 
 async function api(method, path, body) {
@@ -192,8 +198,21 @@ function connect() {
   };
 }
 
+// This page's version and build (the owner, 23 December 2026): a phone on an older build than the
+// building now serves reloads onto it, at most once a minute, as the flat's screen does
+const PAGE_BUILD = (document.querySelector('meta[name="luxeia-build"]') || {}).content || '';
+const PAGE_VERSION = (document.querySelector('meta[name="luxeia-version"]') || {}).content || '';
+function checkBuild(app) {
+  if (!app || !app.build || !PAGE_BUILD || app.build === PAGE_BUILD) return;
+  const last = Number(sessionStorage.getItem('luxeia-reloaded') || 0);
+  if (Date.now() - last < 60000) return;
+  sessionStorage.setItem('luxeia-reloaded', String(Date.now()));
+  location.reload();
+}
+
 async function refresh() {
   const r = await api('GET', '/api/flat');
+  checkBuild(r.app);
   if (r.ok) { took(r.flat); s.offset = r.now * 1000 - Date.now(); s.tz = r.tz || s.tz; render(); }
 }
 
@@ -202,6 +221,7 @@ async function start() {
   s.building = me.building || s.building;
   if (!me.ok) { showSignIn(s.building); return; }
   s.me = me;
+  checkBuild(me.app);
   s.tz = me.tz || s.tz;
   s.offset = (me.now || Date.now() / 1000) * 1000 - Date.now();
   $('signin').hidden = true;
@@ -315,7 +335,7 @@ function nudgeHeat(dir) {
   render();
 }
 
-async function tapBoost() {
+async function tapBoost(minutes) {
   const v = s.flat.ventilation;
   if (!v) return;
   if (!v.online) { toast("The ventilation isn't responding right now."); return; }
@@ -323,7 +343,7 @@ async function tapBoost() {
   if (v.purge_until && v.mode === 'purge') { toast('Building management are clearing the air for a few minutes. Boost works again after.'); return; }
   s.boost = true;
   render();
-  await send(v.boost_until || v.shower ? 'ventilation.cancel_boost' : 'ventilation.boost');
+  await send(v.boost_until || v.shower ? 'ventilation.cancel_boost' : 'ventilation.boost', v.boost_until || v.shower ? {} : { minutes: Number(minutes) || v.boost_minutes });
   s.boost = false;
   await refresh();
 }
@@ -394,7 +414,7 @@ async function sendReport() {
 
 async function loadReports() {
   const r = await api('GET', '/api/reports');
-  if (r.ok) { s.reports = r.reports; if (tab() === 'report') render(); }
+  if (r.ok) { s.reports = r.reports; if (tab() === 'building') render(); }
 }
 
 document.addEventListener('click', async (e) => {
@@ -420,21 +440,80 @@ document.addEventListener('click', async (e) => {
   else if (a === 'all-off') { s.allOff = true; render(); await send('lights.all', { on: false }); s.allOff = false; await refresh(); }
   else if (a === 'warmer') nudgeHeat(1);
   else if (a === 'cooler') nudgeHeat(-1);
-  else if (a === 'boost') tapBoost();
+  else if (a === 'boost') tapBoost(el.dataset.m);
+  else if (a === 'boost-for') { s.boostFor = Number(el.dataset.m); render(); }
+  else if (a === 'towel-on' || a === 'towel-off' || a === 'towel-more') {
+    s.towel = a !== 'towel-off';
+    render();
+    await send(a === 'towel-on' ? 'towel_rail.on' : a === 'towel-off' ? 'towel_rail.off' : 'towel_rail.more');
+    s.towel = null;
+    await refresh();
+  } else if (a === 'towel-warmer' || a === 'towel-cooler') {
+    const tr = s.flat.towel_rail;
+    const next = clampT((s.towelTemp != null ? s.towelTemp : tr.temperature) + (a === 'towel-warmer' ? 1 : -1), 30, tr.max_temperature || 60);
+    s.towelTemp = next;
+    render();
+    clearTimeout(s.towelTimer);
+    s.towelTimer = setTimeout(async () => { await send('towel_rail.temperature', { temperature: next }); s.towelTemp = null; await refresh(); }, HEAT_WAIT_MS);
+  } else if (a === 'sched-on') {
+    const kind = el.dataset.kind;
+    const cur = kind === 'heating' ? s.flat.heating.schedule : s.flat.towel_rail.schedule;
+    if (!cur) return;
+    const r = await send('schedule.set', { [kind]: { ...cur, on: !cur.on } });
+    if (r.ok) toast(cur.on ? t('Schedule off.') : t('Schedule on.'));
+    await refresh();
+  } else if (a === 'away-start') {
+    s.awayBack = ($('away-back') || {}).value || '';
+    const r = await send('away.start', { back: s.awayBack });
+    if (r.ok) toast("You're away: the building looks after your flat.");
+    await refresh();
+  } else if (a === 'away-end') { await send('away.end'); await refresh(); }
+  else if (a.startsWith('ed-')) editClick(a, el);
+  else if (a === 'tour-next') { s.tour += 1; if (s.tour >= tourSteps().length) endTour(); else render(true); }
+  else if (a === 'tour-skip') endTour();
+  else if (a === 'tour-again') { s.tourAgain = true; s.tourDone = false; s.tour = null; location.hash = '#/home'; render(true); }
   else if (a === 'use-days') { s.useDays = Number(el.dataset.days); s.use = null; render(); }
-  else if (a === 'msg-read') { location.hash = '#/messages'; }
+  else if (a === 'msg-read') { location.hash = '#/building'; }
 });
-document.addEventListener('change', (e) => {
+document.addEventListener('change', async (e) => {
+  // A dimmer let go: the light to that brightness
+  if (e.target.dataset.dim != null) {
+    const c = Number(e.target.dataset.dim);
+    const pct = Number(e.target.value);
+    s.dim.set(c, pct);
+    s.sliding = false;
+    await send('lights.set', { circuit: c, on: true, brightness: pct });
+    s.dim.delete(c);
+    await refresh();
+    return;
+  }
+  // A time or length in the schedule being changed
+  if (e.target.dataset.ed && s.edit) {
+    const [i, key] = e.target.dataset.ed.split(':');
+    const list = s.edit.kind === 'heating' ? s.edit.periods : s.edit.slots;
+    if (list[Number(i)]) list[Number(i)][key] = key === 'minutes' ? Number(e.target.value) : e.target.value;
+    return;
+  }
   if (e.target.id === 'photo-input') { const box = $('report-text'); if (box) s.draft.text = box.value; addPhotos([...e.target.files]); e.target.value = ''; }
 });
-document.addEventListener('input', (e) => { if (e.target.id === 'report-text') s.draft.text = e.target.value; });
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'report-text') s.draft.text = e.target.value;
+  if (e.target.dataset.dim != null) s.sliding = true;  // no redraw under a finger on a dimmer
+});
 
 // --- drawing -----------------------------------------------------------------------
-function tab() { return (location.hash.replace(/^#\//, '') || 'home').split('/')[0]; }
+// The screen's four pages (the owner, 23 December 2026: docs/ui-kit/student-app.html), the schedule
+// editors (#/schedule/heating, #/schedule/towel), and the old addresses alerts on phones still use
+const OLD = { use: 'energy', messages: 'building', report: 'building' };
+function tab() { const t0 = (location.hash.replace(/^#\//, '') || 'home').split('/')[0]; return OLD[t0] || t0; }
+function sub() { return (location.hash.replace(/^#\//, '').split('/')[1]) || ''; }
 function messages() { return (s.flat && s.flat.messages) || []; }
 function unread() { return messages().filter((m) => !s.seen.has(m.id)).length; }
 // Bars' widths can't be written in the page (its Content-Security-Policy allows no inline styles)
-function widths() { for (const el of document.querySelectorAll('[data-w]')) el.style.width = `${el.dataset.w}%`; }
+function widths() {
+  for (const el of document.querySelectorAll('[data-w]')) el.style.width = `${el.dataset.w}%`;
+  for (const el of document.querySelectorAll('[data-l]')) el.style.left = `${el.dataset.l}%`;
+}
 
 function render(force = false) {
   if (!s.me) return;
@@ -451,13 +530,17 @@ function render(force = false) {
   $('env').innerHTML = `<div class="top__temp">${env.temperature == null ? '' : esc(deg(env.temperature))}</div><div class="top__sub">${env.humidity == null ? '' : esc(t('Humidity {pct}%', { pct: Math.round(env.humidity) }))}</div>`;
   const keep = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.act;
   const typing = document.activeElement && document.activeElement.id === 'report-text';
-  if (typing && tb === 'report' && !force) return;  // live updates never redraw under someone's typing
+  if (typing && tb === 'building' && !force) return;  // live updates never redraw under someone's typing
+  // …nor under someone changing a schedule, or sliding a dimmer
+  if (!force && (tb === 'schedule' || s.sliding)) return;
   // Maintenance mode: the app's controls are paused for the work (the owner, 22 December 2026); its
   // language and display can still be changed
   const paused = Boolean(s.flat && s.flat.manual) && tb !== 'settings';
-  document.querySelector('.tabs').hidden = paused;
+  document.querySelector('.tabs').hidden = paused || tb === 'schedule';
   if (paused) pausedPage();
-  else if (tb === 'use') usePage(); else if (tb === 'messages') messagesPage(); else if (tb === 'report') reportPage(); else if (tb === 'settings') settingsPage(); else homePage();
+  else if (tb === 'energy') usePage(); else if (tb === 'building') buildingPage(); else if (tb === 'comfort') comfortPage();
+  else if (tb === 'schedule') scheduleEditor(sub()); else if (tb === 'settings') settingsPage(); else homePage();
+  maybeTour();
   widths();
   if (typing && $('report-text')) { const box = $('report-text'); box.focus({ preventScroll: true }); box.setSelectionRange(box.value.length, box.value.length); }
   if (keep) { const el = document.querySelector(`[data-act="${keep}"]`); if (el) el.focus({ preventScroll: true }); }
@@ -491,63 +574,303 @@ function homePage() {
     const more = newest.length > 1 ? ` <strong>${esc(t('+{n} more', { n: newest.length - 1 }))}</strong>` : '';
     banners.push(`<button type="button" class="banner banner--message" data-act="msg-read" aria-label="${esc(t('{n} new messages from your building', { n: newest.length }))}: ${esc(newest[0].text)}">${ICONS.message}<span><strong>${newest[0].level === 'important' ? esc(t('Important')) + ': ' : ''}</strong>${esc(newest[0].text.length > 140 ? `${newest[0].text.slice(0, 137)}…` : newest[0].text)}${more}</span></button>`);
   }
-  const lights = f.lights.map((l) => {
+  // Only what this flat's devices can do: a part it hasn't got is left out (every building differs)
+  const cards = [alertsCard()];
+  if ((f.lights || []).length) cards.push(lightsCard(f));
+  if (f.heating) cards.push(heatingCard(f.heating));
+  const small = [f.ventilation ? airCard(f.ventilation) : '', f.towel_rail ? towelCard(f.towel_rail) : ''].filter(Boolean);
+  if (small.length) cards.push(`<div class="pair${small.length === 1 ? ' pair--one' : ''}">${small.join('')}</div>`);
+  if (cards.length === 1) cards.push(`<section class="card"><p class="card__status">${esc(t("There's nothing in your flat to control from here yet."))}</p></section>`);
+  $('page').innerHTML = `${banners.join('')}${cards.join('')}`;
+}
+
+// Lights: a tap switches one; a light that dims has a slider under it (the owner, 23 December 2026)
+function lightsCard(f) {
+  const tiles = f.lights.map((l) => {
     const p = s.lights.has(l.circuit);
     const on = p ? s.lights.get(l.circuit) : l.on;
     const offline = l.on === null && !p;
-    const state = offline ? t('Not responding') : p ? (on ? t('Turning on…') : t('Turning off…')) : on ? t('On') : t('Off');
-    return `<button type="button" class="tile${on && !offline ? ' is-on' : ''}${offline ? ' is-offline' : ''}${p ? ' is-pending' : ''}" data-act="light" data-circuit="${l.circuit}" aria-pressed="${on ? 'true' : 'false'}" aria-label="${esc(l.name)}, ${esc(state.replace('…', ''))}">${ICONS.light}<span class="tile__name">${esc(l.name)}</span><span class="tile__state">${esc(state)}</span></button>`;
+    const pct = l.dims && on ? (s.dim.has(l.circuit) ? s.dim.get(l.circuit) : l.brightness || 100) : null;
+    const state = offline ? t('Not responding') : p ? (on ? t('Turning on…') : t('Turning off…')) : on ? (pct != null ? t('On · {pct}%', { pct }) : t('On')) : t('Off');
+    const tile = `<button type="button" class="tile${on && !offline ? ' is-on' : ''}${offline ? ' is-offline' : ''}${p ? ' is-pending' : ''}" data-act="light" data-circuit="${l.circuit}" aria-pressed="${on ? 'true' : 'false'}" aria-label="${esc(l.name)}, ${esc(state.replace('…', ''))}">${ICONS.light}<span class="tile__name">${esc(l.name)}</span><span class="tile__state">${esc(state)}</span></button>`;
+    if (!l.dims || offline) return tile;
+    return `<div class="dimmable${on ? ' is-on' : ''}">${tile}<label class="dimmer"><span class="visually-hidden">${esc(t('How bright: {name}', { name: l.name }))}</span>
+      <input type="range" min="1" max="100" step="1" value="${pct ?? 100}" data-dim="${l.circuit}" aria-label="${esc(t('How bright: {name}', { name: l.name }))}"></label></div>`;
   }).join('');
-  // Only what this flat's devices can do: a part it hasn't got is left out (every building differs)
-  const cards = [alertsCard()];
-  if ((f.lights || []).length) {
-    cards.push(`<section class="card" aria-labelledby="h-lights"><h2 id="h-lights">${esc(t('Lights'))}</h2><div class="tiles">${lights}</div>
-      ${f.lights.length > 1 ? `<button type="button" class="button button--wide${s.allOff ? ' is-pending' : ''}" data-act="all-off">${esc(t('All lights off'))}</button>` : ''}</section>`);
-  }
-  const h = f.heating;
+  return `<section class="card" aria-labelledby="h-lights"><div class="card__head"><h2 id="h-lights">${esc(t('Lights'))}</h2>
+      ${f.lights.length > 1 ? `<button type="button" class="link${s.allOff ? ' is-pending' : ''}" data-act="all-off">${esc(t('All off'))}</button>` : ''}</div><div class="tiles">${tiles}</div></section>`;
+}
+
+// Heating: half degrees, how it's doing, and what the schedule does next
+function heatingCard(h) {
+  const target = s.heat ? s.heat.target : h.target;
+  const locked = (h.override && h.override.target != null) || !h.online;
+  let hs;
+  if (!h.online) hs = t("The heating isn't responding");
+  else if (h.override && h.override.target != null) hs = t('Set by building management');
+  else if (s.heat) hs = s.heat.sending ? t('Setting…') : t('Set to {deg}', { deg: deg(target) });
+  else if (h.current != null) hs = h.heating ? t('Now {deg} · warming up', { deg: deg(h.current) }) : t('Now {deg}', { deg: deg(h.current) });
+  else hs = '';
+  const next = h.next && !locked ? `<a class="next" href="#/schedule/heating">${ICONS.clock}<span>${esc(t('On your schedule: {deg} at {time}', { deg: deg(h.next.target), time: timeText(h.next.at) }))}</span><b>${esc(t('Change'))}</b></a>` : '';
+  return `<section class="card" aria-labelledby="h-heat"><h2 id="h-heat">${esc(t('Heating'))}</h2>
+    <div class="heat"><button type="button" class="round" data-act="cooler" aria-label="${esc(t('Lower the heating'))}" aria-disabled="${locked}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+      <output class="heat__target${s.heat ? ' is-pending' : ''}" aria-live="polite" aria-label="${esc(t('Heating set to {deg}', { deg: deg(target) }))}">${esc(deg(target))}</output>
+      <button type="button" class="round" data-act="warmer" aria-label="${esc(t('Raise the heating'))}" aria-disabled="${locked}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
+    <p class="card__status">${esc(hs)}</p>${next}</section>`;
+}
+
+// Fresh air: Boost, for how long (the building's longest at most)
+function airCard(v) {
+  const left = v.boost_until ? Math.max(1, Math.ceil((v.boost_until * 1000 - now().getTime()) / 60000)) : 0;
+  const purging = Boolean(v.purge_until) && v.mode === 'purge';
+  const mode = !v.online ? t('Not responding') : v.override ? t('{mode} · set by building management', { mode: t(MODE_NAMES[v.mode] || 'Set') })
+    : purging ? t('Clearing the air · building management') : left ? t('Boosting · {n} min left', { n: left }) : v.shower ? t('Boosting after a shower') : t(MODE_NAMES[v.mode] || '–');
+  const lengths = [15, 30, 60].filter((m) => m <= (v.boost_max || 60));
+  const pick = lengths.includes(s.boostFor) ? s.boostFor : (lengths.includes(v.boost_minutes) ? v.boost_minutes : lengths[lengths.length - 1]);
+  const off = !v.online || !!v.override || purging;
+  const chips = left || v.shower || off ? '' : `<div class="minis" role="group" aria-label="${esc(t('How long'))}">${lengths.map((m) => `<button type="button" class="mini${m === pick ? ' is-on' : ''}" data-act="boost-for" data-m="${m}" aria-pressed="${m === pick}">${esc(t('{n} min', { n: m }))}</button>`).join('')}</div>`;
+  return `<section class="card card--small" aria-labelledby="h-air"><h2 id="h-air">${esc(t('Fresh air'))}</h2>
+    <p class="small__state">${esc(mode)}</p>
+    <button type="button" class="button button--gold button--wide${left ? ' is-active' : ''}${s.boost ? ' is-pending' : ''}" data-act="boost" data-m="${pick}" aria-disabled="${off}">${esc(left || v.shower ? t('Stop the boost') : t('Boost for {m} min', { m: pick }))}</button>${chips}</section>`;
+}
+
+// The towel rail: on for a while, more time, off, and how warm (never above the building's highest)
+function towelCard(tr) {
+  const on = s.towel != null ? s.towel : tr.on;
+  const until = tr.until && on ? t('Goes off by itself at {time}', { time: timeText(tr.until) }) : '';
+  const temp = s.towelTemp != null ? s.towelTemp : tr.temperature;
+  return `<section class="card card--small" aria-labelledby="h-towel"><h2 id="h-towel">${esc(t('Towel rail'))}</h2>
+    <p class="small__state">${esc(tr.online === false ? t('Not responding') : on ? t('On · {deg}', { deg: deg(temp) }) : t('Off'))}</p>
+    ${on ? `<button type="button" class="button button--wide" data-act="towel-off">${esc(t('Turn off'))}</button>
+      <button type="button" class="link link--centre" data-act="towel-more">${esc(t('+{n} min', { n: tr.more || 30 }))}</button>`
+    : `<button type="button" class="button button--gold button--wide" data-act="towel-on">${esc(t('On for {n} min', { n: tr.minutes || 60 }))}</button>`}
+    <div class="stepper" role="group" aria-label="${esc(t('Towel rail temperature'))}"><button type="button" data-act="towel-cooler" aria-label="${esc(t('Cooler'))}">−</button><b>${esc(deg(temp))}</b><button type="button" data-act="towel-warmer" aria-label="${esc(t('Warmer'))}">+</button></div>
+    ${until ? `<p class="small__note">${esc(until)}</p>` : ''}</section>`;
+}
+
+// Monday is 0, as the floor counts them; the names in the flat's own language
+function dayName(d, style = 'short') { return fmt(new Date(Date.UTC(2024, 0, 1 + d, 12)), { weekday: style, timeZone: 'UTC' }); }
+function hm(text) { const [h, m] = String(text).split(':').map(Number); return h * 60 + m; }
+function clockText(text) { const m = hm(text); return timeText(Date.UTC(2024, 0, 1, Math.floor(m / 60), m % 60) / 1000 - 0); }
+function weekBars(rows) {
+  return `<div class="week">${[0, 1, 2, 3, 4, 5, 6].map((d) => `<div class="week__d"><span>${esc(dayName(d))}</span><i class="week__bar">${rows(d).map(([a, b]) => `<b data-l="${(a / 1440 * 100).toFixed(2)}" data-w="${((b - a) / 1440 * 100).toFixed(2)}"></b>`).join('')}</i></div>`).join('')}
+    <div class="week__axis"><span></span><span>${esc(clockText('00:00'))}</span><span>${esc(clockText('12:00'))}</span><span>${esc(clockText('23:59'))}</span></div></div>`;
+}
+function heatSummary(h) {
+  if (!h || !h.periods) return t('Not set up yet');
+  const first = h.periods[0];
+  const head = first ? t('{deg} from {from} to {to}', { deg: deg(first.target), from: clockText(first.from), to: clockText(first.to) }) + (h.periods.length > 1 ? ` +${h.periods.length - 1}` : '') : '';
+  return [head, t('Otherwise {rest}', { rest: deg(h.rest) })].filter(Boolean).join(' · ');
+}
+
+function comfortPage() {
+  const f = s.flat;
+  if (!f) { homePage(); return; }
+  const h = f.heating, tr = f.towel_rail;
+  const rows = [];
   if (h) {
-    const target = s.heat ? s.heat.target : h.target;
-    const locked = (h.override && h.override.target != null) || !h.online;
-    let hs;
-    if (!h.online) hs = t("The heating isn't responding");
-    else if (h.override && h.override.target != null) hs = t('Set by building management');
-    else if (s.heat) hs = s.heat.sending ? t('Setting…') : t('Set to {deg}', { deg: deg(target) });
-    else if (h.current != null) hs = h.heating ? t('Now {deg} · warming up', { deg: deg(h.current) }) : t('Now {deg}', { deg: deg(h.current) });
-    else hs = '';
-    cards.push(`<section class="card" aria-labelledby="h-heat"><h2 id="h-heat">${esc(t('Heating'))}</h2>
-      <div class="heat"><button type="button" class="round" data-act="cooler" aria-label="${esc(t('Lower the heating'))}" aria-disabled="${locked}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
-        <output class="heat__target${s.heat ? ' is-pending' : ''}" aria-live="polite" aria-label="${esc(t('Heating set to {deg}', { deg: deg(target) }))}">${esc(deg(target))}</output>
-        <button type="button" class="round" data-act="warmer" aria-label="${esc(t('Raise the heating'))}" aria-disabled="${locked}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
-      <p class="card__status">${esc(hs)}</p></section>`);
+    const hs = h.schedule;
+    rows.push(`<div class="sched"><span class="ic">${ICONS.heat}</span><a class="sched__text" href="#/schedule/heating"><b>${esc(t('Heating'))}</b><small>${esc(hs ? heatSummary(hs) : t('Not set up yet'))}</small></a>
+      ${hs ? toggle('sched-on', hs.on, t('Heating schedule'), '', ' data-kind="heating" data-quiet="1"') : `<a class="pill pill--gold" href="#/schedule/heating">${esc(t('Set it up'))}</a>`}</div>`);
+    if (hs && hs.on) rows.push(weekBars((d) => hs.periods.filter((p) => p.days.includes(d)).map((p) => [hm(p.from), hm(p.to)])));
   }
-  const v = f.ventilation;
-  if (v) {
-    const left = v.boost_until ? Math.max(1, Math.ceil((v.boost_until * 1000 - now().getTime()) / 60000)) : 0;
-    const purging = Boolean(v.purge_until) && v.mode === 'purge';
-    const mode = !v.online ? t('Not responding') : v.override ? t('{mode} · set by building management', { mode: t(MODE_NAMES[v.mode] || 'Set') })
-      : purging ? t('Clearing the air · building management') : left ? t('Boosting · {n} min left', { n: left }) : v.shower ? t('Boosting after a shower') : t(MODE_NAMES[v.mode] || '–');
-    const label = left || v.shower ? t('Stop boost') : t('Boost for {m} min', { m: v.boost_minutes || 30 });
-    cards.push(`<section class="card" aria-labelledby="h-air"><h2 id="h-air">${esc(t('Ventilation'))}</h2>
-      <div class="row"><span class="row__value">${esc(mode)}</span></div>
-      <button type="button" class="button button--gold button--wide${left ? ' is-active' : ''}${s.boost ? ' is-pending' : ''}" data-act="boost" aria-disabled="${!v.online || !!v.override || purging}">${esc(label)}</button></section>`);
+  if (tr) {
+    const ts = tr.schedule;
+    const first = ts && ts.slots[0];
+    const said = first ? t('{time} for {n} min at {deg}', { time: clockText(first.at), n: first.minutes, deg: deg(first.temperature) }) + (ts.slots.length > 1 ? ` +${ts.slots.length - 1}` : '') : t('Not set up yet');
+    rows.push(`<div class="sched"><span class="ic">${ICONS.towel}</span><a class="sched__text" href="#/schedule/towel"><b>${esc(t('Towel rail'))}</b><small>${esc(said)}</small></a>
+      ${ts ? toggle('sched-on', ts.on, t('Towel rail schedule'), '', ' data-kind="towel" data-quiet="1"') : `<a class="pill pill--gold" href="#/schedule/towel">${esc(t('Set it up'))}</a>`}</div>`);
   }
-  const w = f.water;
-  if (w && w.valve != null) {
-    const water = w.latched || w.leak ? t("Off: water was found under your shower. Building management will turn it back on once it's safe.")
-      : w.valve === 'closed' ? t('Off: building management have turned it off.') : w.valve === 'open' ? t('On') : t('Not known right now');
-    cards.push(`<section class="card" aria-labelledby="h-water"><h2 id="h-water">${esc(t('Water'))}</h2><p>${esc(water)}</p></section>`);
-  }
+  const cards = [];
+  if (rows.length) cards.push(`<section class="card" aria-labelledby="h-sched"><h2 id="h-sched">${esc(t('Your schedules'))}</h2>${rows.join('')}</section>`);
   const env = f.environment || {};
   const facts = [['temperature', 'Temperature', (x) => deg(x)], ['humidity', 'Humidity', (x) => `${Math.round(x)}%`], ['co2', 'CO₂', (x) => `${Math.round(x)}`]]
     .filter(([k]) => k in env).map(([k, label, f2]) => `<div class="fact"><span>${esc(t(label))}</span><strong>${env[k] == null ? '–' : esc(f2(env[k]))}</strong></div>`);
   if (facts.length) {
-    cards.push(`<section class="card" aria-labelledby="h-air2"><h2 id="h-air2">${esc(t('Your air'))}</h2><div class="facts">${facts.join('')}</div>
-      ${env.co2 != null && env.co2 > 1500 ? `<p class="card__status">${esc(v ? t('The air is stuffy: open a window or boost the ventilation for a while.') : t('The air is stuffy: open a window for a while.'))}</p>` : ''}</section>`);
+    cards.push(`<section class="card" aria-labelledby="h-room"><h2 id="h-room">${esc(t('Your room'))}</h2><div class="facts">${facts.join('')}</div>
+      ${env.co2 != null && env.co2 > 1500 ? `<p class="card__status">${esc(f.ventilation ? t('The air is stuffy: open a window or boost the ventilation for a while.') : t('The air is stuffy: open a window for a while.'))}</p>` : ''}</section>`);
   }
-  if (cards.length === 1) cards.push(`<section class="card"><p class="card__status">${esc(t("There's nothing in your flat to control from here yet."))}</p></section>`);
-  $('page').innerHTML = `${banners.join('')}${cards.join('')}
-    <section class="card"><p class="card__status">${esc(t('Your access ends with your tenancy, on {day}.', { day: dayText(s.me.ends) }))}</p>
-      <button type="button" class="button button--wide" data-act="sign-out">${esc(t('Sign out of this phone'))}</button></section>`;
+  // Going away: the building keeps the flat warm enough and dry, and warm again for the day back
+  if (f.away) {
+    cards.push(`<section class="card" aria-labelledby="h-away"><h2 id="h-away">${esc(t('Going away?'))}</h2><p class="card__status">${esc(t('Back on {day}', { day: dayText(f.away.back) }))}</p>
+      <button type="button" class="button button--gold button--wide" data-act="away-end">${esc(t("I'm back"))}</button></section>`);
+  } else {
+    const tomorrow = new Date(now().getTime() + 2 * 86400000).toISOString().slice(0, 10);
+    cards.push(`<section class="card" aria-labelledby="h-away"><h2 id="h-away">${esc(t('Going away?'))}</h2>
+      <p class="note">${esc(t("The building looks after your flat while you're gone, warm again for when you're back"))}</p>
+      <label class="field"><span>${esc(t('When are you back?'))}</span><input type="date" id="away-back" value="${esc(s.awayBack || tomorrow)}"></label>
+      <button type="button" class="button button--wide" data-act="away-start">${esc(t('Start going away'))}</button></section>`);
+  }
+  $('page').innerHTML = cards.join('') || `<div class="card"><p class="card__status">${esc(t("There's nothing in your flat to control from here yet."))}</p></div>`;
+}
+
+function buildingPage() {
+  if (!s.reports) loadReports();
+  const f = s.flat || {};
+  const list = messages();
+  const msgs = list.length ? `<ul class="msgs">${list.map((m) => `<li class="msg${m.level === 'important' ? ' is-important' : ''}">
+      <span class="msg__kind">${esc(m.level === 'important' ? t('Important') : t('From your building'))}</span>
+      <p class="msg__text">${esc(m.text)}</p><span class="msg__when">${esc(t('Sent {when}', { when: whenText(m.from) }))}</span></li>`).join('')}</ul>`
+    : `<p class="empty">${esc(t('No messages from your building right now.'))}</p>`;
+  let changed = false;
+  for (const m of list) if (!s.seen.has(m.id)) { s.seen.add(m.id); changed = true; }
+  if (changed) {
+    const live = new Set(list.map((m) => m.id));
+    try { localStorage.setItem(SEEN_STORE, JSON.stringify([...s.seen].filter((x) => live.has(x)))); } catch { /* this visit only */ }
+    $('msg-dot').hidden = true;
+  }
+  const w = f.water;
+  const water = w && w.valve != null ? `<section class="card" aria-labelledby="h-water"><h2 id="h-water">${esc(t('Water'))}</h2><p>${esc(w.latched || w.leak ? t("Off: water was found under your shower. Building management will turn it back on once it's safe.")
+    : w.valve === 'closed' ? t('Off: building management have turned it off.') : w.valve === 'open' ? t('On') : t('Not known right now'))}</p></section>` : '';
+  $('page').innerHTML = `<section class="card" aria-labelledby="h-msgs"><h2 id="h-msgs">${esc(t('Messages from building management'))}</h2>${msgs}</section>${water}${reportHtml()}`;
+}
+
+// --- the schedule editors (docs/ui-kit/student-app.html) --------------------------------------
+function clampT(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+function startEdit(kind) {
+  const f = s.flat;
+  if (kind === 'heating') {
+    const h = f.heating;
+    const warm = clampT(21, h.min, h.max);
+    s.edit = { kind, ...(h.schedule ? JSON.parse(JSON.stringify(h.schedule)) : { on: true, rest: clampT(18, h.min, h.max), periods: [
+      { days: [0, 1, 2, 3, 4], from: '07:00', to: '09:00', target: warm }, { days: [0, 1, 2, 3, 4], from: '17:00', to: '23:00', target: warm },
+      { days: [5, 6], from: '09:00', to: '23:00', target: warm }] }) };
+  } else {
+    const tr = f.towel_rail;
+    s.edit = { kind, ...(tr.schedule ? JSON.parse(JSON.stringify(tr.schedule)) : { on: true, slots: [{ days: [0, 1, 2, 3, 4, 5, 6], at: '07:00', minutes: 45, temperature: tr.temperature, on: true }] }) };
+  }
+}
+function dayChips(i, days) {
+  return `<div class="days" role="group" aria-label="${esc(t('Days'))}">${[0, 1, 2, 3, 4, 5, 6].map((d) => `<button type="button" class="day${days.includes(d) ? ' is-on' : ''}" data-act="ed-day" data-i="${i}" data-d="${d}" aria-pressed="${days.includes(d)}" aria-label="${esc(dayName(d, 'long'))}">${esc(dayName(d, 'narrow'))}</button>`).join('')}</div>`;
+}
+function scheduleEditor(kind) {
+  const f = s.flat;
+  if (!f || !['heating', 'towel'].includes(kind) || (kind === 'heating' ? !f.heating : !f.towel_rail)) { location.hash = '#/comfort'; return; }
+  if (!s.edit || s.edit.kind !== kind) startEdit(kind);
+  const e = s.edit;
+  const back = `<div class="ed-head"><a class="round round--small" href="#/comfort" aria-label="${esc(t('Back'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></a>
+    <h1>${esc(t(kind === 'heating' ? 'Heating schedule' : 'Towel rail schedule'))}</h1>${toggle('ed-on', e.on, t('On'), '')}</div>`;
+  let body;
+  if (kind === 'heating') {
+    const h = f.heating;
+    body = e.periods.map((p, i) => `<section class="card period"><div class="card__head"><h2>${esc(t('Warm time {n}', { n: i + 1 }))}</h2><button type="button" class="link link--red" data-act="ed-remove" data-i="${i}">${esc(t('Remove'))}</button></div>
+        ${dayChips(i, p.days)}
+        <div class="times"><label><span>${esc(t('From'))}</span><input type="time" value="${esc(p.from)}" data-ed="${i}:from"></label><label><span>${esc(t('To'))}</span><input type="time" value="${esc(p.to)}" data-ed="${i}:to"></label>
+        <div class="stepper" role="group" aria-label="${esc(t('Temperature'))}"><button type="button" data-act="ed-temp" data-i="${i}" data-dir="-1" aria-label="${esc(t('Cooler'))}">−</button><b>${esc(deg(p.target))}</b><button type="button" data-act="ed-temp" data-i="${i}" data-dir="1" aria-label="${esc(t('Warmer'))}">+</button></div></div></section>`).join('')
+      + (e.periods.length < 6 ? `<button type="button" class="add" data-act="ed-add">${esc(t('Add a warm time'))}</button>` : '')
+      + `<section class="card period"><div class="card__head"><h2>${esc(t('The rest of the day'))}</h2></div><p class="note">${esc(t('Cooler, to save energy'))}</p>
+        <div class="stepper" role="group" aria-label="${esc(t('The rest of the day'))}"><button type="button" data-act="ed-rest" data-dir="-1" aria-label="${esc(t('Cooler'))}">−</button><b>${esc(deg(e.rest))}</b><button type="button" data-act="ed-rest" data-dir="1" aria-label="${esc(t('Warmer'))}">+</button></div></section>
+      <p class="info">${esc(t('The building keeps heating between {lo} and {hi}. A change on the screen or here lasts until your next scheduled time.', { lo: deg(h.min), hi: deg(h.max) }))}</p>`;
+  } else {
+    const tr = f.towel_rail;
+    const lengths = [15, 30, 45, 60, 90, 120, 150, 180].filter((m) => m <= (tr.max_minutes || 180));
+    body = e.slots.map((sl, i) => `<section class="card period"><div class="card__head"><h2>${esc(t('Time {n}', { n: i + 1 }))}</h2>${toggle('ed-slot-on', sl.on !== false, t('On'), '', ` data-i="${i}"`)}</div>
+        ${dayChips(i, sl.days)}
+        <div class="times"><label><span>${esc(t('Starts at'))}</span><input type="time" value="${esc(sl.at)}" data-ed="${i}:at"></label>
+        <label><span>${esc(t('For'))}</span><select data-ed="${i}:minutes">${lengths.map((m) => `<option value="${m}"${m === sl.minutes ? ' selected' : ''}>${esc(t('{n} min', { n: m }))}</option>`).join('')}</select></label>
+        <div class="stepper" role="group" aria-label="${esc(t('Temperature'))}"><button type="button" data-act="ed-temp" data-i="${i}" data-dir="-1" aria-label="${esc(t('Cooler'))}">−</button><b>${esc(deg(sl.temperature))}</b><button type="button" data-act="ed-temp" data-i="${i}" data-dir="1" aria-label="${esc(t('Warmer'))}">+</button></div></div>
+        <button type="button" class="link link--red" data-act="ed-remove" data-i="${i}">${esc(t('Remove'))}</button></section>`).join('')
+      + (e.slots.length < 6 ? `<button type="button" class="add" data-act="ed-add">${esc(t('Add a time'))}</button>` : '')
+      + `<p class="info">${esc(t("At most {hours} hours at a time and {deg}, set by the building. Off while you're away or the flat is empty.", { hours: (tr.max_minutes || 180) / 60, deg: deg(tr.max_temperature || 60) }))}</p>`;
+  }
+  $('page').innerHTML = `${back}${body}<div class="ed-foot"><a class="button" href="#/comfort">${esc(t('Cancel'))}</a><button type="button" class="button button--gold${s.saving ? ' is-pending' : ''}" data-act="ed-save">${esc(t('Save'))}</button></div>`;
+}
+async function editClick(a, el) {
+  const e = s.edit;
+  if (!e) return;
+  const i = Number(el.dataset.i);
+  const list = e.kind === 'heating' ? e.periods : e.slots;
+  if (a === 'ed-on') e.on = !e.on;
+  else if (a === 'ed-slot-on') list[i].on = list[i].on === false;
+  else if (a === 'ed-day') { const d = Number(el.dataset.d); const days = list[i].days; list[i].days = days.includes(d) ? days.filter((x) => x !== d) : [...days, d].sort(); }
+  else if (a === 'ed-remove') list.splice(i, 1);
+  else if (a === 'ed-add') {
+    if (e.kind === 'heating') list.push({ days: [0, 1, 2, 3, 4], from: '12:00', to: '14:00', target: clampT(21, s.flat.heating.min, s.flat.heating.max) });
+    else list.push({ days: [0, 1, 2, 3, 4, 5, 6], at: '19:00', minutes: 30, temperature: s.flat.towel_rail.temperature, on: true });
+  } else if (a === 'ed-temp') {
+    const dir = Number(el.dataset.dir);
+    if (e.kind === 'heating') { const h = s.flat.heating; list[i].target = clampT(Math.round((list[i].target + dir * h.step) * 10) / 10, h.min, h.max); }
+    else list[i].temperature = clampT(list[i].temperature + dir, 30, s.flat.towel_rail.max_temperature || 60);
+  } else if (a === 'ed-rest') { const h = s.flat.heating; e.rest = clampT(Math.round((e.rest + Number(el.dataset.dir) * h.step) * 10) / 10, h.min, h.max); }
+  else if (a === 'ed-save') {
+    s.saving = true; render(true);
+    const { kind, ...data } = e;
+    const r = await send('schedule.set', { [kind]: data });
+    s.saving = false;
+    if (r.ok) { toast('Schedule saved.'); s.edit = null; location.hash = '#/comfort'; await refresh(); return; }
+  }
+  render(true);
+}
+
+// --- the first-time tour, once per tenancy (docs/ui-kit/student-tour.html) ----------------------
+function tourSteps() {
+  const f = s.flat || {};
+  const steps = [{ id: 'welcome' }];
+  if ((f.lights || []).length || f.heating) steps.push({ id: 'controls', tab: 'home', sel: '#h-lights, #h-heat', title: 'Lights and heating', text: "Tap a light to switch it; slide a dimmer to set how bright. Heating goes up and down in half degrees, within the building's range." });
+  if (f.heating || f.towel_rail) steps.push({ id: 'schedules', tab: 'comfort', sel: '#h-sched', title: 'Set it and forget it', text: 'Warm the flat for when you get up and get home, and have a warm towel ready in the morning. Your schedules run by themselves.' });
+  if (f.ventilation || f.towel_rail) steps.push({ id: 'air', tab: 'home', sel: '#h-air, #h-towel', title: 'Fresh air, the towel rail and going away', text: 'Boost the fresh air after a shower, warm the towel rail, and tell the building when you go away (Comfort).' });
+  steps.push({ id: 'pages', tab: 'home', sel: '.tabs', title: "Four pages, like your room's screen", text: 'Home for the controls, Comfort for schedules and going away, Energy for your use, Building for messages and reporting a problem. See this tour again from the globe.' });
+  return steps;
+}
+function maybeTour() {
+  const f = s.flat;
+  const urgent = f && (f.alerts || []).some((a) => a.level === 'red');
+  if (s.tour == null && f && f.occupied && !f.manual && (f.tour || s.tourAgain) && !s.tourDone && !urgent) s.tour = 0;
+  if (urgent && s.tour != null) { s.tour = null; drawTour(); return; }
+  drawTour();
+}
+function drawTour() {
+  for (const el of document.querySelectorAll('.tour-lift')) el.classList.remove('tour-lift');
+  const old = $('tour');
+  if (s.tour == null) { if (old) old.remove(); return; }
+  const steps = tourSteps();
+  const step = steps[s.tour];
+  if (!step) { endTour(); return; }
+  if (step.tab && tab() !== step.tab) { location.hash = `#/${step.tab}`; return; }
+  const box = old || Object.assign(document.createElement('div'), { id: 'tour' });
+  box.className = `tour${step.id === 'welcome' ? ' tour--welcome' : ''}`;
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', 'true');
+  const n = steps.length;
+  if (step.id === 'welcome') {
+    box.innerHTML = `<div class="tour__dim"></div><div class="tour__welcome"><img src="app/mark.svg" alt=""><h2 id="tour-title">${esc(t('Welcome to Flat {flat}', { flat: s.me.flat }))}</h2>
+      <p>${esc(t('Your flat on your phone. A quick look round takes under a minute.'))}</p>
+      <button type="button" class="button button--gold" data-act="tour-next">${esc(t('Show me round'))}</button><button type="button" class="link" data-act="tour-skip">${esc(t('Not now'))}</button></div>`;
+  } else {
+    const targets = [...document.querySelectorAll(step.sel)].map((el) => el.closest('.card, .tabs, .pair') || el);
+    for (const el of targets) el.classList.add('tour-lift');
+    const last = s.tour === n - 1;
+    box.innerHTML = `<div class="tour__dim"></div><div class="tour__tip"><span class="tour__step">${esc(t('Step {n} of {m}', { n: s.tour + 1, m: n }))}</span><h2 id="tour-title">${esc(t(step.title))}</h2><p>${esc(t(step.text))}</p>
+      <div class="tour__foot"><span class="tour__dots">${steps.map((_, k) => `<i class="${k === s.tour ? 'is-on' : ''}"></i>`).join('')}</span>${last ? '' : `<button type="button" class="link" data-act="tour-skip">${esc(t('Skip'))}</button>`}
+      <button type="button" class="button button--gold" data-act="tour-next">${esc(t(last ? 'Done' : 'Next'))}</button></div></div>`;
+    const tip = box.querySelector('.tour__tip');
+    if (targets.length) {
+      // The parts it's about, all in view, with the card in whichever space has room: below them, else above
+      const top = Math.min(...targets.map((el) => el.getBoundingClientRect().top)) + scrollY;
+      const bottom = Math.max(...targets.map((el) => el.getBoundingClientRect().bottom)) + scrollY;
+      const head = (document.querySelector('.top') || { offsetHeight: 0 }).offsetHeight;
+      const foot = targets.some((el) => el.matches('.tabs')) ? 0 : (document.querySelector('.tabs') || { offsetHeight: 0 }).offsetHeight;
+      const room = 250;
+      if (!targets.some((el) => el.matches('.tabs'))) {
+        if (bottom - top + room + head + foot + 30 <= innerHeight) scrollTo(0, Math.max(0, top - head - 12));
+        else scrollTo(0, Math.max(0, bottom - (innerHeight - foot - 12)));
+      }
+      const t2 = top - scrollY, b2 = bottom - scrollY;
+      const below = innerHeight - foot - b2 >= room;
+      tip.classList.toggle('is-above', !below);
+      tip.style.top = below ? `${Math.round(b2 + 14)}px` : '';
+      tip.style.bottom = below ? '' : `${Math.round(innerHeight - Math.max(t2, head + room) + 14)}px`;
+    }
+  }
+  box.setAttribute('aria-labelledby', 'tour-title');
+  if (!old) document.body.appendChild(box);
+}
+function endTour() {
+  s.tour = null;
+  s.tourDone = true;
+  s.tourAgain = false;
+  drawTour();
+  send('tour.done');
 }
 
 function opt(act, val, on, label, extra = '') {
@@ -580,15 +903,19 @@ function settingsPage() {
       ${pushRows}
       ${on ? `<button type="button" class="button button--wide${s.pushBusy ? ' is-pending' : ''}" data-act="push-off">${esc(t('Turn off alerts on this phone'))}</button>`
     : `<button type="button" class="button button--gold button--wide${s.pushBusy ? ' is-pending' : ''}" data-act="push-on"${ios ? ' aria-disabled="true"' : ''}>${esc(t('Turn on alerts'))}</button>`}
-      ${ios ? `<p class="note">${esc(t('On an iPhone, add this app to your Home Screen first (Share, then Add to Home Screen), then open it from there.'))}</p>` : ''}</section>`;
+      ${ios ? `<p class="note">${esc(t('On an iPhone, add this app to your Home Screen first (Share, then Add to Home Screen), then open it from there.'))}</p>` : ''}</section>
+    <section class="card" aria-labelledby="h-more"><h2 id="h-more">${esc(t('Your flat on your phone'))}</h2>
+      <button type="button" class="button button--wide" data-act="tour-again">${esc(t('Show me round again'))}</button>
+      <p class="card__status">${esc(t('Your access ends with your tenancy, on {day}.', { day: dayText(s.me.ends) }))}</p>
+      <button type="button" class="button button--wide" data-act="sign-out">${esc(t('Sign out of this phone'))}</button></section>
+    <p class="version" id="app-version" lang="en" dir="ltr">v${esc(PAGE_VERSION || '–')} · ${esc(PAGE_BUILD.slice(0, 6) || '–')}</p>`;
   for (const el of document.querySelectorAll('[data-act="pref"]')) {
     if (el.dataset.pref === 'alerts') { el.disabled = true; continue; }
     if (!on) el.setAttribute('aria-disabled', 'true');
   }
 }
 
-function reportPage() {
-  if (!s.reports) loadReports();
+function reportHtml() {
   const f = s.flat || {};
   const kinds = REPORTS.filter(([, , needs]) => !needs || (needs === 'lights' ? (f.lights || []).length : f[needs]));
   const chips = kinds.map(([what, name]) => `<button type="button" class="opt${s.draft.what === what ? ' is-on' : ''}" data-act="report-what" data-what="${what}" aria-pressed="${s.draft.what === what}">${esc(t(name))}</button>`).join('');
@@ -601,7 +928,7 @@ function reportPage() {
       r.stage === 'done' && r.closed ? t('done {day}', { day: fmt(new Date(r.closed * 1000), { day: 'numeric', month: 'long' }) }) : ''].filter(Boolean).join(' · ');
     return `<li class="rep"><b>${esc(t(r.title))}</b>${r.text ? `<p>${esc(r.text)}</p>` : ''}<small>${esc(sub)}</small><div class="steps" aria-label="${esc(t('How it\'s going'))}">${steps}</div></li>`;
   }).join('');
-  $('page').innerHTML = `
+  return `
     <section class="card" aria-labelledby="h-report"><h2 id="h-report">${esc(t('Report a problem'))}</h2>
       <div class="opts" role="group" aria-label="${esc(t("What it's about"))}">${chips}</div>
       <label class="field field--area"><span>${esc(t("What's happening (optional)"))}</span><textarea id="report-text" rows="3" maxlength="500">${esc(s.draft.text)}</textarea></label>
@@ -659,7 +986,7 @@ function bar(label, value, max, unit, cls = '') {
 function usePage() {
   if (!s.use) {
     $('page').innerHTML = `<div class="card"><p class="card__status">${esc(t('Working out your figures…'))}</p></div>`;
-    api('GET', `/api/usage?days=${s.useDays}`).then((r) => { if (tab() !== 'use') return; s.use = r; render(); });
+    api('GET', `/api/usage?days=${s.useDays}`).then((r) => { if (tab() !== 'energy') return; s.use = r; render(); });
     return;
   }
   const u = s.use;
@@ -705,23 +1032,8 @@ function usePage() {
     <p class="card__status">${esc(t(u.period === 'hour' ? "Each bar is an hour. The dashed line is the average flat in the building. Bills are worked out by the building's own contract; these are a guide." : "Each bar is a day. The dashed line is the average flat in the building. Bills are worked out by the building's own contract; these are a guide."))}</p>`;
 }
 
-function messagesPage() {
-  const list = messages();
-  $('page').innerHTML = list.length ? `<ul class="msgs">${list.map((m) => `<li class="msg${m.level === 'important' ? ' is-important' : ''}">
-      <span class="msg__kind">${esc(m.level === 'important' ? t('Important') : t('From your building'))}</span>
-      <p class="msg__text">${esc(m.text)}</p><span class="msg__when">${esc(t('Sent {when}', { when: whenText(m.from) }))}</span></li>`).join('')}</ul>`
-    : `<div class="card"><p class="empty">${esc(t('No messages from your building right now.'))}</p></div>`;
-  let changed = false;
-  for (const m of list) if (!s.seen.has(m.id)) { s.seen.add(m.id); changed = true; }
-  if (changed) {
-    const live = new Set(list.map((m) => m.id));
-    try { localStorage.setItem(SEEN_STORE, JSON.stringify([...s.seen].filter((x) => live.has(x)))); } catch { /* this visit only */ }
-    $('msg-dot').hidden = true;
-  }
-}
-
 for (const el of document.querySelectorAll('[data-icon]')) el.innerHTML = ICONS[el.dataset.icon] || '';
-window.addEventListener('hashchange', () => { if (tab() === 'use') s.use = null; if (tab() === 'report') loadReports(); render(); window.scrollTo(0, 0); });
+window.addEventListener('hashchange', () => { if (tab() === 'energy') s.use = null; if (tab() === 'building') loadReports(); if (tab() !== 'schedule') s.edit = null; render(true); window.scrollTo(0, 0); });
 setInterval(() => { if (s.me && tab() === 'home') render(); }, 30000);  // the boost's minutes left
 s.display = readDisplay();
 applyDisplay();

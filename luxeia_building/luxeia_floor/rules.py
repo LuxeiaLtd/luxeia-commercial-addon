@@ -71,6 +71,11 @@ def heating_why(rec: dict, settings: dict, fx: dict | None = None, now: float = 
             value, why = float(h["void"]), "the flat is empty and the policy “Set back the heating in an empty flat” is on"
         else:
             value, why = float(h["start"]), "the flat is empty, so it's kept at the temperature for a new tenancy"
+    elif fx.get("schedule_heating"):
+        # The tenant's own schedule (schedules.heating_now), within the building's limits
+        lo, hi = heating_limits(rec, settings)
+        value = min(max(float(fx["schedule_heating"][0]), lo), hi)
+        why = fx["schedule_heating"][1]
     else:
         lo, hi = heating_limits(rec, settings)
         value = min(max(float(rec.get("target", h["start"])), lo), hi)
@@ -113,6 +118,8 @@ def towel_why(rec: dict, settings: dict, now: float, fx: dict | None = None) -> 
         return "off", f"the tenant is away until {(rec.get('away') or {}).get('back')}"
     if float(rec.get("towel_until") or 0) > now:
         return "on", "a timer from the flat's screen is running"
+    if fx.get("schedule_towel"):
+        return "on", f"the tenant's towel rail schedule ({fx['schedule_towel']['at']})"
     if policy_on(settings, "towel_rail_timer"):
         return "off", "its timer has ended (the policy “Towel rails run on a timer from the flat's screen”)"
     return None, ""

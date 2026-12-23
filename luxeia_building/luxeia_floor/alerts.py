@@ -35,7 +35,7 @@ TEXT = {
                       "Water has been running for a while with nobody detected at home. Building management have been told."),
     "frost": ("red", "An empty flat is cold enough for pipes to freeze", "Check the radiator and that the window is shut.", ""),
     "lights_void": ("amber", "Lights left on in an empty flat", "Switch them off from the flat's page.", ""),
-    "welfare": ("amber", "No sign of anyone in an occupied flat for days", "Check the tenant is all right, or that they're away.", ""),
+    "welfare": ("amber", "No sign of anyone in a let flat for days", "Check the tenant is all right, or that they're away.", ""),
     "devices_offline": ("amber", "Devices aren't responding", "Check their power.", ""),
     "maintenance_overdue": ("amber", "Still in maintenance mode, past its planned end",
                             "If the work is done, end maintenance mode on the flat's page so the building takes over again. If not, extend it.", ""),

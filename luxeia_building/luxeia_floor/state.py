@@ -30,6 +30,15 @@ def _on(states: dict, eid: str) -> bool | None:
     return None if v in GONE else v == "on"
 
 
+def dims(states: dict, eid: str) -> bool:
+    """Whether a light can be dimmed (Home Assistant says it takes a brightness)."""
+    if not str(eid).startswith("light."):
+        return False
+    a = (states.get(eid) or {}).get("attributes") or {}
+    modes = a.get("supported_color_modes") or []
+    return any(m not in ("onoff", "unknown") for m in modes) if modes else a.get("brightness") is not None
+
+
 def available(states: dict, eid: str) -> bool:
     return bool(eid) and _st(states, eid).get("state") not in GONE
 
@@ -151,7 +160,9 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
         # from the room's reading, it's held at standby while the room is warm enough), for facilities
         heater_list = [{"entity": c, "name": (a.get("friendly_name") or "Heater"), "set": a.get("temperature"), "reads": a.get("current_temperature"),
                         "mode": _st(states, c).get("state"), "online": available(states, c),
-                        "by_room": rules.heater_by_room(a.get("current_temperature"), temp, settings)}
+                        "by_room": rules.heater_by_room(a.get("current_temperature"), temp, settings),
+                        # Turned off by facilities: who, when and why (docs/ui-kit/heaters-colour-by.html)
+                        "off_by": (rec.get("heaters_off") or {}).get(c)}
                        for c, a in zip(heaters, attrs)]
         heating_on = ("heating" in actions) if actions else None
         heating_online = any(available(states, c) for c in heaters)
@@ -171,9 +182,18 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
         # What it's set to, and the range it takes (facilities set it by hand in maintenance mode)
         "set": next((a["temperature"] for a in rail_attrs if a.get("temperature") is not None), None),
         "range": next(([a.get("min_temp"), a.get("max_temp")] for a in rail_attrs if a.get("max_temp") is not None), None),
-        "until": rec.get("towel_until") if float(rec.get("towel_until") or 0) > now else None,
+        "until": rec.get("towel_until") if float(rec.get("towel_until") or 0) > now else (((fx or {}).get("schedule_towel") or {}).get("until")),
         "minutes": int(tr.get("minutes", 60)), "more": int(tr.get("extend_minutes", 30)),
+        # The tenant's own choices (the phone app, docs/ui-kit/student-app.html): the temperature it heats to,
+        # the building's highest and longest, its schedule and the schedule's next start
+        "temperature": int(rec.get("towel_temp") or min(float(tr.get("temperature", 55)), float(tr.get("max_temperature", 60)))),
+        "max_temperature": int(float(tr.get("max_temperature", 60))), "max_minutes": int(tr.get("max_minutes", 180)),
+        "schedule": (rec.get("schedule") or {}).get("towel"),
+        "scheduled": bool((fx or {}).get("schedule_towel")) and not float(rec.get("towel_until") or 0) > now,
+        "next": ((fx or {}).get("schedule_next") or {}).get("towel"),
         "online": any(available(states, c) for c in rails),
+        "off_by": next(((rec.get("heaters_off") or {}).get(c) for c in rails if (rec.get("heaters_off") or {}).get(c)), None),
+        "entities": rails,
     }
     away = rec.get("away") if rules.away_on(rec, now) else None
     relays = [bool(_on(states, e)) for e in fe.ventilation]
@@ -194,11 +214,16 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
         "language": rec.get("language") or "en",
         "welcome": {"name": rec.get("welcome_name") or None} if rec.get("occupied") and rec.get("tenancy")
         and rec.get("welcomed") != rec.get("tenancy") else None,
+        # The phone app's first-time tour, once per tenancy (docs/ui-kit/student-tour.html)
+        "tour": bool(rec.get("occupied")) and rec.get("toured") != (rec.get("tenancy") or "-"),
         # Maintenance mode (docs/maintenance-mode.md) and the building's own policies that apply now
         "maintenance": rec.get("maintenance") or None,
         "policies": list((fx or {}).get("active") or []),
         "lights": [
             {"circuit": i, "name": flat.lights[i] if i < len(flat.lights) else f"Light {i + 1}", "on": _on(states, eid),
+             # A light that dims, and how bright it is (0 to 100), for the phone's dimmer
+             **({"dims": True, "brightness": round(float(((states.get(eid) or {}).get("attributes") or {}).get("brightness") or 0) / 2.55)}
+                if dims(states, eid) else {}),
              "power": _num(states, fe.light_power[i]) if i < len(fe.light_power) else None}
             for i, eid in enumerate(fe.lights)
         ],
@@ -211,6 +236,10 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
             "step": settings["heating"]["step"],
             "override": ov_h,
             "online": heating_online,
+            # The tenant's heating schedule, whether it sets the heating now, and its next change
+            "schedule": (rec.get("schedule") or {}).get("heating"),
+            "scheduled": bool((fx or {}).get("schedule_heating")),
+            "next": ((fx or {}).get("schedule_next") or {}).get("heating"),
             **({"heaters": heater_list} if heater_list else {}),
         },
         "towel_rail": towel,
@@ -228,6 +257,7 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
             "shower": bool(rec.get("shower_until", 0) > now and not rec.get("boost_until", 0) > now),
             # How long a boost lasts in this building (a setting), so the button says so
             "boost_minutes": int((settings.get("ventilation") or {}).get("boost_minutes") or 30),
+            "boost_max": int((settings.get("ventilation") or {}).get("boost_max_minutes") or 60),
             "purge_until": rec.get("purge_until") if rec.get("purge_until", 0) > now else None,
             "purge_minutes": int((settings.get("ventilation") or {}).get("purge_minutes") or 20),
             "override": ov_v,
@@ -278,7 +308,7 @@ def flat_state(flat: Flat, fe: FlatEntities, states: dict, rec: dict, settings: 
 
 
 TENANT_FIELDS = ("flat", "occupied", "lights", "heating", "towel_rail", "away", "ventilation", "water", "environment", "power",
-                 "alerts", "messages", "app", "language", "welcome", "prompts", "again")
+                 "alerts", "messages", "app", "language", "welcome", "prompts", "again", "tour")
 
 
 def tenant_view(state: dict) -> dict:
@@ -296,6 +326,8 @@ def tenant_view(state: dict) -> dict:
     out["environment"] = {k: v for k, v in (state.get("environment") or {}).items() if k not in ("presence", "sound")}
     if out.get("heating"):
         out["heating"] = {k: v for k, v in out["heating"].items() if k != "heaters"}
+    if out.get("towel_rail"):
+        out["towel_rail"] = {k: v for k, v in out["towel_rail"].items() if k not in ("entities", "off_by")}
     if out.get("ventilation"):
         out["ventilation"] = {k: v for k, v in out["ventilation"].items() if k != "relays"}
     return out

@@ -14,7 +14,7 @@ from luxeia_site import Flat
 from . import rules
 
 TENANT = {"lights.set", "lights.all", "heating.set", "ventilation.boost", "ventilation.cancel_boost",
-          "towel_rail.on", "towel_rail.more", "towel_rail.off",
+          "towel_rail.on", "towel_rail.more", "towel_rail.off", "towel_rail.temperature", "schedule.set", "tour.done",
           "away.start", "away.end", "away.controls", "away.resume", "report", "language.set", "welcome.done"}
 # The languages the flat's screen and the tenants' phone app speak (screen-app/i18n.js)
 LANGUAGES = {"en", "zh-Hans", "zh-Hant", "hi", "ur", "ar", "es", "fr", "de", "it", "pt"}
@@ -24,7 +24,7 @@ REPORTS = {"heating": "Heating", "water": "Water or a leak", "lights": "Lights",
 FACILITIES = TENANT | {"heating.override", "ventilation.override", "occupancy.set", "water.close", "water.reopen",
                        "screen.pair", "screen.stop", "maintenance.start", "maintenance.end",
                        "ventilation.purge", "ventilation.cancel_purge", "ventilation.bypass",
-                       "heater.set", "towel_rail.set"}
+                       "heater.set", "towel_rail.set", "heater.power"}
 ROLES = {"tenant": TENANT, "screen": TENANT, "facilities": FACILITIES}
 
 EMPTY = "This flat is empty."
@@ -62,6 +62,12 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
         c = body.get("circuit")
         if not isinstance(c, int) or isinstance(c, bool) or not 0 <= c < len(flat.lights):
             return {}, [], "That light isn't in this flat."
+        # Dimmed from the phone where the light can dim (1 to 100%); otherwise on or off
+        b = body.get("brightness")
+        if b is not None:
+            if not isinstance(b, (int, float)) or isinstance(b, bool) or not 1 <= b <= 100:
+                return {}, [], "Choose a brightness from 1 to 100%."
+            return {}, [("light", c, True, int(b))], ""
         return {}, [("light", c, bool(body.get("on")))], ""
 
     if command == "lights.all":
@@ -80,7 +86,8 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
         target = rules.round_step(target, settings["heating"]["step"])
         if not lo <= target <= hi:
             return {}, [], f"The heating can be set between {_fmt(lo)} and {_fmt(hi)}."
-        return {"target": target}, [], ""
+        # Kept until the flat's heating schedule next changes (schedules.heating_now)
+        return {"target": target, "target_at": now}, [], ""
 
     if command == "ventilation.boost":
         if tenant and not manual and rec.get("ventilation_override"):
@@ -105,6 +112,10 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
             return {}, [], "That language isn't available yet."
         return {"language": lang}, [], ""
 
+    if command == "tour.done":
+        # The phone app's tour, done or skipped: not shown again for this tenancy
+        return {"toured": rec.get("tenancy") or "-"}, [], ""
+
     if command == "welcome.done":
         # The move-in welcome on the screen, done or skipped: not shown again for this tenancy,
         # and the first name it greeted with forgotten
@@ -117,14 +128,62 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
             return {}, [], "You're away, so the towel rail is kept off. Tap Use the controls first."
         t = settings.get("towel_rails") or {}
         most = now + float(t.get("max_minutes", 180)) * 60
-        if command == "towel_rail.on":
+        if command == "towel_rail.on" and body.get("minutes") is not None:
+            # How long, from the phone (the building's longest at most)
+            try:
+                mins = float(body["minutes"])
+            except (TypeError, ValueError):
+                return {}, [], "Choose how long."
+            if not 5 <= mins <= float(t.get("max_minutes", 180)):
+                return {}, [], f"A towel rail runs for at most {float(t.get('max_minutes', 180)) / 60:g} hours at a time."
+            until = now + mins * 60
+        elif command == "towel_rail.on":
             until = now + float(t.get("minutes", 60)) * 60
         else:
             until = max(now, float(rec.get("towel_until") or 0)) + float(t.get("extend_minutes", 30)) * 60
         return {"towel_until": min(until, most)}, [("towel", True)], ""
 
     if command == "towel_rail.off":
-        return {"towel_until": 0}, [("towel", False)], ""
+        # Off until the schedule's next time, if it has one
+        return {"towel_until": 0, "towel_off_at": now}, [("towel", False)], ""
+
+    if command == "towel_rail.temperature":
+        # The tenant's own temperature for the rail, never above the building's highest
+        t = settings.get("towel_rails") or {}
+        most = float(t.get("max_temperature", 60))
+        try:
+            v = round(float(body.get("temperature")))
+        except (TypeError, ValueError):
+            return {}, [], "Choose a temperature."
+        if not 30 <= v <= most:
+            return {}, [], f"The towel rail can be set between 30° and {most:g}°."
+        return {"towel_temp": v}, [], ""
+
+    if command == "schedule.set":
+        # The flat's heating or towel rail schedule, from the phone (luxeia_floor/schedules.py)
+        from . import schedules
+
+        if not manual and not rec.get("occupied"):
+            return {}, [], EMPTY
+        sched = dict(rec.get("schedule") or {})
+        changes = {}
+        if "heating" in body:
+            lo, hi = rules.heating_limits(rec, settings)
+            h, err = schedules.clean_heating(body.get("heating"), lo, hi, float(settings["heating"]["step"]))
+            if err:
+                return {}, [], err
+            sched["heating"] = h
+            changes["target_at"] = 0  # the schedule applies from now, not after the next change
+        if "towel" in body:
+            t = settings.get("towel_rails") or {}
+            tw, err = schedules.clean_towel(body.get("towel"), int(t.get("max_minutes", 180)), float(t.get("max_temperature", 60)))
+            if err:
+                return {}, [], err
+            sched["towel"] = tw
+            changes["towel_off_at"] = 0
+        if not changes:
+            return {}, [], "Choose which schedule."
+        return {"schedule": sched, **changes}, [], ""
 
     if command == "away.start":
         if not rec.get("occupied"):
@@ -240,6 +299,24 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
 
     if command == "screen.stop":
         return {}, [("screen_stop",)], ""
+
+    if command == "heater.power":
+        # One heater or towel rail on or off, by facilities (the owner, 23 December 2026, mock-up approved:
+        # docs/ui-kit/heaters-colour-by.html). Off stays off whatever else would set it, until turned on
+        # again; outside maintenance mode it needs a reason, for the log
+        heater = str(body.get("heater") or "")
+        if not heater:
+            return {}, [], "Choose a heater."
+        on = bool(body.get("on"))
+        reason = str(body.get("reason") or "").strip()
+        if not on and not manual and not reason:
+            return {}, [], "Say why, for the log."
+        held = dict(rec.get("heaters_off") or {})
+        if on:
+            held.pop(heater, None)
+        else:
+            held[heater] = {"by": str(body.get("by") or ""), "at": now, "reason": reason[:200]}
+        return {"heaters_off": held}, [("heater_power", heater, on)], ""
 
     if command in ("heater.set", "towel_rail.set"):
         # One heater's (or the towel rail's) own temperature, by hand: in maintenance mode, where the

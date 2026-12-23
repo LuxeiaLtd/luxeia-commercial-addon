@@ -23,9 +23,9 @@ const ICONS = [[/electric|kwh|baseload|appliance|went on|use/i, 'bolt'], [/water
   [/heating|radiator/i, 'thermo'], [/floor/i, 'layers'], [/stands out|found/i, 'alert'], [/flat/i, 'home']];
 const iconFor = (title) => (ICONS.find(([re]) => re.test(title)) || [null, 'chart'])[1];
 
-const TABS = [
+export const REPORT_TABS = [
   ['overview', 'Overview'], ['energy', 'Electricity'], ['water', 'Water'], ['comfort', 'Comfort'],
-  ['occupancy', 'Heating and occupancy'], ['operations', 'Alerts and actions'],
+  ['occupancy', 'Heating and tenancy'], ['operations', 'Alerts and actions'],
 ];
 const PRESETS = [['yesterday', 'Yesterday'], ['7', 'Last 7 days'], ['30', 'Last 30 days'], ['month', 'This month'], ['lastmonth', 'Last month']];
 const LEVELS = { bad: ['Needs someone', 'finding--bad'], warn: ['Worth a look', 'finding--warn'], info: ['Note', 'finding--info'], good: ['Good', 'finding--good'] };
@@ -79,6 +79,9 @@ async function fetchReport(force = false) {
 // --- the page ----------------------------------------------------------------------
 export function reportsPage(ctx) {
   r.ctx = ctx;
+  // #/reports/<tab> opens that tab (the menu lists them beneath Reports)
+  const want = ctx.sub && ctx.sub();
+  if (want && REPORT_TABS.some(([k]) => k === want)) r.tab = want;
   ctx.setTitle('Reports');
   const today = ctx.today();
   if (!r.range) r.range = presetRange('7', today);
@@ -118,7 +121,7 @@ function draw() {
     </div>
     <p class="lede page-sub reports-range"><strong>${esc(rangeText(a, b))}</strong>${r.data ? ` · ${esc(ctx.buildingName())}${r.data.range.period === 'hour' ? ' · by the hour' : ''}` : ''}</p>
     <div class="tabs" role="tablist" aria-label="Report">
-      ${TABS.map(([k, label]) => `<button type="button" role="tab" id="tab-${k}" class="tab${r.tab === k ? ' is-on' : ''}" aria-selected="${r.tab === k}" aria-controls="report-body" data-act="report-tab" data-tab="${k}">${label}</button>`).join('')}
+      ${REPORT_TABS.map(([k, label]) => `<button type="button" role="tab" id="tab-${k}" class="tab${r.tab === k ? ' is-on' : ''}" aria-selected="${r.tab === k}" aria-controls="report-body" data-act="report-tab" data-tab="${k}">${label}</button>`).join('')}
     </div>`;
   let body;
   if (r.loading) body = '<div class="card empty" role="status"><strong>Working out the report…</strong>Every floor is adding up its figures. A long period can take a few seconds.</div>';
@@ -314,7 +317,7 @@ function overview(d, ctx) {
       ${tile('Water', litres(t.litres), change(t.water_change))}
       ${tile('Cost', money(t.cost_total), `${money(t.cost)} electricity · ${money(t.water_cost)} water`)}
       ${tile('Carbon', kg(t.carbon_total_kg), 'CO₂e, electricity and water')}
-      ${tile('Occupancy', pct(o.rate), `${nf(o.occupied_days)} of ${nf(o.flat_days)} flat-days let`)}
+      ${tile('Let', pct(o.rate), `${nf(o.occupied_days)} of ${nf(o.flat_days)} flat-days let`)}
       ${tile('Alerts', nf(ops.alerts), ops.acked ? `“I'm on it” in a median of ${mins(ops.ack_median_min)}` : 'none acknowledged', ops.red ? 'bad' : '')}
     </div>
     ${card('What stands out', findings(d))}
@@ -332,7 +335,7 @@ function energy(d, ctx) {
       ${tile('Electricity used', kwh(t.kwh), change(t.energy_change))}
       ${tile('Cost', money(t.cost), `at ${nf(d.settings.electricity_price, 2)}p a kWh`)}
       ${tile('Carbon', kg(t.carbon_kg), `CO₂e at ${d.settings.electricity_carbon} kg a kWh`)}
-      ${tile('An occupied flat, a day', kwh(t.avg_kwh_per_occupied_day), 'the average')}
+      ${tile('A let flat, a day', kwh(t.avg_kwh_per_occupied_day), 'the average')}
       ${tile('Used by empty flats', kwh(t.void_kwh), t.void_cost ? money(t.void_cost) : 'nothing to speak of', t.void_cost ? 'warn' : '')}
       ${tile('Typical overnight baseload', t.baseload_median_w == null ? '–' : `${nf(t.baseload_median_w)} W`, 'a flat, 1am to 5am')}
     </div>
@@ -349,7 +352,7 @@ function energy(d, ctx) {
       ['To look at', (x) => -x.flags.filter((f) => f.kind.startsWith('energy') || f.kind === 'baseload' || f.kind === 'gaps').length, (x) => flagChips(x, ['energy_high', 'energy_void', 'baseload', 'gaps'])],
       ['kWh', 'kwh', (x) => nf(x.kwh, 1), { num: true }],
       ['Cost', 'cost', (x) => money(x.cost), { num: true }],
-      ['kWh an occupied day', 'kwh_per_occupied_day', (x) => nf(x.kwh_per_occupied_day, 2), { num: true }],
+      ['kWh a let day', 'kwh_per_occupied_day', (x) => nf(x.kwh_per_occupied_day, 2), { num: true }],
       ['Against average', 'kwh_vs_avg', (x) => (x.kwh_vs_avg == null ? '–' : `${x.kwh_vs_avg > 0 ? '+' : ''}${pct(x.kwh_vs_avg)}`), { num: true }],
       ['Lighting', 'lighting', (x) => nf(x.lighting, 1), { num: true }],
       ['Sockets', 'sockets', (x) => nf(x.sockets, 1), { num: true }],
@@ -370,7 +373,7 @@ function water(d, ctx) {
       ${tile('Water used', litres(t.litres), change(t.water_change))}
       ${tile('Cost', money(t.water_cost), `at £${nf(d.settings.water_price, 2)} a m³ with sewerage`)}
       ${tile('Carbon', kg(t.water_carbon_kg), 'CO₂e, supply and treatment')}
-      ${tile('An occupied flat, a day', litres(t.avg_litres_per_occupied_day), 'the average')}
+      ${tile('A let flat, a day', litres(t.avg_litres_per_occupied_day), 'the average')}
       ${tile('Used by empty flats', litres(t.void_litres), t.void_litres ? 'check for leaks or visits' : 'none', t.void_litres ? 'warn' : '')}
       ${tile('Hours water never stopped', hrs(t.flow_hours), 'across all flats: drips and running toilets', t.flow_hours ? 'warn' : '')}
     </div>
@@ -382,7 +385,7 @@ function water(d, ctx) {
       ['To look at', WATER_LOOK, (x) => flagChips(x, ['water_leak', 'water_high', 'water_void'])],
       ['Litres', 'litres', (x) => nf(x.litres), { num: true }],
       ['Cost', 'water_cost', (x) => money(x.water_cost), { num: true }],
-      ['Litres an occupied day', 'litres_per_occupied_day', (x) => nf(x.litres_per_occupied_day), { num: true }],
+      ['Litres a let day', 'litres_per_occupied_day', (x) => nf(x.litres_per_occupied_day), { num: true }],
       ['Against average', 'litres_vs_avg', (x) => (x.litres_vs_avg == null ? '–' : `${x.litres_vs_avg > 0 ? '+' : ''}${pct(x.litres_vs_avg)}`), { num: true }],
       ['Never stopped', 'flow_hours', (x) => hrs(x.flow_hours), { num: true }],
       ['Longest run', 'flow_longest', (x) => hrs(x.flow_longest), { num: true }],
@@ -396,10 +399,10 @@ function comfort(d, ctx) {
   return `${missing(d)}
     <div class="tiles rp-figures">
       ${tile('Average temperature', deg(t.temp_mean), 'across every flat')}
-      ${tile('Cold hours', hrs(t.cold_hours), `below ${l.too_cold}° while occupied`, t.cold_hours ? 'bad' : '')}
-      ${tile('Overheating hours', hrs(t.hot_hours), `above ${s.overheat}° while occupied`, t.hot_hours ? 'warn' : '')}
+      ${tile('Cold hours', hrs(t.cold_hours), `below ${l.too_cold}° while let`, t.cold_hours ? 'bad' : '')}
+      ${tile('Overheating hours', hrs(t.hot_hours), `above ${s.overheat}° while let`, t.hot_hours ? 'warn' : '')}
       ${tile('Damp hours', hrs(t.damp_hours), `humidity above ${l.damp_humidity}%`, t.damp_hours ? 'warn' : '')}
-      ${tile('Stuffy hours', hrs(t.co2_hours), `CO₂ above ${nf(s.co2_high)} ppm while occupied`, t.co2_hours ? 'warn' : '')}
+      ${tile('Stuffy hours', hrs(t.co2_hours), `CO₂ above ${nf(s.co2_high)} ppm while let`, t.co2_hours ? 'warn' : '')}
     </div>
     ${card('Average temperature', line('co-temp', d, d.series.temperature, '°', deg, [{ value: s.overheat, label: `Overheating ${s.overheat}°` }, { value: l.too_cold, label: `Too cold ${l.too_cold}°` }], ctx))}
     ${card('Every flat', table('t-comfort', d.flats, [
@@ -416,21 +419,21 @@ function comfort(d, ctx) {
       ['CO₂', 'co2_mean', (x) => (x.co2_mean == null ? '–' : `${nf(x.co2_mean)} ppm`), { num: true }],
       ['Stuffy', 'co2_hours', (x) => hrs(x.co2_hours), { num: true }],
     ], [(x) => -x.flags.filter((f) => ['damp', 'cold', 'overheat', 'co2'].includes(f.kind)).length, 'asc']), ' report-card--table')}
-    <p class="note">Overheating follows the usual guide for homes: no more than 3% of occupied hours above ${s.overheat}°. Every limit is in Settings › Reports.</p>`;
+    <p class="note">Overheating follows the usual guide for homes: no more than 3% of the hours a flat is let above ${s.overheat}°. Every limit is in Settings › Reports.</p>`;
 }
 
 function occupancy(d, ctx) {
   const t = d.totals, o = d.occupancy;
   return `${missing(d)}
     <div class="tiles rp-figures">
-      ${tile('Occupancy', pct(o.rate), `${nf(o.occupied_days)} of ${nf(o.flat_days)} flat-days let`)}
+      ${tile('Let', pct(o.rate), `${nf(o.occupied_days)} of ${nf(o.flat_days)} flat-days let`)}
       ${tile('Tenancies', `${nf(o.starts)} started`, `${nf(o.ends)} ended`)}
       ${tile('Empty all period', nf(o.empty_all_period.length), o.empty_all_period.length ? `flats ${o.empty_all_period.map(esc).join(', ')}` : 'every flat let')}
       ${tile('Heating on', hrs(t.heating_hours), 'radiators heating, all flats')}
       ${tile('Ventilation boosted', hrs(t.boost_hours), 'all flats')}
       ${tile('Someone at home', hrs(o.presence_hours), 'by the flats’ sensors')}
     </div>
-    ${d.series.occupancy.some((v) => v != null) ? card('Flats occupied', line('oc-rate', d, d.series.occupancy, '%', pct, [], ctx)) : ''}
+    ${d.series.occupancy.some((v) => v != null) ? card('Flats let', line('oc-rate', d, d.series.occupancy, '%', pct, [], ctx)) : ''}
     ${card('Every flat', table('t-occ', d.flats, [
       ['Flat', 'flat', (x) => `<a href="#/flat/${encodeURIComponent(x.flat)}">${esc(x.flat)}</a>`],
       ['Floor', 'floor'],
@@ -507,7 +510,7 @@ function wire() {
 }
 
 export function reportsClick(act, el) {
-  if (act === 'report-tab') { r.tab = el.dataset.tab; draw(); return true; }
+  if (act === 'report-tab') { r.tab = el.dataset.tab; history.replaceState(null, '', `#/reports/${r.tab}`); draw(); if (r.ctx && r.ctx.navParts) r.ctx.navParts(); return true; }
   if (act === 'report-preset') { r.range = presetRange(el.dataset.preset, r.ctx.today()); fetchReport(); return true; }
   if (act === 'report-print') { window.print(); return true; }
   if (act === 'report-more') { r.expanded[el.dataset.table] = true; draw(); return true; }

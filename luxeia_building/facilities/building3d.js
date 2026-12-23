@@ -9,11 +9,11 @@ import { CSS2DRenderer, CSS2DObject } from './vendor/three/CSS2DRenderer.js';
 const PAL = {
   light: { slab: '#E6DFD2', slabEdge: '#CFC6B5', corridor: '#F4F0E9', core: '#D3CBBD', plant: '#DCD4C6', bunk: '#E2E9F2',
     wall: '#FBFAF7', edge: '#9C927F', ghost: '#F6F3EE', ghostEdge: '#D6CDBD', sel: '#BA9947', surface: '#FFFFFF', none: '#F1EDE5',
-    tone: { ok: '#BFE0CB', look: '#F3C49C', urgent: '#E2827D', void: '#DEDAD2', away: '#B9D1F0', offline: '#D2CEC6' },
+    tone: { ok: '#BFE0CB', look: '#F3C49C', urgent: '#E2827D', void: '#DEDAD2', away: '#B9D1F0', offline: '#D2CEC6', calm: '#F4F1EA', in: '#E6D3A0', voidin: '#F3C49C' },
     temp: ['#2F6BB0', '#7FB0EA', '#D8E3D3', '#E9CF8E', '#C77A3A'] },
   dark: { slab: '#1B1B1B', slabEdge: '#3A3833', corridor: '#202020', core: '#4A4740', plant: '#38352F', bunk: '#2F3F52',
     wall: '#45423B', edge: '#6A655B', ghost: '#242424', ghostEdge: '#3A3833', sel: '#D0B067', surface: '#1E1E1E', none: '#2A2A2A',
-    tone: { ok: '#2F5A40', look: '#6E4523', urgent: '#8E2E2E', void: '#2B2B2B', away: '#26446C', offline: '#333333' },
+    tone: { ok: '#2F5A40', look: '#6E4523', urgent: '#8E2E2E', void: '#2B2B2B', away: '#26446C', offline: '#333333', calm: '#3A3A3A', in: '#6B5622', voidin: '#6E4523' },
     temp: ['#1E3A5C', '#2E4D70', '#3C4A3A', '#6B5A2C', '#7A4420'] },
 };
 const ACCENT = new THREE.Color('#BA9947');

@@ -18,10 +18,10 @@ from luxeia_site import Building
 from luxeia_site import custom_policies
 from luxeia_site import settings as site_settings
 
-from . import alerts, leak, logbook, policy, rules
+from . import alerts, leak, logbook, policy, rules, schedules
 from .ha import HA, HAError
 from .mapping import FlatEntities, map_floor
-from .state import GONE, available, flat_state, heating_kind, parse_time, room_heaters, room_reading, tenant_view, towel_rails
+from .state import GONE, available, dims, flat_state, heating_kind, parse_time, room_heaters, room_reading, tenant_view, towel_rails
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -63,8 +63,10 @@ ACTIONS = {
     "lights.set": "switch the light", "lights.all": "switch the lights", "heating.set": "set the heating",
     "ventilation.boost": "boost the ventilation", "ventilation.cancel_boost": "stop the boost",
     "language.set": "set the flat's language", "welcome.done": "finish the screen's welcome",
+    "schedule.set": "change the flat's schedule", "towel_rail.temperature": "set the towel rail's temperature",
+    "tour.done": "finish the phone app's tour", "heater.power": "switch the heater on or off",
     "heating.override": "set the heating", "ventilation.override": "set the ventilation",
-    "occupancy.set": "change whether the flat is occupied", "water.close": "turn the water off",
+    "occupancy.set": "change whether the flat is let", "water.close": "turn the water off",
     "water.reopen": "turn the water back on",
     "screen.pair": "set up the screen", "screen.stop": "stop the screen",
     "maintenance.start": "put the flat in maintenance mode", "maintenance.end": "end maintenance mode",
@@ -86,6 +88,8 @@ def describe(command: str, changes: dict, body: dict, flat) -> str:
         names = list(getattr(flat, "lights", None) or [])
         c = body.get("circuit")
         name = names[int(c)] if str(c).isdigit() and int(c) < len(names) else "A light"
+        if body.get("brightness") is not None:
+            return f"{name} dimmed to {int(body['brightness'])}%"
         return f"{name} switched {'on' if body.get('on') else 'off'}"
     if command == "lights.all":
         return f"Every light switched {'on' if body.get('on') else 'off'}"
@@ -98,7 +102,7 @@ def describe(command: str, changes: dict, body: dict, flat) -> str:
         mode = changes.get("ventilation_override")
         return f"Ventilation set to {MODE_NAMES.get(mode, mode)} by building management" if mode else "Ventilation handed back to the tenant"
     if command == "occupancy.set" and "occupied" in changes:
-        return "Flat marked occupied" if changes["occupied"] else "Flat marked empty"
+        return "Flat marked let" if changes["occupied"] else "Flat marked empty"
     if command == "heating.set" and "target" in changes:
         return f"Heating set to {_deg(changes['target'])}"
     if command == "ventilation.boost":
@@ -107,6 +111,23 @@ def describe(command: str, changes: dict, body: dict, flat) -> str:
         return f"The flat's language set to {LANGUAGE_NAMES.get(changes['language'], changes['language'])}"
     if command == "welcome.done":
         return "The screen's move-in welcome finished"
+    if command == "tour.done":
+        return "The phone app's first-time tour finished"
+    if command == "heater.power":
+        name = (body or {}).get("name") or "A heater"
+        return f"{name} turned {'back on' if body.get('on') else 'off'} by building management" + ("" if body.get("on") else ", until turned back on")
+    if command == "towel_rail.temperature" and "towel_temp" in changes:
+        return f"Towel rail temperature chosen: {_deg(changes['towel_temp'])}"
+    if command == "schedule.set" and changes.get("schedule"):
+        parts = []
+        h = changes["schedule"].get("heating") if "heating" in (body or {}) else None
+        tw = changes["schedule"].get("towel") if "towel" in (body or {}) else None
+        if h is not None:
+            parts.append("heating schedule " + ("on, " + f"{len(h['periods'])} warm time{'s' if len(h['periods']) != 1 else ''}, otherwise {_deg(h['rest'])}"
+                                                 if h.get("on") else "off"))
+        if tw is not None:
+            parts.append("towel rail schedule " + (f"on, {len(tw['slots'])} time{'s' if len(tw['slots']) != 1 else ''}" if tw.get("on") else "off"))
+        return "The flat's " + " and ".join(parts) + " set"
     if command == "ventilation.cancel_boost":
         return "Ventilation boost stopped"
     if command == "ventilation.purge" and changes.get("purge_until"):
@@ -817,7 +838,19 @@ class Controller:
         return False
 
     def effects(self, fid: str, now: float) -> dict:
-        """What the building's own policies do to a flat now (luxeia_site/custom_policies.py)."""
+        """What the building's own policies do to a flat now (luxeia_site/custom_policies.py), and the
+        flat's own schedules (luxeia_floor/schedules.py)."""
+        fx = self._policy_effects(fid, now)
+        rec, tz = self.store.flats[fid], self.building.timezone
+        sh, st = schedules.heating_now(rec, tz, now), schedules.towel_now(rec, tz, now)
+        if sh:
+            fx["schedule_heating"] = sh
+        if st:
+            fx["schedule_towel"] = st
+        fx["schedule_next"] = {"heating": schedules.heating_next(rec, tz, now), "towel": schedules.towel_next(rec, tz, now)}
+        return fx
+
+    def _policy_effects(self, fid: str, now: float) -> dict:
         pols = (self.settings.get("policies") or {}).get("custom") or []
         if not pols:
             self._pol_active.pop(fid, None)
@@ -882,6 +915,8 @@ class Controller:
                 st = self.states[c]
                 a = st.get("attributes") or {}
                 name = _name(self.states, c, "The heater")
+                if await self._kept_off(fid, rec, c, name, room):
+                    continue
                 if self._hold(c, ("heat", target), fid, name):
                     continue
                 forced = self._force.pop(c, None)
@@ -933,9 +968,12 @@ class Controller:
         rail, rail_why = rules.towel_why(rec, self.settings, now, fx)
         if rail == "on" and rec.get("towel_until"):
             rail_why += f" until {_clock_words(rec['towel_until'], self.building.timezone)}"
+        for c in towel_rails(fe, self.states, self.settings):
+            if available(self.states, c) and c in (rec.get("heaters_off") or {}):
+                await self._kept_off(fid, rec, c, _name(self.states, c, "The towel rail"), None)
         if rail:
             for c in towel_rails(fe, self.states, self.settings):
-                if not available(self.states, c):
+                if not available(self.states, c) or c in (rec.get("heaters_off") or {}):
                     continue
                 st = self.states[c]
                 name = _name(self.states, c, "The towel rail")
@@ -950,7 +988,7 @@ class Controller:
                 # Towel rails have no child lock (the owner, 22 December 2026), so the building sets their
                 # temperature: on, the building's own (never whatever it was last set to)
                 if rail == "on":
-                    want = self._rail_temperature(c, "temperature")
+                    want = self._rail_temperature(c, "temperature", self._towel_choice(rec, fx))
                     if want is not None and _num_or((st.get("attributes") or {}).get("temperature"), None) != want \
                             and not self._hold(c + "#t", ("temperature", want), fid, name):
                         await self._send((c, want), lambda c=c, w=want: self.ha.call("climate", "set_temperature", c, temperature=w),
@@ -1071,12 +1109,41 @@ class Controller:
                     if w and not h:
                         await self._send((e, "on"), lambda e=e: self.ha.call("switch", "turn_on", e))
 
-    def _rail_temperature(self, c: str, key: str) -> float | None:
-        """The building's towel rail temperature ("temperature" or "max_temperature"), within what the rail
-        itself takes."""
+    async def _kept_off(self, fid: str, rec: dict, c: str, name: str, room: float | None) -> bool:
+        """A heater or towel rail facilities turned off stays off (True: nothing else sets it), unless the
+        room is below the building's frost temperature, when it heats again and says so."""
+        held = (rec.get("heaters_off") or {}).get(c)
+        if not held:
+            return False
+        frost = _num_or((self.settings.get("alerts") or {}).get("frost"), 7.0)
+        if room is not None and room < frost:
+            if not held.get("frost"):
+                held["frost"] = True
+                self.store.audit(fid, f"{name} heats again, though facilities turned it off: the room is {room:g}°, below the frost temperature of {frost:g}°", by="system")
+                self.store.save()
+            return False
+        if held.pop("frost", None):
+            self.store.save()
+        if self.states[c].get("state") != "off":
+            who = held.get("by") or "facilities"
+            await self._send((c + "#mode", "off"), lambda c=c: self.ha.call("climate", "set_hvac_mode", c, hvac_mode="off"),
+                             fid, f"{name} switched off", f"{who} turned it off" + (f": {held['reason']}" if held.get("reason") else "") + "; it stays off until turned back on")
+        return True
+
+    @staticmethod
+    def _towel_choice(rec: dict, fx: dict) -> float | None:
+        """The tenant's own towel rail temperature: their schedule's, while it runs, else the one they chose."""
+        st = (fx or {}).get("schedule_towel")
+        if st and not float(rec.get("towel_until") or 0):
+            return float(st["temperature"])
+        return float(rec["towel_temp"]) if rec.get("towel_temp") else None
+
+    def _rail_temperature(self, c: str, key: str, chosen: float | None = None) -> float | None:
+        """The building's towel rail temperature ("temperature" or "max_temperature"), or the tenant's own
+        choice for "temperature", within the building's highest and what the rail itself takes."""
         tr = self.settings.get("towel_rails") or {}
         try:
-            v = float(tr.get(key))
+            v = float(chosen if chosen is not None and key == "temperature" else tr.get(key))
         except (TypeError, ValueError):
             return None
         if key == "temperature":
@@ -1403,6 +1470,10 @@ class Controller:
         extending = command == "maintenance.start" and bool(rec.get("maintenance"))
         if changes.get("maintenance"):
             changes["maintenance"]["by"] = (rec.get("maintenance") or {}).get("by") or by
+        if command == "heater.power" and not (body or {}).get("on"):
+            for v in (changes.get("heaters_off") or {}).values():
+                if not v.get("by"):
+                    v["by"] = by
         if changes.get("boost_until"):
             changes["boost_from"] = {"tenant": "the tenant's phone", "screen": "the flat's screen"}.get(role, "building management")
         rec.update(changes)
@@ -1423,7 +1494,7 @@ class Controller:
         problem = ""
         for a in actions:
             if a[0] == "light":
-                problem = await self._light(fid, a[1], a[2]) or problem
+                problem = await self._light(fid, a[1], a[2], a[3] if len(a) > 3 else None) or problem
             elif a[0] == "lights_all":
                 for c in range(len(self.entities[fid].lights) if fid in self.entities else 0):
                     problem = await self._light(fid, c, a[1]) or problem
@@ -1448,6 +1519,21 @@ class Controller:
                     return {"ok": False, "error": "That heater isn't in this flat."}
                 body = {**(body or {}), "name": _name(self.states, a[1], "The heater")}
                 problem = await self._manual_heater(fid, a[1], a[2], role) or problem
+            elif a[0] == "heater_power":
+                fe = self.entities.get(fid)
+                ents = (room_heaters(fe, self.states, self.settings) + towel_rails(fe, self.states, self.settings)) if fe else []
+                if a[1] not in ents:
+                    rec.setdefault("heaters_off", {}).pop(a[1], None)
+                    self.store.save()
+                    return {"ok": False, "error": "That heater isn't in this flat."}
+                body = {**(body or {}), "name": _name(self.states, a[1], "The heater")}
+                if available(self.states, a[1]):
+                    modes = (self.states[a[1]].get("attributes") or {}).get("hvac_modes") or ["heat"]
+                    mode = ("heat" if "heat" in modes else modes[0]) if a[2] else "off"
+                    if self.states[a[1]].get("state") != mode:
+                        await self._send((a[1] + "#mode", mode), lambda c=a[1], m=mode: self.ha.call("climate", "set_hvac_mode", c, hvac_mode=m),
+                                         fid, f"{body['name']} switched {'on' if a[2] else 'off'}", f"{_who_word(role)} {'turned it back on' if a[2] else 'turned it off'}")
+                self.poke(fid)
             elif a[0] == "towel_temp":
                 for c in towel_rails(self.entities[fid], self.states, self.settings) if fid in self.entities else []:
                     problem = await self._manual_heater(fid, c, a[1], role) or problem
@@ -1473,7 +1559,7 @@ class Controller:
             said = f"Maintenance mode extended: now planned to end in {_hours(body or {}, 0)}"
         if said and command == "occupancy.set" and by == "tenancy":
             # From the tenancies (the site bus), not a person
-            said = "A tenancy started: flat marked occupied" if changes.get("occupied") else "The tenancy ended: flat marked empty"
+            said = "A tenancy started: flat marked let" if changes.get("occupied") else "The tenancy ended: flat marked empty"
             by, reason = "tenancies", ""
         # Everything is logged, whoever did it: facilities, the flat's screen or the tenant's phone (the
         # owner, 22 December 2026)
@@ -1575,15 +1661,20 @@ class Controller:
         self.store.audit(fid, f"A problem reported from {_who_word(role)}: {policy.REPORTS[what]}", by=_who_word(role))
         return ""
 
-    async def _light(self, fid: str, circuit: int, on: bool) -> str:
+    async def _light(self, fid: str, circuit: int, on: bool, brightness: int | None = None) -> str:
         fe = self.entities.get(fid)
         if not fe or circuit >= len(fe.lights):
             return "That light isn't set up yet."
         eid = fe.lights[circuit]
         # Known as this floor's own when Home Assistant reports it back (not "changed at the device")
         self._sent[eid] = ("turn_on" if on else "turn_off", self.clock())
+        extra = {}
+        if brightness is not None:
+            # Only a light that dims takes a brightness; a switch is just turned on
+            if eid.startswith("light.") and dims(self.states, eid):
+                extra = {"brightness_pct": int(brightness)}
         try:
-            await self.ha.call(eid.split(".")[0], "turn_on" if on else "turn_off", eid)
+            await self.ha.call(eid.split(".")[0], "turn_on" if on else "turn_off", eid, **extra)
         except HAError:
             return "No response from the light. It may be switched off at the wall or have no power."
         return ""

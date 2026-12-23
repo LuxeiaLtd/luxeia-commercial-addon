@@ -286,6 +286,9 @@
 .v2 .room__pin--look { border-color: var(--amber); color: var(--amber); }
 /* Colours by status: the plan, the building's stack and the legend */
 .v2 .tone-ok { background: linear-gradient(0deg, var(--green-tint), var(--green-tint)), var(--plan-room); }
+.v2 .tone-in { background: linear-gradient(0deg, var(--accent-tint), var(--accent-tint)), var(--plan-room); box-shadow: inset 0 0 0 2px var(--accent-border); }
+.v2 .tone-calm { background: var(--plan-room); }
+.v2 .tone-voidin { background: linear-gradient(0deg, var(--amber-tint), var(--amber-tint)), var(--plan-room); box-shadow: inset 0 0 0 2px var(--amber); }
 .v2 .tone-away { background: linear-gradient(0deg, var(--blue-tint), var(--blue-tint)), var(--plan-room); }
 .v2 .tone-void, .v2 .tone-offline { background: linear-gradient(0deg, var(--off-tint), var(--off-tint)), var(--plan-room); }
 .v2 .tone-look { background: linear-gradient(0deg, var(--amber-tint), var(--amber-tint)), var(--plan-room); box-shadow: inset 0 0 0 2px var(--amber); }
@@ -957,3 +960,32 @@
 .v2 .tog.is-on { background: var(--accent); } .v2 .tog.is-on::after { left: 21px; }
 @media (max-width: 1200px) { .v2 .acct { grid-template-columns: 280px minmax(0, 1fr); } .v2 .acct > .acct-stack:last-child { grid-column: 1 / -1; } }
 @media (max-width: 1000px) { .v2 .acct { grid-template-columns: minmax(0, 1fr); } .v2 .acct-two { grid-template-columns: minmax(0, 1fr); } }
+
+/* Maintenance fits the window: its register scrolls inside (the owner, 23 December 2026) */
+.v2 .fit--one { display: flex; flex-direction: column; min-height: 0; margin-bottom: 14px; }
+.v2 .fit--one > .card { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.v2 .fit--one > .card > .card__body { flex: 1; min-height: 0; overflow-y: auto; }
+@media (max-width: 1000px) { .v2 .fit--one > .card { max-height: 640px; } }
+.setting--tick { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 8px 0; }
+/* Fitted to a short window, Devices keeps room for its firmware card: both scroll inside */
+@media (min-width: 1201px) {
+  .v2 .split-dev .col2 { grid-template-rows: minmax(0, 1.3fr) minmax(150px, 1fr); }
+  .v2 .split-dev .col2 > .card { overflow: auto; }
+}
+
+/* Maintenance › Batteries: each leak sensor a small card in a grid (the owner, 23 December 2026: they
+   spilled off the page under the old .batteries rules) */
+.v2 .bat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.v2 .bat { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "flat pill" "meter pct"; align-items: center; gap: 8px 10px;
+  padding: 12px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); background: var(--surface-2); }
+.v2 .bat__flat { grid-area: flat; font-weight: 600; color: var(--text-primary); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.v2 .bat .pill { grid-area: pill; justify-self: end; }
+.v2 .bat__meter { grid-area: meter; }
+.v2 .bat__pct { grid-area: pct; font-variant-numeric: tabular-nums; text-align: right; min-width: 3ch; }
+
+/* Each heater and towel rail on or off (docs/ui-kit/heaters-colour-by.html) */
+.v2 .heat-switches { display: grid; margin-top: 10px; border-top: 1px solid var(--border-subtle); }
+.v2 .heat-switch { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border-subtle); }
+.v2 .heat-switch__name { flex: 1; min-width: 0; display: grid; gap: 2px; justify-items: start; }
+.v2 .heat-switch__name small { color: var(--text-muted); font-size: 12.5px; }
+.v2 #live-by { flex-wrap: wrap; max-width: 100%; }

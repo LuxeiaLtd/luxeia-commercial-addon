@@ -262,6 +262,9 @@ function connect() {
     if (msg.type === 'hello') {
       // The floor has newer screen files (an update): load them, at most once a minute
       const mine = (document.querySelector('meta[name="luxeia-build"]') || {}).content;
+      // Its version and build, small, on the Building page (the owner, 23 December 2026)
+      const ver = (document.querySelector('meta[name="luxeia-version"]') || {}).content;
+      if ($('screen-version')) $('screen-version').textContent = `v${ver || '–'} · ${(mine || '–').slice(0, 6)}${msg.floor ? ` · floor ${msg.floor}` : ''}`;
       if (msg.build && mine && msg.build !== mine) {
         const last = Number(sessionStorage.getItem('luxeia_reloaded') || 0);
         if (Date.now() - last > 60000) { sessionStorage.setItem('luxeia_reloaded', String(Date.now())); location.reload(); return; }

@@ -1,7 +1,8 @@
 // The facilities app (docs/apps.md › Facilities app): the whole building
 // for the facilities team. Talks only to the site controller.
 
-import { reportsClick, reportsPage, reportsReset } from './reports.js';
+import { REPORT_TABS, reportsClick, reportsPage, reportsReset } from './reports.js';
+import { WHATS_NEW, newer } from './whats-new.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -99,9 +100,23 @@ async function load() {
   s.offset = r.now * 1000 - Date.now();
   s.onIt = Object.fromEntries(r.alerts.filter((a) => a.on_it).map((a) => [a.key, a.on_it]));
   s.meta = Object.fromEntries(r.alerts.map((a) => [a.key, { snoozed: a.snoozed, escalated: a.escalated, luxeia: a.luxeia, auto: a.auto, plan: a.plan }]));
-  $('building-name').textContent = r.building.name;
+  showVersion(r.app);
   await loadJobs();
   render();
+}
+
+// The version and build of this page, and whether the controller now serves another (the owner, 23
+// December 2026: "so I can track what is being loaded"): the page says so, with Reload now
+const PAGE_BUILD = (document.querySelector('meta[name="luxeia-build"]') || {}).content || '';
+const PAGE_VERSION = (document.querySelector('meta[name="luxeia-version"]') || {}).content || '';
+function showVersion(app) {
+  $('ver-number').textContent = PAGE_VERSION || '–';
+  $('ver-build').textContent = PAGE_BUILD ? `Build ${PAGE_BUILD.slice(0, 6)}` : '';
+  const stale = !!(app && app.build && PAGE_BUILD && app.build !== PAGE_BUILD);
+  $('stale').hidden = !stale;
+  if (stale) {
+    $('stale-text').innerHTML = `<b>A newer version is ready.</b> This page is ${esc(PAGE_VERSION || 'older')}${app.version && app.version !== PAGE_VERSION ? `; the building is on ${esc(app.version)}` : ''}.`;
+  }
 }
 
 async function loadJobs() {
@@ -327,6 +342,32 @@ window.addEventListener('blur', () => { s.pressing = false; });
 for (const ev of ['wheel', 'touchmove']) document.addEventListener(ev, () => { s.scrolledAt = Date.now(); }, { capture: true, passive: true });
 document.addEventListener('scroll', () => { s.scrolledAt = Date.now(); }, { capture: true, passive: true });
 
+// Pages with parts open beneath their menu item while you're on them (the owner, 23 December 2026)
+function navParts(page, id) {
+  const parts = {
+    flats: [['#/flats', 'Floor plans', page === 'flats' && id !== '3d'], s.model3d && ['#/flats/3d', 'In 3D', page === 'flats' && id === '3d'],
+      can('control') && can('view') && ['#/control', 'Control many flats', page === 'control']],
+    reports: REPORT_TABS.map(([k, label], i) => [`#/reports/${k}`, label, page === 'reports' && (id || 'overview') === k]),
+    settings: (s.settingSections || []).map(([k, label]) => [`#/settings/${encodeURIComponent(k)}`, label, page === 'settings' && (id || s.settingWant) === k]),
+  };
+  const openOn = { flats: ['flats', 'flat', 'control'], reports: ['reports'], settings: ['settings'] };
+  for (const [key, list] of Object.entries(parts)) {
+    const item = document.querySelector(`.nav__item[data-page="${key}"]`);
+    if (!item) continue;
+    const shown = list.filter(Boolean);
+    const open = openOn[key].includes(page) && shown.length > 1 && !item.hidden;
+    let more = item.querySelector('.nav__more');
+    if (!more && shown.length > 1) { more = document.createElement('span'); more.className = 'nav__more'; more.setAttribute('aria-hidden', 'true'); item.appendChild(more); }
+    if (more) more.innerHTML = `<svg class="ico" aria-hidden="true"><use href="#i-chev-${open ? 'down' : 'right'}"/></svg>`;
+    let box = item.nextElementSibling && item.nextElementSibling.classList.contains('nav__parts') ? item.nextElementSibling : null;
+    if (!open) { if (box) box.remove(); item.removeAttribute('aria-expanded'); continue; }
+    if (more) item.setAttribute('aria-expanded', 'true');
+    const html = shown.map(([href, label, on]) => `<a href="${esc(href)}"${on ? ' class="is-on" aria-current="page"' : ''}>${esc(label)}</a>`).join('');
+    if (!box) { box = document.createElement('div'); box.className = 'nav__parts'; item.after(box); }
+    if (box.innerHTML !== html) box.innerHTML = html;
+  }
+}
+
 function render(full = true) {
   if (!s.me) return;
   const { page, id } = route();
@@ -336,6 +377,7 @@ function render(full = true) {
     a.classList.toggle('is-current', cur);
     if (cur) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
+  navParts(page, id);
   // A menu group's label shows only if this person has a page in it
   for (const g of document.querySelectorAll('.nav__group')) {
     let n = g.nextElementSibling, any = false;
@@ -417,8 +459,11 @@ function fitSplits() {
   const strip = $('plain-note');
   document.documentElement.style.setProperty('--top-strip', `${strip && !strip.hidden ? strip.offsetHeight : 0}px`);
   const wide = matchMedia('(min-width: 1001px)').matches;
-  for (const el of document.querySelectorAll('.v2 .split, .v2 .split--jobs, .v2 .split-cm')) {
-    if (!wide) { el.style.height = ''; continue; }
+  // Alerts, Jobs and Commissioning; and Messages, Devices, the Log, Ask Luxeia and Maintenance (the owner,
+  // 23 December 2026): each fills the window, its lists scrolling inside, unless it's one column on a narrow window
+  for (const el of document.querySelectorAll('.v2 .split, .v2 .split--jobs, .v2 .split-cm, .v2 .split-msg, .v2 .split-dev, .v2 .split-sup, .v2 .log-card, .v2 .fit')) {
+    const cols = getComputedStyle(el).display === 'grid' ? getComputedStyle(el).gridTemplateColumns.split(' ').length : 2;
+    if (!wide || cols < 2 && !el.matches('.log-card, .fit')) { el.style.height = ''; continue; }
     const top = el.getBoundingClientRect().top + window.scrollY;
     const shell = document.querySelector('.main') || $('page');
     const below = parseFloat(getComputedStyle(shell).paddingBottom || 0) + 24;
@@ -470,13 +515,16 @@ function crumbs(page) {
   const [group, icon, parent, parentName] = PLACES[page] || PLACES.alerts;
   const sep = '<svg class="ico crumbs__sep" aria-hidden="true"><use href="#i-chev-right"/></svg>';
   const here = $('title').textContent;
-  $('crumbs').innerHTML = `${ico(icon)}${group ? `<span>${esc(group)}</span>${sep}` : ''}${parent ? `<a href="#/${parent}">${esc(parentName)}</a>${sep}` : ''}<span class="crumbs__here">${esc(here)}</span>`;
+  const bname = s.b ? s.b.building.name : '';
+  $('crumbs').innerHTML = `${ico(icon)}${bname ? `<span class="crumbs__building">${esc(bname)}</span>${sep}` : group ? `<span>${esc(group)}</span>${sep}` : ''}${parent ? `<a href="#/${parent}">${esc(parentName)}</a>${sep}` : ''}<span class="crumbs__here">${esc(here)}</span>`;
 }
 
 // What the reports page needs from the app
 const REPORTS = {
   api, tz, today: todayISO,
   page: () => route().page,
+  sub: () => route().id,
+  navParts: () => navParts(route().page, route().id),
   buildingName: () => (s.b ? s.b.building.name : ''),
   setTitle: (t) => { $('title').textContent = t; crumbs('reports'); },
   setPage: (html) => { $('page').innerHTML = html; decorate($('page')); },
@@ -663,13 +711,15 @@ function flatClass(fid) {
   return {
     cls: [st.occupied ? '' : 'flat--void', red ? 'flat--red' : amber ? 'flat--amber' : ''].join(' '),
     flag: leak ? 'Leak' : red ? 'Alert' : amber ? 'Check' : st.maintenance ? 'Maintenance' : '',
-    label: st.occupied ? 'Occupied' : 'Empty',
+    label: st.occupied ? 'Let' : 'Empty',
   };
 }
 
 // --- the live view (docs/live-view.md): flats coloured by what they're doing now ---------
 const LIVE = {
-  status: { label: 'Alerts and occupancy' },
+  // Alerts, and tenancy and presence, as two (the owner, 23 December 2026: docs/ui-kit/heaters-colour-by.html)
+  alerts: { label: 'Alerts', tones: ['urgent', 'look', 'calm'] },
+  tenancy: { label: 'Tenancy and presence', tones: ['in', 'ok', 'away', 'void', 'voidin'] },
   lights: { label: 'Lights on', value: (st) => (st.lights || []).filter((l) => l.on).length, text: (v) => (v ? `${v} on` : 'Off'), bands: [[0, 'Off'], [1, '1 on'], [2, '2 on'], [3, '3 on'], [4, '4 or more']] },
   power: { label: 'Power now', value: (st) => { const p = st.power || {}; return typeof p.whole_flat === 'number' ? p.whole_flat : null; }, text: (v) => watts(v), bands: [[0, 'Under 50 W'], [50, '50 to 200 W'], [200, '200 to 500 W'], [500, '500 W to 1 kW'], [1000, 'Over 1 kW']] },
   temperature: { label: 'Temperature', value: (st) => (st.environment || {}).temperature, text: (v) => deg(v), bands: [[-99, 'Under 16°'], [16, '16° to 18°'], [18, '18° to 21°'], [21, '21° to 24°'], [24, 'Over 24°']] },
@@ -718,16 +768,31 @@ function flatTone(fid) {
   if (st.away) return 'away';
   return 'ok';
 }
-const TONE_WORDS = { ok: 'Occupied, working', away: 'Away', void: 'Empty', look: 'Needs a look', urgent: 'Urgent', offline: 'Not heard from' };
+const TONE_WORDS = { ok: 'Let, nobody in', in: 'Let, someone in', away: 'Away', void: 'Empty', voidin: 'Empty, but someone\'s in', look: 'Needs a look', urgent: 'Urgent', calm: 'Nothing open', offline: 'Not heard from' };
+// A flat's colour in the chosen mode: its alerts, or its tenancy and whether someone's in (the room sensor)
+function modeTone(fid, spec) {
+  const st = s.b.flats[fid];
+  if (!st) return 'offline';
+  if (spec === LIVE.alerts) { const t = flatTone(fid); return t === 'urgent' || t === 'look' ? t : 'calm'; }
+  const inNow = (st.environment || {}).presence === true;
+  if (!st.occupied) return inNow ? 'voidin' : 'void';
+  if (st.away) return 'away';
+  return inNow ? 'in' : 'ok';
+}
 const FLOOR_TONE = (f) => (f.flats.some((x) => flatTone(x) === 'urgent') ? 'urgent' : f.flats.some((x) => flatTone(x) === 'look') || !f.online ? 'look' : 'ok');
 // What a flat shows under its number, and its colour (a tone, or a band of the chosen reading)
 function flatShown(fid, spec) {
   const st = s.b.flats[fid];
   if (!spec.bands) {
     const t = st && st.environment && st.environment.temperature != null ? deg(st.environment.temperature) : '';
-    const tone = flatTone(fid);
+    const tone = modeTone(fid, spec);
     const mm = st && st.maintenance ? 'Maintenance · ' : '';
-    return { cls: `tone-${tone}`, sub: mm + (tone === 'void' ? `Empty${t ? ` · ${t}` : ''}` : tone === 'away' ? `Away${t ? ` · ${t}` : ''}` : tone === 'offline' ? 'Not heard from' : t) };
+    if (spec === LIVE.alerts) {
+      const top = st && (st.alerts || [])[0];
+      return { cls: `tone-${tone}`, sub: mm + (tone === 'offline' ? 'Not heard from' : top ? top.text : t) };
+    }
+    const words = { in: 'Let · someone in', ok: (st && (st.environment || {}).presence == null) ? 'Let · no sensor' : 'Let · nobody in', away: st && st.away ? `Away until ${dateText(st.away.back)}` : 'Away', void: 'Empty', voidin: 'Empty · someone in', offline: 'Not heard from' };
+    return { cls: `tone-${tone}`, sub: mm + words[tone] };
   }
   const v = st ? spec.value(st) : null;
   return { cls: `live band-${v == null ? 'none' : band(spec, v)}${spec === LIVE.temperature && v != null ? ` band-t${band(spec, v)}` : ''}`, sub: v == null ? 'No reading' : `${spec.text(v)}${st && !st.occupied ? ' · empty' : ''}` };
@@ -736,7 +801,7 @@ function flatShown(fid, spec) {
 function flatsPage() {
   $('title').textContent = 'Building';
   const b = s.b;
-  const metric = LIVE[s.live_by] ? s.live_by : 'status';
+  const metric = LIVE[s.live_by] ? s.live_by : 'alerts';
   const spec = LIVE[metric];
   if (can('view')) loadPower();
   const floors = b.floors.filter((f) => f.flats.length);
@@ -759,9 +824,9 @@ function flatsPage() {
       <div class="stat__sub"><span>${left}</span><span>${right}</span></div></div>`;
   const figures = `<div class="figures">
     ${stat('Alerts', 'bell', 'red', reds.length || live.length, reds.length ? 'urgent' : live.length ? 'to look at' : 'nothing open', reds.length ? `${live.length - reds.length} to look at` : 'Nothing urgent', reds[0] ? esc(reds[0].flat ? `${reds[0].text}` : reds[0].text) : '', reds.length ? ' stat--urgent' : '')}
-    ${stat('Flats occupied', 'key', '', nOcc, `/ ${occ.length}`, `${occ.length - nOcc} empty`, away ? `${away} away` : '', ' stat--dark')}
+    ${stat('Flats let', 'key', '', nOcc, `/ ${occ.length}`, `${occ.length - nOcc} empty`, away ? `${away} away` : '', ' stat--dark')}
     ${can('view') ? stat('Power now', 'bolt', '', p ? kw(p.now_w).replace(/ \w+$/, '') : '–', p ? kw(p.now_w).split(' ')[1] : '', p ? `£${(p.today_kwh * p.price_p / 100).toFixed(2)} today` : 'Loading…', p && p.void_pounds >= 0.01 ? `<span class="up">£${p.void_pounds.toFixed(2)} avoidable</span>` : '') : ''}
-    ${stat('Average temperature', 'thermo', '', avgT == null ? '–' : deg(Math.round(avgT * 10) / 10), 'occupied flats', cold ? `${cold} flat${cold === 1 ? '' : 's'} under 18°` : 'None under 18°', '')}
+    ${stat('Average temperature', 'thermo', '', avgT == null ? '–' : deg(Math.round(avgT * 10) / 10), 'let flats', cold ? `${cold} flat${cold === 1 ? '' : 's'} under 18°` : 'None under 18°', '')}
   </div>`;
   const stack = [...floors].reverse().map((f) => `<button type="button" class="stack__floor${f.id === floor.id ? ' is-on' : ''}" data-act="plan-floor" data-floor="${esc(f.id)}" aria-pressed="${f.id === floor.id}" aria-label="Floor ${esc(f.id)}">
       <b>${esc(f.id)}</b><span class="stack__slab" data-n="${f.flats.length}">${f.flats.map((x) => `<i class="${flatShown(x, spec).cls}"></i>`).join('')}</span><span class="dot dot--${FLOOR_TONE(f)}"></span></button>`).join('');
@@ -769,21 +834,21 @@ function flatsPage() {
   const half = Math.ceil(floor.flats.length / 2);
   const room = (fid) => {
     const sh = flatShown(fid, spec);
-    const tone = flatTone(fid);
-    const pin = !spec.bands && (tone === 'urgent' || tone === 'look') ? `<span class="room__pin room__pin--${tone}">${ico(((s.b.flats[fid] || {}).water || {}).leak ? 'drop' : 'alert')}</span>` : '';
-    return `<a class="flat room ${sh.cls}${tone === 'void' ? ' flat--void' : ''}" href="#/flat/${encodeURIComponent(fid)}" data-flat="${esc(fid)}" aria-label="Flat ${esc(fid)}, ${esc(TONE_WORDS[tone])}${sh.sub ? `, ${spec.bands ? `${esc(spec.label)} ` : ''}${esc(sh.sub)}` : ''}">
+    const tone = spec.bands ? flatTone(fid) : modeTone(fid, spec);
+    const pin = spec === LIVE.alerts && (tone === 'urgent' || tone === 'look') ? `<span class="room__pin room__pin--${tone}">${ico(((s.b.flats[fid] || {}).water || {}).leak ? 'drop' : 'alert')}</span>` : '';
+    return `<a class="flat room ${sh.cls}${s.b.flats[fid] && !s.b.flats[fid].occupied ? ' flat--void' : ''}" href="#/flat/${encodeURIComponent(fid)}" data-flat="${esc(fid)}" aria-label="Flat ${esc(fid)}, ${esc(TONE_WORDS[tone])}${sh.sub ? `, ${spec.bands ? `${esc(spec.label)} ` : ''}${esc(sh.sub)}` : ''}">
       <span class="flat__id">${esc(fid)}</span><span class="room__sub">${esc(sh.sub)}</span>${pin}</a>`;
   };
   const legend = spec.bands
     ? spec.bands.map(([, label], i) => `<span><i class="lg band-${metric === 'temperature' ? `t${i}` : i}"></i>${esc(label)}</span>`).join('') + '<span><i class="lg band-none"></i>No reading</span>'
-    : ['ok', 'away', 'void', 'look', 'urgent'].map((t) => `<span><i class="lg tone-${t}"></i>${esc(TONE_WORDS[t])}</span>`).join('');
+    : spec.tones.map((t) => `<span><i class="lg tone-${t}"></i>${esc(TONE_WORDS[t])}</span>`).join('');
   const fl = floor.flats.map((x) => s.b.flats[x]).filter(Boolean);
   const fOcc = fl.filter((x) => x.occupied).length;
   const fUrgent = floor.flats.filter((x) => flatTone(x) === 'urgent').length;
   const fLook = floor.flats.filter((x) => flatTone(x) === 'look').length;
   const mm = can('control') && floor.online ? `<button type="button" class="btn btn--secondary btn--sm" data-act="floor-mm" data-floor="${esc(floor.id)}">${floorInMaintenance(floor) ? 'End maintenance mode' : 'Maintenance mode'}<span class="sr"> for floor ${esc(floor.id)}</span></button>` : '';
   const plan = `<section class="card plan-card" aria-labelledby="plan-h">
-    <div class="card__head">${icoSq('building')}<h3 id="plan-h">Floor ${esc(floor.id)}<small>${floor.flats.length} flats · ${fOcc} occupied${fUrgent ? ` · ${fUrgent} urgent` : ''}${fLook ? ` · ${fLook} need${fLook === 1 ? 's' : ''} a look` : ''}${floorMaintenanceWords(floor)}</small></h3>
+    <div class="card__head">${icoSq('building')}<h3 id="plan-h">Floor ${esc(floor.id)}<small>${floor.flats.length} flats · ${fOcc} let${fUrgent ? ` · ${fUrgent} urgent` : ''}${fLook ? ` · ${fLook} need${fLook === 1 ? 's' : ''} a look` : ''}${floorMaintenanceWords(floor)}</small></h3>
       <div class="floors" role="group" aria-label="Floors">${floors.map((f) => `<button type="button" class="${f.id === floor.id ? 'is-on' : ''}" data-act="plan-floor" data-floor="${esc(f.id)}" aria-pressed="${f.id === floor.id}">${esc(f.id)}${FLOOR_TONE(f) !== 'ok' ? `<span class="dot dot--${FLOOR_TONE(f)}"></span>` : ''}</button>`).join('')}</div>
       ${mm}</div>
     <div class="card__body">
@@ -830,7 +895,7 @@ function flatsPage() {
   const in3d = Boolean(s.model3d) && route().id === '3d';
   const viewSwitch = s.model3d ? `<div class="view-by" role="group" aria-label="View"><a class="${in3d ? '' : 'is-on'}" href="#/flats" aria-current="${!in3d}">Plan</a><a class="${in3d ? 'is-on' : ''}" href="#/flats/3d" aria-current="${in3d}">3D</a></div>` : '';
   const controlBtn = can('control') && can('view') ? `<div class="toolbar--head"><a class="btn btn--secondary" href="#/control">${ico('sliders')}Control many flats</a></div>` : '';
-  const lede = `<p class="lede">${nOcc} occupied · ${occ.length - nOcc} empty${away ? ` · ${away} away` : ''} · ${up === floors.length ? 'every floor answering' : `${floors.length - up} floor${floors.length - up === 1 ? '' : 's'} not answering`}</p>`;
+  const lede = `<p class="lede">${nOcc} let · ${occ.length - nOcc} empty${away ? ` · ${away} away` : ''} · ${up === floors.length ? 'every floor answering' : `${floors.length - up} floor${floors.length - up === 1 ? '' : 's'} not answering`}</p>`;
   if (in3d) {
     $('page').innerHTML = `${controlBtn}${lede}${figures}<div class="overview">${levelsCard()}${plan3d(metric, spec, viewSwitch, legend)}${side}</div>${powerRow}`;
     for (const el of document.querySelectorAll('.v2 .bar i')) el.style.width = `${Math.max(2, Math.min(100, Number(el.dataset.pct)))}%`;
@@ -923,7 +988,7 @@ function plan3d(metric, spec, viewSwitch, legend) {
 function flat3d(fid, spec) {
   const st = s.b.flats[fid];
   if (!st && s.b.occupancy[fid] === undefined) return { colour: null, label: { tone: 'void', text: esc(fid), sub: '', aria: `Flat ${esc(fid)}` } };
-  const tone = flatTone(fid);
+  const tone = spec.bands ? flatTone(fid) : modeTone(fid, spec);
   const sh = flatShown(fid, spec);
   let colour;
   if (!spec.bands) colour = { tone };
@@ -961,7 +1026,7 @@ function flatCardHtml(fid) {
     const first = st && (st.alerts || [])[0];
     return `<div class="hovercard__head"><b>Flat ${esc(fid)}</b><span class="pill pill--${pill}">${esc(first ? (first.level === 'red' ? 'Urgent' : 'Needs a look') : TONE_WORDS[tone])}</span></div>
       ${first ? `<p class="kit-note">${esc(first.text)}</p>` : ''}
-      <dl class="facts">${st ? `<dt>Tenancy</dt><dd>${st.occupied ? (st.away ? `Away until ${esc(dateText(st.away.back))}` : 'Occupied') : 'Empty'}</dd>` : ''}
+      <dl class="facts">${st ? `<dt>Tenancy</dt><dd>${st.occupied ? (st.away ? `Away until ${esc(dateText(st.away.back))}` : 'Let') : 'Empty'}</dd>` : ''}
         ${env.temperature != null ? `<dt>Room</dt><dd>${esc(deg(env.temperature))}${env.humidity != null ? ` · ${Math.round(env.humidity)}%` : ''}</dd>` : ''}
         ${h ? `<dt>Heating</dt><dd>Set ${esc(deg(h.target))}${h.heating ? ' · heating' : ''}</dd>` : ''}
         ${w && w.valve ? `<dt>Water</dt><dd>${w.valve === 'closed' ? 'Off' : 'On'}</dd>` : ''}</dl>
@@ -1232,7 +1297,7 @@ async function customPolicyDialog(p) {
     { name: 'name', label: 'Name', value: p ? p.name : '' },
     { name: 'about', label: 'Why (shown to facilities)', value: p ? p.about : '' },
     { html: '<h3 class="mini">When</h3>' },
-    opt('occupancy', 'Which flats', w.occupancy, [['any', 'Every flat'], ['empty', 'Empty flats'], ['occupied', 'Occupied flats']]),
+    opt('occupancy', 'Which flats', w.occupancy, [['any', 'Every flat'], ['empty', 'Empty flats'], ['occupied', 'Let flats']]),
     { html: `<fieldset class="field"><legend>Floors (none ticked: every floor)</legend><div class="floor-checks">${s.pol.floors.map((f) => `<label class="check"><input type="checkbox" name="floors" value="${esc(f)}" data-multi${p && p.floors.includes(f) ? ' checked' : ''}> Floor ${esc(f)}</label>`).join('')}</div></fieldset>` },
     { html: `<fieldset class="field"><legend>Days (none ticked: every day)</legend><div class="day-checks">${DAY_NAMES.map((n, i) => `<label class="check"><input type="checkbox" name="days" value="${i}" data-multi${w.days.includes(i) ? ' checked' : ''}> ${n}</label>`).join('')}</div></fieldset>` },
     { html: `<div class="pol-grid"><label class="field"><span>From (leave both empty for all day)</span><input name="from" type="time" value="${esc(w.from)}"></label><label class="field"><span>To</span><input name="to" type="time" value="${esc(w.to)}"></label></div>` },
@@ -1338,7 +1403,7 @@ function devicesPage() {
       : !sel.online && !sel.sleeps ? (group(sel) === 'meters' ? 'It\'s only a meter, so nothing stops working. Check its power: an empty flat\'s sockets may be switched off at the board.' : 'Check its power and network; the flat\'s page shows what it affects.')
       : sel.battery_low ? 'Change its battery before it stops reporting.' : sel.update ? 'Newer firmware is waiting. Luxeia installs firmware deliberately, as the devices\' own automatic updates are off.' : 'Nothing needs doing.';
     detail = `<section class="card dev-detail" aria-labelledby="dv-sel"><div class="card__head">${icoSq('cpu')}<h3 id="dv-sel">Flat ${esc(sel.flat)} · ${esc(bare(sel.name, sel.flat))}<small>${esc([sel.model || sel.kind, sel.firmware ? `firmware ${sel.firmware}` : ''].filter(Boolean).join(' · '))}</small></h3><span class="pill pill--${k}">${esc(w)}</span></div>
-      <div class="card__body"><dl class="facts"><dt>What it is</dt><dd>${esc(sel.kind)}</dd><dt>Answering</dt><dd>${sel.missing ? 'Not found' : sel.online ? 'Yes' : sel.sleeps ? 'Asleep between reports' : 'No'}</dd>${sel.battery != null ? `<dt>Battery</dt><dd class="${sel.battery_low ? 'up' : ''}">${Math.round(sel.battery)}%</dd>` : ''}${sel.firmware ? `<dt>Firmware</dt><dd>${esc(sel.firmware)}${sel.update ? ` (${esc(sel.latest || 'newer')} waiting)` : ''}</dd>` : ''}<dt>The flat</dt><dd>${flat.occupied ? 'Occupied' : 'Empty'}</dd></dl>
+      <div class="card__body"><dl class="facts"><dt>What it is</dt><dd>${esc(sel.kind)}</dd><dt>Answering</dt><dd>${sel.missing ? 'Not found' : sel.online ? 'Yes' : sel.sleeps ? 'Asleep between reports' : 'No'}</dd>${sel.battery != null ? `<dt>Battery</dt><dd class="${sel.battery_low ? 'up' : ''}">${Math.round(sel.battery)}%</dd>` : ''}${sel.firmware ? `<dt>Firmware</dt><dd>${esc(sel.firmware)}${sel.update ? ` (${esc(sel.latest || 'newer')} waiting)` : ''}</dd>` : ''}<dt>The flat</dt><dd>${flat.occupied ? 'Let' : 'Empty'}</dd></dl>
         <p class="kit-note">${esc(note)}</p>
         <div class="card__actions"><div class="kit-row"><a class="btn btn--secondary btn--sm" href="#/flat/${encodeURIComponent(sel.flat)}/devices">Open flat ${esc(sel.flat)}</a>${can('jobs.manage') ? `<button type="button" class="btn btn--secondary btn--sm" data-act="job-new" data-where="flat:${esc(sel.flat)}">Raise a job</button>` : ''}</div></div></div></section>`;
   }
@@ -1483,7 +1548,7 @@ function flatPage(fid) {
   const red = alerts.some((a) => a.level === 'red');
   // The flat in a line of pills, under its title
   const pills = [
-    `<span class="pill pill--plain ${st.occupied ? 'pill--gold' : 'pill--off'}">${st.occupied ? 'Occupied' : 'Empty'}</span>`,
+    `<span class="pill pill--plain ${st.occupied ? 'pill--gold' : 'pill--off'}">${st.occupied ? 'Let' : 'Empty'}</span>`,
     `<span class="tag">Floor ${esc(floorOf(fid))}</span>`,
     !can('tenancies') ? '' : tenancy ? `<span class="tag chip">Tenancy until ${esc(dateText(tenancy.end))}</span>` : '<span class="tag chip">No tenancy today</span>',
     ...alerts.slice(0, 2).map((a) => `<span class="pill pill--${a.level === 'red' ? 'urgent' : 'look'}">${esc(a.short || (a.level === 'red' ? 'Urgent' : 'Needs a look'))}</span>`),
@@ -1509,6 +1574,19 @@ function flatPage(fid) {
 // What a flat's heating is set to: the building's temperature, or in maintenance mode what the heaters
 // themselves are set to by hand (the owner, 22 December 2026: "set 12°" while its heater was at 30°
 // confused). null when they differ or none says
+// Each heater and towel rail on or off, by facilities (docs/ui-kit/heaters-colour-by.html): off stays off
+// until turned back on, shown in amber with who and when
+function powerRows(fid, list) {
+  if (!list.length) return '';
+  return `<div class="heat-switches">${list.map((x) => {
+    const off = !!x.off_by;
+    const when = off && x.off_by.at ? time(new Date(x.off_by.at * 1000)) : '';
+    const said = !x.online ? 'Not responding' : off ? `Off since ${when}${x.off_by.by ? `, by ${x.off_by.by}` : ''}` : x.on ? 'On' : 'Off';
+    return `<div class="heat-switch"><span class="heat-switch__name"><b>${esc(x.name)}</b><small>${esc(said)}${off && x.off_by.reason ? ` · ${esc(x.off_by.reason)}` : ''}</small>${off ? '<span class="pill pill--look">Off by facilities</span>' : ''}</span>
+      ${can('control') && x.online ? `<button type="button" class="tog${off ? '' : ' is-on'}" role="switch" aria-checked="${!off}" aria-label="${esc(x.name)} on" data-act="heater-power" data-heater="${esc(x.entity)}" data-name="${esc(x.name)}" data-on="${off ? '1' : '0'}"></button>` : ''}</div>`;
+  }).join('')}</div>`;
+}
+
 function heatSetting(st) {
   const h = st.heating;
   if (!h) return null;
@@ -1583,6 +1661,7 @@ function flatOverview(fid, st, tenancy) {
       })()}
         <dt>Tenant can choose</dt><dd>${st.maintenance ? 'Anything, from the screen (maintenance mode)' : set ? 'No: set by you' : `${esc(deg(h.min))} to ${esc(deg(h.max))}`}</dd>
         ${(h.heaters || []).length < 2 ? '' : (h.heaters || []).map((x) => `<dt>${esc(bare(x.name, fid))}</dt><dd class="heater-row">${!x.online ? 'Not responding' : x.mode === 'off' ? 'Off' : `Set to ${esc(deg(x.set))}${x.reads != null ? ` · reads ${esc(deg(x.reads))}` : ''}`}${x.online && x.by_room && !st.maintenance ? '<small class="t-small"> · worked from the room’s reading</small>' : ''}${st.maintenance && x.online && can('control') ? ` <button type="button" class="linkbtn${pend('heat')}" data-act="heater-set" data-heater="${esc(x.entity)}" data-name="${esc(bare(x.name, fid))}" data-set="${esc(x.set ?? '')}">Set it<span class="sr"> (${esc(bare(x.name, fid))})</span></button>` : ''}</dd>`).join('')}</dl>
+        ${powerRows(fid, (h.heaters || []).map((x) => ({ entity: x.entity, name: bare(x.name, fid), online: x.online, on: x.mode !== 'off', off_by: x.off_by })))}
         ${(h.heaters || []).length && can('control') && !st.maintenance ? '<p class="kit-note">The building sets each heater from the flat\'s temperature. To set heaters by hand, put the flat in maintenance mode.</p>' : ''}
       ${can('control') ? `<div class="card__actions"><span class="kit-note">${st.maintenance ? `Sets every heater to it now${(h.heaters || []).length > 1 ? '; set one heater by hand above' : ''}.` : 'Changing it here takes over from the tenant.'}</span><div class="kit-row"><button type="button" class="btn btn--secondary btn--sm${pend('heat')}" data-act="heat-fixed">Set a temperature</button><button type="button" class="btn btn--secondary btn--sm${pend('heat')}" data-act="heat-max">Set a maximum</button>${h.override ? `<button type="button" class="btn btn--quiet btn--sm${pend('heat')}" data-act="heat-clear">Give control back</button>` : ''}</div></div>` : ''}</div></section>`);
   }
@@ -1621,7 +1700,7 @@ function flatOverview(fid, st, tenancy) {
   if (st.towel_rail) {
     const t = st.towel_rail;
     cards.push(`<section class="card" aria-labelledby="c-towel"><div class="card__head">${icoSq('thermo')}<h3 id="c-towel">${st.cylinder ? 'Towel rail and hot water' : 'Towel rail'}<small>${t.until ? `Off by itself at ${esc(time(new Date(t.until * 1000)))}` : "Runs on the tenant's timer"}</small></h3><span class="pill pill--${!t.online ? 'off' : t.on ? 'ok' : 'off'}">${!t.online ? 'Not responding' : t.on ? 'On' : 'Off'}${t.reads != null ? ` · ${esc(deg(t.reads))}` : ''}</span></div>
-      <div class="card__body"><dl class="facts"><dt>Now</dt><dd>${!t.online ? 'Not responding' : t.on ? 'On' : 'Off'}${t.reads != null ? ` · reads ${esc(deg(t.reads))}` : ''}</dd>${t.set != null ? `<dt>Set to</dt><dd>${esc(deg(t.set))}</dd>` : ''}<dt>Timer</dt><dd>${t.until ? `Off by itself at ${esc(time(new Date(t.until * 1000)))}` : 'Not running'}</dd></dl>
+      <div class="card__body"><dl class="facts"><dt>Now</dt><dd>${!t.online ? 'Not responding' : t.on ? 'On' : 'Off'}${t.reads != null ? ` · reads ${esc(deg(t.reads))}` : ''}</dd>${t.set != null ? `<dt>Set to</dt><dd>${esc(deg(t.set))}</dd>` : ''}<dt>Timer</dt><dd>${t.until ? `Off by itself at ${esc(time(new Date(t.until * 1000)))}` : 'Not running'}</dd></dl>${powerRows(fid, (t.entities || []).map((e) => ({ entity: e, name: 'Towel rail', online: t.online, on: !!t.on, off_by: t.off_by })))}
       ${!can('control') || !t.online ? '' : `<div class="card__actions"><div class="kit-row">${st.maintenance ? `<button type="button" class="btn btn--secondary btn--sm${pend('towel')}" data-act="towel-set" data-set="${esc(t.set ?? '')}" data-lo="${esc((t.range || [])[0] ?? 30)}" data-hi="${esc((t.range || [])[1] ?? 70)}">Set its temperature</button>` : ''}${t.on ? `<button type="button" class="btn btn--secondary btn--sm${pend('towel')}" data-act="towel-more">${esc(t.more)} more minutes</button><button type="button" class="btn btn--secondary btn--sm${pend('towel')}" data-act="towel-off">Turn off</button>` : `<button type="button" class="btn btn--secondary btn--sm${pend('towel')}" data-act="towel-on"${st.occupied || st.maintenance ? '' : ' disabled title="An empty flat\'s towel rail is kept off"'}>On for ${esc(t.minutes)} minutes</button>`}</div></div>`}</div></section>`);
     if (st.cylinder) slot['c-towel'] = slot['c-towel'].replace(/<\/div><\/section>$/, `<div class="slot-part">${cylinderCard(st, true)}</div></div></section>`);
   } else if (st.cylinder) slot['c-towel'] = cylinderCard(st);
@@ -1727,7 +1806,7 @@ function flatTenancy(fid, st, tenancy) {
   return `<div class="grid3">${cards.join('')}</div>
     <section class="card" aria-labelledby="c-tns"><div class="card__head">${icoSq('history')}<h3 id="c-tns">Tenancies of this flat<small>Before, now and next</small></h3><button type="button" class="btn btn--primary btn--sm" data-act="tenancy-add" data-flat="${esc(fid)}">${ico('plus')}Add a tenancy</button></div>
       <div class="card__body">${list.length ? `<table class="table"><thead><tr><th>Reference</th><th>From</th><th>To</th><th>Status</th><th>Students' app</th><th class="num"><span class="sr">Change</span></th></tr></thead><tbody>${list.map((x) => `<tr><td><b>${esc(x.ref)}</b></td><td>${esc(dateText(x.start))}</td><td>${esc(dateText(x.end))}</td><td><span class="pill pill--${tone[tenancyStatus(x)]}">${esc(tenancyStatus(x))}</span></td><td>${esc(appShort(x)) || '–'}</td><td class="num"><button type="button" class="btn btn--quiet btn--sm" data-act="tenancy-edit" data-id="${esc(x.id)}" aria-label="Change tenancy ${esc(x.ref)}">Change</button></td></tr>`).join('')}</tbody></table>` : '<p class="kit-note">None yet.</p>'}</div></section>
-    <div class="banner">${ico('help')}<div><b>The tenancy decides everything</b><span>The flat is occupied while a tenancy covers today: its screen, the tenant's app and the empty-flat settings follow by themselves. Nothing personal is kept beyond the reference and email.</span></div></div>`;
+    <div class="banner">${ico('help')}<div><b>The tenancy decides everything</b><span>The flat is let while a tenancy covers today: its screen, the tenant's app and the empty-flat settings follow by themselves. Nothing personal is kept beyond the reference and email.</span></div></div>`;
 }
 
 const HIST_KINDS = { all: ['Everything', null], heating: ['Heating', /heat|temperature|radiator|heater|towel|frost/i], water: ['Water', /water|leak|valve|flush/i], lights: ['Lights', /light/i], air: ['Fresh air', /ventilation|boost|purge|bypass|fresh air/i], tenancy: ['Tenancy', /tenanc|away|move|invite|phone/i] };
@@ -1747,9 +1826,9 @@ function flatHistory(fid) {
       <div class="view-by kit-push" role="group" aria-label="Period">${[[1, 'Today'], [7, '7 days'], [30, '30 days']].map(([d, label]) => `<button type="button" class="${d === days ? 'is-on' : ''}" data-act="hist-days" data-d="${d}" aria-pressed="${d === days}">${label}</button>`).join('')}</div>
       <a class="btn btn--secondary btn--sm" href="/api/log.csv?flat=${encodeURIComponent(fid)}" download>${ico('upload')}Download CSV</a></div>
     <div class="grid3 grid3--charts">
-      ${chart('h-temp', 'thermo', 'Temperature', 'The room against the floor’s average occupied flat', temp ? lineChart('h-temp', [{ data: temp.mine, title: 'Temperature' }, { data: temp.avg }], '°', labels(temp)) : '<p class="kit-note">No temperature readings.</p>', '<span><i class="k1"></i>This flat</span><span><i class="k2"></i>Floor average</span>')}
-      ${chart('h-kwh', 'bolt', 'Electricity', 'kWh against the floor’s average occupied flat', kwh ? barChart('h-kwh', kwh.mine, kwh.avg, labels(kwh), '', 'Electricity in kWh') : '<p class="kit-note">No electricity meter.</p>', kwh ? `<span><i class="k1"></i>This flat · ${sum(kwh.mine).toFixed(1)} kWh</span><span><i class="k2"></i>Floor average · ${sum(kwh.avg).toFixed(1)}</span>` : '')}
-      ${chart('h-water', 'drop', 'Water', 'Litres against the floor’s average occupied flat', lit ? barChart('h-water', lit.mine, lit.avg, labels(lit), '', 'Water in litres') : '<p class="kit-note">No water meter.</p>', lit ? `<span><i class="k1"></i>This flat · ${Math.round(sum(lit.mine))} litres</span><span><i class="k2"></i>Floor average · ${Math.round(sum(lit.avg))}</span>` : '')}
+      ${chart('h-temp', 'thermo', 'Temperature', 'The room against the floor’s average let flat', temp ? lineChart('h-temp', [{ data: temp.mine, title: 'Temperature' }, { data: temp.avg }], '°', labels(temp)) : '<p class="kit-note">No temperature readings.</p>', '<span><i class="k1"></i>This flat</span><span><i class="k2"></i>Floor average</span>')}
+      ${chart('h-kwh', 'bolt', 'Electricity', 'kWh against the floor’s average let flat', kwh ? barChart('h-kwh', kwh.mine, kwh.avg, labels(kwh), '', 'Electricity in kWh') : '<p class="kit-note">No electricity meter.</p>', kwh ? `<span><i class="k1"></i>This flat · ${sum(kwh.mine).toFixed(1)} kWh</span><span><i class="k2"></i>Floor average · ${sum(kwh.avg).toFixed(1)}</span>` : '')}
+      ${chart('h-water', 'drop', 'Water', 'Litres against the floor’s average let flat', lit ? barChart('h-water', lit.mine, lit.avg, labels(lit), '', 'Water in litres') : '<p class="kit-note">No water meter.</p>', lit ? `<span><i class="k1"></i>This flat · ${Math.round(sum(lit.mine))} litres</span><span><i class="k2"></i>Floor average · ${Math.round(sum(lit.avg))}</span>` : '')}
     </div>
     <section class="card card--scroll hist-log" aria-labelledby="h-log"><div class="card__head">${icoSq('history')}<h3 id="h-log">Everything that happened<small>Newest first · ${entries.length} shown</small></h3>
       <div class="chips" role="group" aria-label="Who">${Object.entries(HIST_WHO).map(([k, label]) => `<button type="button" class="chip${k === who ? ' is-on' : ''}" data-act="hist-who" data-w="${k}" aria-pressed="${k === who}">${label}</button>`).join('')}</div></div>
@@ -1869,7 +1948,7 @@ function tenanciesPage() {
       <div class="card__actions"><div class="kit-row"><button type="button" class="btn btn--secondary btn--sm" data-act="t-view" data-v="needs">See who needs you</button></div></div></div></section>
   </div>`;
   const head = `<div class="toolbar--head"><button type="button" class="btn btn--secondary" data-act="t-moveout">Move flats out</button><button type="button" class="btn btn--secondary" data-act="t-import">${ico('upload')}Import from a spreadsheet</button><button type="button" class="btn btn--gold" data-act="tenancy-add">${ico('plus')}Add a tenancy</button></div>`;
-  $('page').innerHTML = `${head}<p class="lede page-sub">A flat is occupied while a tenancy covers today; its screen and the tenant's access follow.</p>
+  $('page').innerHTML = `${head}<p class="lede page-sub">A flat is let while a tenancy covers today; its screen and the tenant's access follow.</p>
     ${importCard()}${figures}<div class="kit-row t-tools">${chips}<label class="input input--find kit-push">${ico('search')}<input id="tfilter" type="search" placeholder="Find a flat or reference" value="${esc(s.tfilter || '')}" aria-label="Find a flat or reference"></label></div>
     ${table}${cards}${turnoverCard()}`;
   $('tfilter').oninput = (e) => { s.tfilter = e.target.value; soon(); };
@@ -2266,6 +2345,7 @@ async function settingsPage() {
     <div class="actions"><button type="button" class="btn btn--gold" data-act="save-settings">Save building settings</button>
       <button type="button" class="btn" data-act="reset-settings">Back to the defaults</button></div>`;
   sectionsAside($('page'));
+  navParts('settings', route().id);
 }
 
 // Luxeia only, for commissioning: every job and the alerts' history cleared (the owner, 22 December 2026)
@@ -2336,6 +2416,9 @@ function sectionsAside(page) {
   }
   const ids = cards.map((c) => c.querySelector('h2[id]').id);
   const want = route().id && ids.includes(route().id) ? route().id : ids.includes(s.setSec) ? s.setSec : ids[0];
+  // The menu lists the sections beneath Settings
+  s.settingSections = cards.map((c) => { const h = c.querySelector('h2[id]'); return [h.id, h.firstChild.textContent.trim()]; });
+  s.settingWant = want;
   s.setSec = want;
   const main = document.createElement('div');
   main.className = 'settings-main';
@@ -2631,24 +2714,18 @@ function maintenancePage() {
   } else if (tab === 'flush') {
     card = `<section class="card" aria-labelledby="m-flush"><div class="card__head">${icoSq('drop')}<h3 id="m-flush">Outlets to flush<small>No water drawn for ${m.settings.stagnation_days} days or more: water standing in the pipes is a legionella risk. ${m.settings.flush_jobs ? 'Each gets a job, which closes itself once water is drawn.' : 'Jobs for these are switched off.'}</small></h3></div>
       <div class="card__body">${m.flush.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Flat</th><th>Last water drawn</th><th>The flat</th><th class="status">Job</th></tr></thead><tbody>
-        ${m.flush.map((x) => { const j = flushJob(x.flat); return `<tr><td><a href="#/flat/${encodeURIComponent(x.flat)}">Flat ${esc(x.flat)}</a></td><td>${esc(when(x.last_flow))} (${x.days} days)</td><td>${x.occupied ? 'Occupied' : 'Empty'}</td><td class="status">${j ? `<a class="joblink" href="${jobLink(j)}">${esc(j.id)}</a>` : '–'}</td></tr>`; }).join('')}
+        ${m.flush.map((x) => { const j = flushJob(x.flat); return `<tr><td><a href="#/flat/${encodeURIComponent(x.flat)}">Flat ${esc(x.flat)}</a></td><td>${esc(when(x.last_flow))} (${x.days} days)</td><td>${x.occupied ? 'Let' : 'Empty'}</td><td class="status">${j ? `<a class="joblink" href="${jobLink(j)}">${esc(j.id)}</a>` : '–'}</td></tr>`; }).join('')}
       </tbody></table></div>` : '<div class="empty"><strong>None</strong><span>Water has been drawn in every flat recently.</span></div>'}</div></section>`;
   } else {
     const shownB = m.batteries.slice(0, s.mbatAll ? undefined : 12);
     card = `<section class="card" aria-labelledby="m-bat"><div class="card__head">${icoSq('bolt')}<h3 id="m-bat">Leak sensor batteries<small>Lowest first. ${low.length ? `${low.length} low: change ${low.length === 1 ? 'it' : 'them'} before the sensor stops reporting.` : 'None are low.'}</small></h3>${m.batteries.length > 12 ? `<button type="button" class="btn btn--quiet btn--sm" data-act="mt-batteries">${s.mbatAll ? 'Show the lowest only' : `Show all ${m.batteries.length}`}</button>` : ''}</div>
-      <div class="card__body">${m.batteries.length ? `<div class="list batteries">${shownB.map((b) => `<div class="row row--battery"><span class="pill pill--${b.critical ? 'urgent' : b.low ? 'look' : 'ok'}">${b.critical ? 'Change now' : b.low ? 'Low' : 'Fine'}</span><span class="row__main"><a href="#/flat/${encodeURIComponent(b.flat)}"><b>Flat ${esc(b.flat)}</b></a></span><span class="meter${b.critical ? '' : b.low ? ' meter--look' : ' meter--ok'} battery" role="img" aria-label="${b.battery}%"><i data-pct="${b.battery}"></i></span><b class="row__value">${b.battery}%</b></div>`).join('')}</div>`
+      <div class="card__body">${m.batteries.length ? `<div class="bat-grid">${shownB.map((b) => `<div class="bat"><a class="bat__flat" href="#/flat/${encodeURIComponent(b.flat)}">Flat ${esc(b.flat)}</a><span class="pill pill--${b.critical ? 'urgent' : b.low ? 'look' : 'ok'}">${b.critical ? 'Change now' : b.low ? 'Low' : 'Fine'}</span><span class="meter${b.critical ? '' : b.low ? ' meter--look' : ' meter--ok'} bat__meter" role="img" aria-label="${b.battery}%"><i data-pct="${b.battery}"></i></span><b class="bat__pct">${b.battery}%</b></div>`).join('')}</div>`
         : '<div class="empty"><span>No leak sensors are reporting their batteries yet.</span></div>'}</div></section>`;
   }
-  const head = `<div class="toolbar--head"><a class="btn btn--secondary" href="/api/maintenance.csv" download>${ico('upload')}Download the register</a>${manage ? `<button type="button" class="btn btn--gold" data-act="mt-add">${ico('plus')}Add a check</button>` : ''}</div>`;
+  const head = `<div class="toolbar--head">${can('settings') ? `<button type="button" class="btn btn--secondary" data-act="mt-settings">${ico('sliders')}Maintenance settings</button>` : ''}<a class="btn btn--secondary" href="/api/maintenance.csv" download>${ico('upload')}Download the register</a>${manage ? `<button type="button" class="btn btn--gold" data-act="mt-add">${ico('plus')}Add a check</button>` : ''}</div>`;
   const sub = [statLate ? `${statLate} statutory check${statLate === 1 ? '' : 's'} overdue` : '', `${checks.length} checks in the register`, `reminders ${m.settings.remind_days} days before`].filter(Boolean).join(' · ');
-  $('page').innerHTML = `${head}<p class="lede page-sub">${esc(sub)}</p>${figures}<div class="kit-row mt-tools">${tabs}${chips}</div>${card}
-    <div class="banner">${ico('help')}<div><b>A starting point, not a rulebook</b>These are a suggested UK register. Change any line to match the building's own risk assessments, or add your own. Fire tests are recorded here only: fire safety is wired and run separately.</div></div>
-    ${can('settings') ? `<section class="card settings-card" aria-labelledby="m-set"><div class="card__head">${icoSq('sliders')}<h3 id="m-set">Maintenance settings<small>When jobs are raised by themselves</small></h3></div><div class="card__body">
-      <label class="setting" for="mt-remind"><span class="setting__label">Raise a check's job this many days before it's due</span><span class="unit"><input id="mt-remind" type="number" min="0" max="90" step="1" value="${m.settings.remind_days}"><span>days</span></span></label>
-      <label class="setting" for="mt-auto"><span class="setting__label">Raise jobs for checks coming due</span><input id="mt-auto" type="checkbox"${m.settings.auto_jobs ? ' checked' : ''}></label>
-      <label class="setting" for="mt-stag"><span class="setting__label">Flush a flat's outlets after no water for</span><span class="unit"><input id="mt-stag" type="number" min="0.5" max="60" step="0.5" value="${m.settings.stagnation_days}"><span>days</span></span></label>
-      <label class="setting" for="mt-flush"><span class="setting__label">Raise a job for each flat to flush</span><input id="mt-flush" type="checkbox"${m.settings.flush_jobs ? ' checked' : ''}></label>
-      <div class="card__actions"><div class="kit-row"><button type="button" class="btn btn--secondary" data-act="mt-settings">Save maintenance settings</button></div></div></div></section>` : ''}`;
+  // The page fits the window, the register scrolling inside; its settings are behind a button (the owner, 23 December 2026)
+  $('page').innerHTML = `${head}<p class="lede page-sub">${esc(sub)}. A suggested UK register: change any line to match the building's own risk assessments. Fire tests are only recorded here; fire safety is wired and run separately.</p>${figures}<div class="kit-row mt-tools">${tabs}${chips}</div><div class="fit fit--one">${card}</div>`;
 }
 
 async function checkDialog(c) {
@@ -2706,7 +2783,16 @@ async function maintenanceClick(act, el) {
     const r = await api('DELETE', `/api/maintenance/${c.id}`);
     if (r.ok) { s.m = r; toast('Removed from the register.'); render(); } else toast(r.error);
   } else if (act === 'mt-settings') {
-    const r = await api('PUT', '/api/maintenance-settings', { remind_days: parseFloat($('mt-remind').value), stagnation_days: parseFloat($('mt-stag').value), auto_jobs: $('mt-auto').checked, flush_jobs: $('mt-flush').checked });
+    const m = s.m.settings;
+    const tick = (name, label, on) => ({ html: `<label class="setting setting--tick"><span class="setting__label">${label}</span><input name="${name}" type="checkbox"${on ? ' checked' : ''}></label>` });
+    const v = await ask({ title: 'Maintenance settings', ok: 'Save maintenance settings', fields: [
+      { html: '<p class="note">When the building raises maintenance jobs by itself.</p>' },
+      { name: 'remind', label: "Raise a check's job this many days before it's due", type: 'number', value: m.remind_days, min: 0, max: 90, step: 1 },
+      tick('auto', 'Raise jobs for checks coming due', m.auto_jobs),
+      { name: 'stag', label: "Flush a flat's outlets after this many days with no water", type: 'number', value: m.stagnation_days, min: 0.5, max: 60, step: 0.5 },
+      tick('flush', 'Raise a job for each flat to flush', m.flush_jobs)] });
+    if (!v) return true;
+    const r = await api('PUT', '/api/maintenance-settings', { remind_days: parseFloat(v.remind), stagnation_days: parseFloat(v.stag), auto_jobs: v.auto === 'on', flush_jobs: v.flush === 'on' });
     if (r.ok) { s.m = r; toast('Maintenance settings saved.'); render(); } else toast(r.error);
   } else return false;
   return true;
@@ -3109,6 +3195,17 @@ document.addEventListener('click', async (e) => {
     if (r.ok && !r.toasted) toast(act === 'mm-start' ? `Flat ${fid} is in ${v.kind === 'permanent' ? 'permanent ' : ''}maintenance mode.` : 'Extended.');
     return;
   }
+  if (act === 'heater-power') {
+    const on = el.dataset.on === '1';
+    let reason = '';
+    if (!on && !st.maintenance) {
+      const v = await ask({ title: `Turn ${el.dataset.name} off?`, ok: 'Turn it off', fields: [{ html: '<p class="note">It stays off until you turn it back on: the building, a schedule and the tenant won\'t turn it on. Frost protection still can.</p>' }, reasonField], check: needReason });
+      if (!v) return;
+      reason = v.reason;
+    }
+    await command(fid, 'heater.power', { heater: el.dataset.heater, name: el.dataset.name, on, reason }, `${fid}:heat`);
+    return;
+  }
   if (act === 'heater-set' || act === 'towel-set') {
     const heater = act === 'heater-set';
     const lo = heater ? 5 : Number(el.dataset.lo || 30), hi = heater ? 35 : Number(el.dataset.hi || 70);
@@ -3267,10 +3364,20 @@ document.addEventListener('click', async (e) => {
     return;
   }
   if (act === 'light') {
+    // The button says so the moment it's tapped (the owner, 23 December 2026: the light switched at once
+    // but the button waited for the live update); put back if the floor refuses
     const l = st.lights[Number(el.dataset.circuit)];
-    await command(fid, 'lights.set', { circuit: l.circuit, on: !l.on }, `${fid}:light:${l.circuit}`);
+    const was = l.on;
+    l.on = !was;
+    render();
+    const r = await command(fid, 'lights.set', { circuit: l.circuit, on: !was }, `${fid}:light:${l.circuit}`);
+    if (!r.ok) { l.on = was; render(); }
   } else if (act === 'lights-off') {
-    await command(fid, 'lights.all', { on: false }, `${fid}:lights`);
+    const was = st.lights.map((l) => l.on);
+    for (const l of st.lights) if (l.on !== null) l.on = false;
+    render();
+    const r = await command(fid, 'lights.all', { on: false }, `${fid}:lights`);
+    if (!r.ok) { st.lights.forEach((l, i) => { l.on = was[i]; }); render(); }
   } else if (act === 'water-off') {
     const v = await ask({ title: `Turn off flat ${fid}'s water?`, fields: [reasonField], ok: 'Turn it off', danger: true, check: needReason });
     if (v) await command(fid, 'water.close', { reason: v.reason }, `${fid}:water`);
@@ -3423,7 +3530,7 @@ function applyTheme(mode = 'system') {
   };
   for (const sheet of document.styleSheets) { try { walk(sheet.cssRules); } catch { /* another origin's sheet */ } }
   const btn = $('theme-btn');
-  if (btn) { btn.textContent = THEME_WORDS[mode] || THEME_WORDS.system; btn.setAttribute('aria-label', `${THEME_WORDS[mode]}. Change it`); }
+  if (btn) { $('theme-words').textContent = THEME_WORDS[mode] || THEME_WORDS.system; btn.setAttribute('aria-label', `${THEME_WORDS[mode] || THEME_WORDS.system}. Change it`); btn.title = THEME_WORDS[mode] || THEME_WORDS.system; }
 }
 
 async function nextTheme() {
@@ -3438,8 +3545,17 @@ async function nextTheme() {
 // Your account (docs/ui-kit/your-account-light.html, the owner, 22 December 2026): each person's own
 // details and choices, kept with their account so they follow them to any computer or phone
 const TEXT_SCALE = { normal: '', larger: '112.5%', largest: '125%' };
+function foldNav(folded) {
+  document.body.classList.toggle('nav-folded', folded);
+  $('nav-fold').setAttribute('aria-pressed', String(folded));
+  $('nav-fold').setAttribute('aria-label', folded ? 'Open the menu' : 'Fold the menu');
+  $('nav-fold').innerHTML = `<svg class="ico" aria-hidden="true"><use href="#i-${folded ? 'panel-open' : 'panel'}"/></svg>`;
+  for (const a of document.querySelectorAll('.nav__item')) a.title = folded ? a.textContent.trim() : '';
+}
+
 function applyMe(me) {
   applyTheme(me.theme || 'system');
+  foldNav(me.nav === 'folded');
   document.documentElement.style.fontSize = TEXT_SCALE[me.text_size] || '';
   const av = $('me-avatar');
   if (av) {
@@ -3541,7 +3657,67 @@ function signedIn(me) {
   connect();
   render();
   if (me.must_change) changePassword(true);
+  else if (unseenNews(me).length) whatsNew(true);
+  newsDot();
 }
+
+// What's new (docs/ui-kit/whats-new.html, the owner, 23 December 2026): once after an update, to each
+// person, only when there's something new since they last saw it (kept on their account, not the
+// computer); the megaphone at the top keeps the history
+const newsFor = (me) => WHATS_NEW.map((e) => ({ ...e, lines: e.lines.filter((l) => l[2] !== 'luxeia' || me.role === 'owner') })).filter((e) => e.lines.length);
+function unseenNews(me) {
+  const all = newsFor(me);
+  if (!me.seen) return all.slice(0, 1);   // someone new, or before What's new: the latest only
+  return all.filter((e) => newer(e.version, me.seen));
+}
+function newsDot() { if (s.me) $('whats-new-dot').hidden = !unseenNews(s.me).length; }
+function newsDate(iso) { return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long' }).format(new Date(`${iso}T12:00:00`)); }
+function whatsNew(auto = false) {
+  const me = s.me;
+  const fresh = unseenNews(me);
+  const list = auto ? fresh : newsFor(me);
+  closeWhatsNew();
+  const pop = document.createElement('div');
+  pop.className = 'wn';
+  pop.id = 'whats-new';
+  pop.setAttribute('role', 'dialog');
+  pop.setAttribute('aria-labelledby', 'wn-title');
+  const KIND = { New: 'gold', Better: 'info', Fixed: 'green' };
+  const since = me.seen && auto ? 'Since you last looked' : 'The latest changes to the app';
+  pop.innerHTML = `<div class="wn__head">${icoSq('megaphone')}<div><h2 id="wn-title">What's new</h2><span>${since}</span></div>
+      <button type="button" class="icon-btn" data-act="wn-close" aria-label="Close">${ico('x')}</button></div>
+    <div class="wn__body">${list.map((e) => `<section class="wn__rel${fresh.includes(e) ? '' : ' is-old'}"><h3>Version ${esc(e.version)}<span>${esc(newsDate(e.date))}</span></h3>
+      <ul>${e.lines.map(([k, words]) => `<li><span class="pill pill--${KIND[k] || 'info'}">${esc(k)}</span><span>${words}</span></li>`).join('')}</ul></section>`).join('')}</div>
+    <div class="wn__foot"><span>Version ${esc(PAGE_VERSION || '–')} · build ${esc(PAGE_BUILD.slice(0, 6) || '–')}</span><button type="button" class="btn btn--gold" data-act="wn-done">Got it</button></div>`;
+  document.body.appendChild(pop);
+  // Just below the megaphone, its right edge near the button's
+  const b = $('whats-new-btn').getBoundingClientRect();
+  pop.style.top = `${Math.round(b.bottom + 10)}px`;
+  pop.style.right = `${Math.max(16, Math.round(innerWidth - b.right - 24))}px`;
+  pop.style.maxHeight = `${Math.round(innerHeight - b.bottom - 30)}px`;
+  $('whats-new-btn').setAttribute('aria-expanded', 'true');
+  pop.querySelector('[data-act="wn-done"]').focus({ preventScroll: true });
+}
+function closeWhatsNew() {
+  const was = $('whats-new');
+  if (was) was.remove();
+  $('whats-new-btn').setAttribute('aria-expanded', 'false');
+}
+async function newsSeen() {
+  closeWhatsNew();
+  const newest = WHATS_NEW[0].version;
+  if (!s.me || s.me.seen === newest) return;
+  s.me.seen = newest;
+  newsDot();
+  await api('PUT', '/api/me', { seen: newest });
+}
+$('whats-new-btn').addEventListener('click', () => { if ($('whats-new')) newsSeen(); else whatsNew(false); });
+document.addEventListener('click', (e) => {
+  const act = e.target.closest('[data-act="wn-done"], [data-act="wn-close"]');
+  if (act) { newsSeen(); return; }
+  if ($('whats-new') && !e.target.closest('#whats-new, #whats-new-btn')) newsSeen();
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('whats-new')) newsSeen(); });
 
 $('signin-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -3600,8 +3776,14 @@ $('find').addEventListener('submit', (e) => {
   $('find-q').value = '';
   $('find-q').blur();
 });
-$('change-password').addEventListener('click', () => changePassword());
 $('theme-btn').addEventListener('click', () => nextTheme());
+$('stale-reload').addEventListener('click', () => location.reload());
+// Fold the menu to its icons (kept on this person's account, like light or dark)
+$('nav-fold').addEventListener('click', async () => {
+  const folded = !document.body.classList.contains('nav-folded');
+  foldNav(folded);
+  if (s.me) { s.me.nav = folded ? 'folded' : 'open'; await api('PUT', '/api/me', { nav: s.me.nav }); }
+});
 document.addEventListener('change', (e) => { if (e.target.id === 'me-start') { saveMe({ start: e.target.value }, 'The app opens on that page from now on.'); return; } const el = e.target.closest('[data-act="pol-toggle"]'); if (el) policyToggle(el); const t = e.target.closest('[data-act="cm-tick"]'); if (t) commissionClick('cm-tick', t); });
 window.addEventListener('hashchange', () => { reportsReset(); if (route().page === 'staff') s.staff = null; if (route().page === 'maintenance') s.m = null; if (route().page === 'messages') s.msgs = null; if (route().page === 'policies') s.pol = null; if (route().page === 'commissioning') s.cm = null; if (route().page === 'commission') s.cmFlat = null; if (route().page === 'devices') s.dev = null; if (route().page === 'support') s.sup = null; if (route().page === 'flats') loadPower(true); render(); $('page').focus({ preventScroll: true }); window.scrollTo(0, 0); });
 setInterval(() => { if (s.me) render(); }, 30000);
@@ -3646,7 +3828,7 @@ const BK_ROWS = [
   ['towel', 'Towel rails', 'thermo', 'control', [['towel_off', 'Off'], ['towel_on', 'On for its usual time']]],
   ['water', 'Water', 'drop', 'water', [['water_off', 'Turn off'], ['water_on', 'Turn back on']]],
 ];
-const BK_ONLY = [['all', 'Every flat'], ['occupied', 'Occupied'], ['empty', 'Empty'], ['maintenance', 'In maintenance']];
+const BK_ONLY = [['all', 'Every flat'], ['occupied', 'Let'], ['empty', 'Empty'], ['maintenance', 'In maintenance']];
 function bkState() {
   if (!s.bkf) s.bkf = { kind: 'building', block: '', floors: [], flats: '', only: 'all', rows: {}, hours: (s.b.maintenance_mode || {}).hours || 4, permanent: false, temp: 20, reason: '' };
   return s.bkf;
@@ -3786,7 +3968,7 @@ function airAndSound(st) {
   const n = (v, d = 0) => (v == null ? '–' : Number(v).toFixed(d));
   const rows = [];
   const row = (icon, name, what, val, unit, [tone, word]) => rows.push(`<div class="aq-row"><span class="ico-sq">${ico(icon)}</span><div><b>${esc(name)}</b><small>${esc(what)}</small></div><div class="aq-v">${esc(val)}${unit ? `<small> ${esc(unit)}</small>` : ''}</div><span class="pill pill--${tone}">${esc(word)}</span></div>`);
-  if ('presence' in e) row('user', 'Someone in the room', 'From the sensor\'s presence detection (its “occupancy” reading). Used for empty-flat and welfare checks; never shown to tenants.', e.presence == null ? '–' : e.presence ? 'Yes' : 'No', '', e.presence == null ? ['off', 'No reading'] : e.presence ? ['ok', 'In'] : ['off', 'Nobody']);
+  if ('presence' in e) row('user', 'Someone in the room', 'From the sensor\'s presence detection (its own “presence” reading). Used for empty-flat and welfare checks; never shown to tenants.', e.presence == null ? '–' : e.presence ? 'Yes' : 'No', '', e.presence == null ? ['off', 'No reading'] : e.presence ? ['ok', 'In'] : ['off', 'Nobody']);
   if ('co2' in e) row('wind', 'Carbon dioxide', `How stale the air is. Fresh below ${lim('co2_fresh', 800)}; open a window or boost above ${lim('co2_stale', 1000)}.`, n(e.co2), 'ppm', band(e.co2, lim('co2_fresh', 800), lim('co2_stale', 1000), ['Fresh', 'Getting stale', 'Stale']));
   if ('pm25' in e) row('dust', 'Fine dust (PM2.5)', `Tiny particles from cooking, candles or vaping. Clean below ${lim('pm25_good', 10)}; above ${lim('pm25_poor', 25)} is poor.`, n(e.pm25, 1), 'µg/m³', band(e.pm25, lim('pm25_good', 10), lim('pm25_poor', 25), ['Clean', 'Fair', 'Poor']));
   if ('pm10' in e) row('dust', 'Larger dust (PM10)', `Dust and pollen. Clean below ${lim('pm10_good', 20)}; above ${lim('pm10_poor', 50)} is poor.${'pm1' in e || 'pm4' in e ? ` PM1 ${n(e.pm1, 1)} · PM4 ${n(e.pm4, 1)} also read.` : ''}`, n(e.pm10, 1), 'µg/m³', band(e.pm10, lim('pm10_good', 20), lim('pm10_poor', 50), ['Clean', 'Fair', 'Poor']));

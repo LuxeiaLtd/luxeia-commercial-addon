@@ -32,6 +32,7 @@ log = logging.getLogger(__name__)
 SITE = web.AppKey("site", Site)
 STAFF = web.AppKey("staff", Staff)
 APP_DIR = web.AppKey("app_dir", Path)
+APP_BUILD = web.AppKey("app_build", str)
 FIRST_CODE = web.AppKey("first_code", str)
 COOKIE = "luxeia_session"
 # The facilities app from outside the building (remote.py): the port only the tunnel uses
@@ -46,7 +47,7 @@ FACILITIES = {"lights.set": "control", "lights.all": "control", "heating.set": "
               "maintenance.start": "control", "maintenance.end": "control",
               "ventilation.purge": "control", "ventilation.cancel_purge": "control", "ventilation.bypass": "control",
               "towel_rail.on": "control", "towel_rail.more": "control", "towel_rail.off": "control", "away.start": "control", "away.end": "control",
-              "heater.set": "control", "towel_rail.set": "control"}
+              "heater.set": "control", "towel_rail.set": "control", "heater.power": "control"}
 NEEDS_REASON = {"heating.override", "ventilation.override", "water.close", "water.reopen", "maintenance.start", "ventilation.bypass"}
 CANT = "Your account can't do that. Whoever looks after staff accounts can change what you can do."
 
@@ -556,8 +557,13 @@ def building_for(site: Site, who: dict) -> dict:
 
 
 async def building(request: web.Request) -> web.Response:
+    from luxeia_site.buildstamp import version
+
     who = _need(request)
-    return web.json_response(building_for(request.app[SITE], who))
+    # The app's version and the build this controller serves now: a page opened before an update
+    # sees they differ and offers to reload (the owner, 23 December 2026)
+    return web.json_response({**building_for(request.app[SITE], who),
+                              "app": {"version": version(), "build": request.app.get(APP_BUILD, "")}})
 
 
 async def command(request: web.Request) -> web.Response:
@@ -978,7 +984,7 @@ async def get_policies(request: web.Request) -> web.Response:
          "name": "Set back the heating in an empty flat",
          "what": f"An empty flat's heating is held at {h['void']:g}° (frost and damp protection) instead of {h['start']:g}°.",
          "now": f"{len(empty)} empty flat{'s' if len(empty) != 1 else ''} held at {h['void']:g}°" if pol.get("void_heating", "on") == "on" else "Off: empty flats are kept at the temperature for a new tenancy",
-         "saves": f"Each empty flat is {h['start'] - h['void']:g}° cooler than an occupied one would start."},
+         "saves": f"Each empty flat is {h['start'] - h['void']:g}° cooler than a let one would start."},
         {"id": "void_ventilation", "setting": "policies.void_ventilation", "on": pol.get("void_ventilation", "on") == "on", "group": "Empty flats",
          "name": "Run the ventilation low in an empty flat", "what": "An empty flat's ventilation runs at its lowest setting, enough to keep the air fresh.",
          "now": f"{len(empty)} empty flat{'s' if len(empty) != 1 else ''} on low" if pol.get("void_ventilation", "on") == "on" else "Off: empty flats ventilate as usual",
@@ -1000,7 +1006,7 @@ async def get_policies(request: web.Request) -> web.Response:
          "now": "" if pol.get("air_nudge", "on") == "on" else "Off: the screen doesn't suggest it"},
         {"id": "towel_rail_timer", "setting": "policies.towel_rail_timer", "on": pol.get("towel_rail_timer", "on") == "on", "group": "Acting by itself",
          "name": "Towel rails run on a timer from the flat's screen",
-         "what": f"In an occupied flat, a towel rail is on only while its timer from the flat's screen runs "
+         "what": f"In a let flat, a towel rail is on only while its timer from the flat's screen runs "
                  f"({int((st.get('towel_rails') or {}).get('minutes', 60))} minutes a tap, Settings › Towel rails), so none is left on all day.",
          "now": "" if pol.get("towel_rail_timer", "on") == "on" else "Off: a towel rail stays as the tenant sets it",
          "saves": "Towel rails left on all day are one of a student flat's biggest wastes."},
@@ -2466,7 +2472,10 @@ async def live(request: web.Request) -> web.StreamResponse:
 
 # --- the app itself --------------------------------------------------------------------
 async def index(request: web.Request) -> web.StreamResponse:
-    return web.FileResponse(request.app[APP_DIR] / "index.html")
+    from luxeia_site.buildstamp import stamp
+
+    html = (request.app[APP_DIR] / "index.html").read_text()
+    return web.Response(text=stamp(html, request.app[APP_BUILD]), content_type="text/html")
 
 
 def _app_dir() -> Path | None:
@@ -2599,7 +2608,10 @@ def make_app(site: Site, staff: Staff, app_dir: Path | None = None, first_code: 
     r.add_post("/api/jobs/{id}/notes", add_job_note)
     folder = app_dir or _app_dir()
     if folder:
+        from luxeia_site.buildstamp import fingerprint
+
         app[APP_DIR] = folder
+        app[APP_BUILD] = fingerprint(folder)
         r.add_get("/", index)
         r.add_static("/app/", folder, follow_symlinks=False)
     return app
