@@ -162,4 +162,6 @@ export default [
   /* 159 */ "Cela n'a pas fonctionné. Réessayez dans un instant.",
   /* 160 */ 'Vos chiffres ne peuvent pas être affichés pour le moment.',
   /* 161 */ "Ce code n'est pas bon ou a expiré. Demandez-en un nouveau.",
+  /* 162 */ "Travaux dans votre logement",
+  /* 163 */ "La gestion de l'immeuble travaille dans votre logement : les commandes sont donc en pause ici jusqu'à la fin des travaux. Le chauffage, l'eau et l'éclairage continuent de fonctionner.",
 ];

@@ -109,7 +109,10 @@ function useLang(code) {
   if (!setLang(code) && document.documentElement.lang) return;
   const h = document.documentElement;
   h.lang = locale();
-  h.dir = RTL.has(getLang()) ? 'rtl' : 'ltr';
+  // Arabic and Urdu read right to left, but the screen keeps its layout (the owner, 22 December 2026:
+  // mirroring flipped the whole screen): each line of text takes its own direction (.rtl-text)
+  h.dir = 'ltr';
+  h.classList.toggle('rtl-text', RTL.has(getLang()));
   translateStatic(document);
 }
 
@@ -705,7 +708,7 @@ $('pages').addEventListener('pointerup', (e) => {
   const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
   swipe = null;
   if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
-  const i = PAGES.indexOf(s.page) + ((dx < 0) !== RTL.has(getLang()) ? 1 : -1);
+  const i = PAGES.indexOf(s.page) + (dx < 0 ? 1 : -1);
   if (i >= 0 && i < PAGES.length) show(PAGES[i]);
 });
 document.addEventListener('pointerdown', () => {

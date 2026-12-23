@@ -40,6 +40,9 @@ SENT = "If that email is on a tenancy here, a 6-digit code is on its way to it. 
 @web.middleware
 async def headers(request: web.Request, handler):
     guard = request.app[SITE].guard
+    from luxeia_site.origin import guarded, refused, same_origin
+    if guarded(request) and not same_origin(request):
+        return refused()
     try:
         if guard and decoy_path(request.path):
             # On the internet, scanners try these all day: counted, never an alarm
@@ -78,6 +81,30 @@ def _need(request: web.Request) -> dict:
     if not t:
         raise web.HTTPUnauthorized(text=json.dumps({"ok": False, "error": "Sign in again."}), content_type="application/json")
     return t
+
+
+# Each tenancy's share (the security review, 22 December 2026): one student's script could otherwise keep
+# their floor, the site controller and the log busy. Far above what a person tapping ever does
+LIMITS = {"command": (30, 60), "usage": (12, 60), "push": (10, 3600)}
+LIVE_PER_TENANCY = 5
+USED = web.AppKey("tenant_used", dict)
+LIVE_OPEN = web.AppKey("tenant_live", dict)
+
+
+def _limit(request: web.Request, t: dict, kind: str) -> None:
+    n, seconds = LIMITS[kind]
+    used = request.app[USED]
+    now = time.monotonic()
+    key = (t["tenancy"], kind)
+    recent = [s for s in used.get(key, []) if now - s < seconds]
+    if len(recent) >= n:
+        used[key] = recent
+        raise web.HTTPTooManyRequests(text=json.dumps({"ok": False, "error": "That's a lot at once. Wait a moment and try again."}),
+                                      content_type="application/json")
+    used[key] = recent + [now]
+    if len(used) > 5000:
+        for k in [k for k, v in used.items() if not v or now - v[-1] > 3600]:
+            del used[k]
 
 
 SMALL = 16 * 1024
@@ -198,6 +225,7 @@ async def flat(request: web.Request) -> web.Response:
 
 async def command(request: web.Request) -> web.Response:
     t = _need(request)
+    _limit(request, t, "command")
     site = request.app[SITE]
     body = await _body(request)
     cmd = str(body.get("command") or "")
@@ -218,6 +246,7 @@ async def push_state(request: web.Request) -> web.Response:
 
 async def push_on(request: web.Request) -> web.Response:
     t = _need(request)
+    _limit(request, t, "push")
     site = request.app[SITE]
     body = await _body(request)
     session = site.tenants.hash(request.cookies.get(COOKIE, ""))
@@ -239,6 +268,7 @@ async def push_prefs(request: web.Request) -> web.Response:
 
 async def push_off(request: web.Request) -> web.Response:
     t = _need(request)
+    _limit(request, t, "push")
     site = request.app[SITE]
     site.push.forget(site.tenants.hash(request.cookies.get(COOKIE, "")))
     site.note("The tenant turned off alerts on a phone", f"flat {t['flat']}", t["flat"])
@@ -267,6 +297,7 @@ async def usage(request: web.Request) -> web.Response:
     """Their own electricity and water, from the day their tenancy began (never the last tenant's),
     against the building's average occupied flat over the same days."""
     t = _need(request)
+    _limit(request, t, "usage")
     site = request.app[SITE]
     days = 30 if request.query.get("days") == "30" else 7
     today = site.today()
@@ -299,6 +330,20 @@ async def live(request: web.Request) -> web.StreamResponse:
     """Their flat's changes as they happen; closes when their tenancy (or session) ends."""
     t = _need(request)
     site = request.app[SITE]
+    open_now = request.app[LIVE_OPEN]
+    if open_now.get(t["tenancy"], 0) >= LIVE_PER_TENANCY:
+        raise web.HTTPTooManyRequests(text=json.dumps({"ok": False, "error": "This flat has the app open on too many phones at once."}),
+                                      content_type="application/json")
+    open_now[t["tenancy"]] = open_now.get(t["tenancy"], 0) + 1
+    try:
+        return await _live(request, t, site)
+    finally:
+        open_now[t["tenancy"]] -= 1
+        if open_now[t["tenancy"]] <= 0:
+            open_now.pop(t["tenancy"], None)
+
+
+async def _live(request: web.Request, t: dict, site) -> web.StreamResponse:
     ws = web.WebSocketResponse(heartbeat=30)
     await ws.prepare(request)
     queue: asyncio.Queue = asyncio.Queue(maxsize=100)
@@ -388,6 +433,8 @@ def make_tenant_app(site: Site, app_dir: Path | None = None) -> web.Application:
     app[SITE] = site
     app[TRIES] = {}
     app[SENDING] = set()
+    app[USED] = {}
+    app[LIVE_OPEN] = {}
     r = app.router
     r.add_post("/api/code", ask_code)
     r.add_post("/api/sign-in", give_code)

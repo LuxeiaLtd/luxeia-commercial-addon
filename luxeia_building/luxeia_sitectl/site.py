@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import time
 import uuid
 from datetime import date, datetime
@@ -113,7 +114,9 @@ class Site:
         # Every alert from raised to resolved, with when someone said "I'm on it", for reports
         self.alert_history: list[dict] = self._read("alert_history.json", [])
         self._open_alerts = {a["key"]: a for a in self.alert_history if not a.get("resolved")}
+        self._started = clock()
         self._reports_cache: dict = {}
+        self._reports_pending: dict = {}
         self.jobs = Jobs(self.folder, building.timezone, clock)
         self.maintenance = Maintenance(self.folder, building.timezone, clock)
         self.messages = Messages(self.folder, building.timezone, clock)
@@ -700,7 +703,7 @@ class Site:
         cid = uuid.uuid4().hex
         fut = self.loop.create_future()
         self.waiting[cid] = fut
-        allowed = {k: v for k, v in body.items() if k in ("circuit", "on", "target", "language")}
+        allowed = {k: v for k, v in body.items() if k in ("circuit", "on", "target", "language", "minutes", "back")}
         self.client.publish(f"{self.base}/flat/{flat}/tenant", json.dumps({**allowed, "command": command, "id": cid}), qos=1)
         try:
             return await asyncio.wait_for(fut, COMMAND_SECONDS)
@@ -856,6 +859,29 @@ class Site:
         hit = self._reports_cache.get(key)
         if cache and hit and self.clock() - hit[0] < 300:
             return hit[1]
+        # The same report asked for again while it's being worked out waits for that one (the security
+        # review, 22 December 2026: students' "My use" asked every floor's Home Assistant each time)
+        pending = self._reports_pending.get(key) if cache else None
+        if pending:
+            return await asyncio.shield(pending)
+        if cache:
+            fut = asyncio.get_running_loop().create_future()
+            self._reports_pending[key] = fut
+            try:
+                out = await self._report(key, building, alerts, log, first, last, compare, cache)
+                fut.set_result(out)
+                return out
+            except BaseException as e:
+                fut.set_exception(e)
+                fut.exception()  # read, so an unwaited failure isn't reported twice
+                raise
+            finally:
+                self._reports_pending.pop(key, None)
+        return await self._report(key, building, alerts, log, first, last, compare, cache)
+
+    async def _report(self, key, building, alerts, log, first, last, compare, cache) -> dict:
+        from . import reports
+
         start, end = reports.local_range(first, last, self.building.timezone)
         end = min(end, self.clock() + 1)
         period = reports.choose_period(start, end)
@@ -873,7 +899,34 @@ class Site:
                                      alerts, log, self.settings(), previous)
         out["later"] = sorted(set(errors) & getattr(self, "_floors_later", set()))
         if not errors and cache:
-            self._reports_cache = {key: (self.clock(), out)}
+            now = self.clock()
+            self._reports_cache = {k: v for k, v in self._reports_cache.items() if now - v[0] < 300 and k[2] == key[2]}
+            self._reports_cache[key] = (now, out)
+            while len(self._reports_cache) > 12:
+                self._reports_cache.pop(next(iter(self._reports_cache)))
+        return out
+
+    def clear_history(self, jobs: bool, alerts: bool, by: str) -> dict:
+        """Luxeia only, for commissioning (the owner, 22 December 2026: false reports fill these up):
+        every job (with its photos) and/or the alerts' history, snoozes and mutes. Alerts still true
+        now come back from the floors at once; nothing about the flats themselves changes."""
+        out = {"jobs": 0, "alerts": 0}
+        if jobs:
+            out["jobs"] = len(self.jobs.jobs)
+            for j in self.jobs.jobs:
+                shutil.rmtree(self.folder / "photos" / j["id"], ignore_errors=True)
+            self.jobs.jobs = []
+            self.jobs.save()
+            self._tell("jobs_cleared", {})
+        if alerts:
+            out["alerts"] = len(self.alert_history)
+            self.alert_history = []
+            self._open_alerts = {}
+            self._write("alert_history.json", self.alert_history)
+            self.quiet = {"snoozes": {}, "mutes": []}
+            self._write("quiet.json", self.quiet)
+        what = " and ".join(x for x, on in (("every job", jobs), ("the alerts' history", alerts)) if on)
+        self.note(f"Cleared {what} (commissioning): {out['jobs']} job(s), {out['alerts']} alert record(s)", by)
         return out
 
     def track_alerts(self, alerts: list[dict]) -> None:
@@ -891,13 +944,20 @@ class Site:
                 self.alert_history.append(rec)
                 self._open_alerts[k] = rec
                 changed = True
+                # Every alert's start and end in the log too (the owner, 22 December 2026: everything
+                # logged), once the floors have had a moment to report after the site starts
+                if now - self._started > 120:
+                    self.note(f"Alert: {a.get('text', '')}", "system", a.get("flat", ""))
             if a.get("on_it") and not rec.get("acked"):
                 rec["acked"], rec["acked_by"] = now, a["on_it"]
                 changed = True
         for k in list(self._open_alerts):
             if k not in keys:
-                self._open_alerts.pop(k)["resolved"] = now
+                gone = self._open_alerts.pop(k)
+                gone["resolved"] = now
                 changed = True
+                if now - self._started > 120:
+                    self.note(f"Alert cleared: {gone.get('text', '')}", "system", gone.get("flat", ""))
         if changed:
             del self.alert_history[:-ALERT_HISTORY_KEEP]
             self._write("alert_history.json", self.alert_history)
@@ -1177,7 +1237,9 @@ class Site:
     def _mobiles(self) -> dict[str, str]:
         if not self.staff:
             return {}
-        return {e: p["mobile"] for e, p in self.staff.people.items() if p.get("mobile") and p.get("status", "active") == "active"}
+        # Each person may turn their own text alerts off (their account page)
+        return {e: p["mobile"] for e, p in self.staff.people.items() if p.get("mobile") and p.get("status", "active") == "active"
+                and p.get("texts", True)}
 
     async def send_texts(self) -> None:
         from .texts import words

@@ -81,8 +81,14 @@ LANGUAGE_NAMES = {"en": "English", "zh-Hans": "Chinese (Simplified)", "zh-Hant":
 
 
 def describe(command: str, changes: dict, body: dict, flat) -> str:
-    """A facilities action in plain words for the log ('' for those not logged
-    here: lights, and the water, which leak.py describes itself)."""
+    """An action in plain words for the log ('' only for the water, which leak.py describes itself)."""
+    if command == "lights.set":
+        names = list(getattr(flat, "lights", None) or [])
+        c = body.get("circuit")
+        name = names[int(c)] if str(c).isdigit() and int(c) < len(names) else "A light"
+        return f"{name} switched {'on' if body.get('on') else 'off'}"
+    if command == "lights.all":
+        return f"Every light switched {'on' if body.get('on') else 'off'}"
     if command == "heating.override":
         ov = changes.get("heating_override")
         if not ov:
@@ -183,6 +189,14 @@ def _setting(st: dict | None) -> tuple:
     if not st:
         return (None, None)
     return (st.get("state"), (st.get("attributes") or {}).get("temperature"))
+
+
+def _change_words(old: dict, new: dict) -> str:
+    """What changed on a device, in plain words: "off to on", "heat to 24°"."""
+    def words(st):
+        t = (st.get("attributes") or {}).get("temperature")
+        return f"{st.get('state')}" + (f" at {t:g}°" if isinstance(t, (int, float)) else "")
+    return f"{words(old)} to {words(new)}"
 
 
 def _num_or(v, default):
@@ -516,6 +530,14 @@ class Controller:
                 log.warning("Flat %s: couldn't put %s back: %s", fid, entity_id, e)
             finally:
                 self._hand.pop(entity_id, None)
+        # Everything is logged (the owner, 22 December 2026): a light, heater, towel rail, fresh-air relay
+        # or the valve changed by anything but this floor (a wall switch, the device's own buttons, Home
+        # Assistant), whether or not the building then puts it back
+        if (new and old and entity_id in (set(fe.lights) | set(_controlled(fe)) | ({fe.valve} if fe.valve else set()))
+                and old.get("state") not in GONE and new.get("state") not in GONE
+                and _setting(old) != _setting(new) and not self._ours(entity_id, old, new, now)):
+            self.store.audit(fid, f"{_name(self.states, entity_id, entity_id)} changed at the device: {_change_words(old, new)}",
+                             by=_who_changed(new, self._own_users))
         self._refresh(fid, now)
 
     # --- leak protection --------------------------------------------------------
@@ -1453,7 +1475,9 @@ class Controller:
             # From the tenancies (the site bus), not a person
             said = "A tenancy started: flat marked occupied" if changes.get("occupied") else "The tenancy ended: flat marked empty"
             by, reason = "tenancies", ""
-        if said and (role == "facilities" or command.startswith("away.")):
+        # Everything is logged, whoever did it: facilities, the flat's screen or the tenant's phone (the
+        # owner, 22 December 2026)
+        if said:
             self.store.audit(fid, said, by=by if role == "facilities" else _who_word(role), reason=reason)
         if rules.in_maintenance(rec) and command.split(".")[0] in ("heating", "ventilation", "towel_rail"):
             # Maintenance mode is manual: this press is carried out at once, as it is, and nothing after
@@ -1463,7 +1487,36 @@ class Controller:
             self._soon(fid, rec["purge_pulse_until"] - now + 0.2)
         await self._reconcile(fid, now)
         self._refresh(fid, now)
-        return {"ok": not problem, **({"error": problem} if problem else {})}
+        # The devices it covers that aren't answering: said, never counted as done (the owner, 22 December
+        # 2026: "sent to every heater" while some were switched off at the isolator)
+        missed = self._unreached(fid, command, body or {})
+        if missed and not problem:
+            self.store.audit(fid, f"{said or ACTIONS.get(command, command)}: {', '.join(missed)} didn't get it (not answering)",
+                             by=by if role == "facilities" else _who_word(role), reason=reason)
+        return {"ok": not problem, **({"error": problem} if problem else {}), **({"unreached": missed} if missed else {})}
+
+    def _unreached(self, fid: str, command: str, body: dict) -> list[str]:
+        """The names of the devices a command is for that aren't answering."""
+        fe = self.entities.get(fid)
+        if not fe:
+            return []
+        part = command.split(".")[0]
+        if command in ("heater.set",):
+            ents = [body.get("heater")] if body.get("heater") else []
+        elif part == "heating":
+            ents = room_heaters(fe, self.states, self.settings) or ([fe.heating_switch] if fe.heating_switch else [])
+        elif part == "towel_rail":
+            ents = towel_rails(fe, self.states, self.settings)
+        elif part == "lights":
+            ents = [fe.lights[int(body["circuit"])]] if command == "lights.set" and str(body.get("circuit", "")).isdigit() \
+                and int(body["circuit"]) < len(fe.lights) else list(fe.lights)
+        elif part == "ventilation":
+            ents = list(fe.ventilation)
+        elif part == "water":
+            ents = [fe.valve] if fe.valve else []
+        else:
+            ents = []
+        return [_name(self.states, e, e) for e in ents if e and not available(self.states, e)]
 
     def _lacking(self, fid: str, command: str) -> str:
         """A command for a device this flat doesn't have, said plainly ('' if it has it)."""
@@ -1527,6 +1580,8 @@ class Controller:
         if not fe or circuit >= len(fe.lights):
             return "That light isn't set up yet."
         eid = fe.lights[circuit]
+        # Known as this floor's own when Home Assistant reports it back (not "changed at the device")
+        self._sent[eid] = ("turn_on" if on else "turn_off", self.clock())
         try:
             await self.ha.call(eid.split(".")[0], "turn_on" if on else "turn_off", eid)
         except HAError:

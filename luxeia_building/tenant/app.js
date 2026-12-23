@@ -101,7 +101,9 @@ function useLang(code) {
   setLang(code);
   const h = document.documentElement;
   h.lang = locale();
-  h.dir = RTL.has(getLang()) ? 'rtl' : 'ltr';
+  // Arabic and Urdu read right to left, but the app keeps its layout (the owner, 22 December 2026)
+  h.dir = 'ltr';
+  h.classList.toggle('rtl-text', RTL.has(getLang()));
   for (const el of document.querySelectorAll('[data-t]')) {
     if (!el.dataset.en) el.dataset.en = el.textContent.trim();
     el.textContent = t(el.dataset.en);
@@ -450,10 +452,21 @@ function render(force = false) {
   const keep = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.act;
   const typing = document.activeElement && document.activeElement.id === 'report-text';
   if (typing && tb === 'report' && !force) return;  // live updates never redraw under someone's typing
-  if (tb === 'use') usePage(); else if (tb === 'messages') messagesPage(); else if (tb === 'report') reportPage(); else if (tb === 'settings') settingsPage(); else homePage();
+  // Maintenance mode: the app's controls are paused for the work (the owner, 22 December 2026); its
+  // language and display can still be changed
+  const paused = Boolean(s.flat && s.flat.manual) && tb !== 'settings';
+  document.querySelector('.tabs').hidden = paused;
+  if (paused) pausedPage();
+  else if (tb === 'use') usePage(); else if (tb === 'messages') messagesPage(); else if (tb === 'report') reportPage(); else if (tb === 'settings') settingsPage(); else homePage();
   widths();
   if (typing && $('report-text')) { const box = $('report-text'); box.focus({ preventScroll: true }); box.setSelectionRange(box.value.length, box.value.length); }
   if (keep) { const el = document.querySelector(`[data-act="${keep}"]`); if (el) el.focus({ preventScroll: true }); }
+}
+
+function pausedPage() {
+  $('page').innerHTML = `<section class="card card--notify card--paused" aria-labelledby="h-paused"><div class="row"><h2 id="h-paused">${esc(t('Work in your flat'))}</h2><span class="ic">${ICONS.bell}</span></div>
+    <p>${esc(t("Building management are working in your flat, so its controls are paused here until they've finished. Your heating, water and lights carry on as they are."))}</p>
+    <a class="button button--wide" href="#/settings">${esc(t('Language and display'))}</a></section>`;
 }
 
 function alertsCard() {

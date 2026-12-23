@@ -131,8 +131,8 @@ class Bulk:
     def start(self, scope: dict, actions: list[dict], flats: list[str], reason: str, who: dict, scope_words: str) -> dict:
         site = self.site
         floor_of = {f: site.building.flat(f).floor for f in flats}
-        job = {"id": uuid.uuid4().hex[:10], "at": site.clock(), "by": who["name"], "reason": reason, "scope": scope_words,
-               "what": "; ".join(what(a) for a in actions), "total": len(flats), "done": 0, "failed": [], "skipped": [],
+        job = {"id": uuid.uuid4().hex[:10], "at": site.clock(), "by": who["name"], "by_email": who.get("email", ""), "reason": reason, "scope": scope_words,
+               "what": "; ".join(what(a) for a in actions), "total": len(flats), "done": 0, "failed": [], "skipped": [], "missed": [],
                "floors": {fl: {"total": sum(1 for f in flats if floor_of[f] == fl), "done": 0, "state": "waiting"}
                           for fl in sorted(set(floor_of.values()), key=lambda x: (len(x), x))},
                "running": True}
@@ -166,6 +166,10 @@ class Bulk:
                         r = await site.command(fid, cmd, body, who["name"])
                         if not r.get("ok"):
                             return f"{fid}: {r.get('error') or 'no answer'}"
+                        # The flat took it, but some of its devices aren't answering (switched off at the
+                        # isolator, say): said, never counted as reaching them
+                        if r.get("unreached"):
+                            job["missed"].append(f"{fid}: {', '.join(r['unreached'])}")
                     return ""
 
                 results = await asyncio.gather(*(one(f) for f in mine))
@@ -182,3 +186,5 @@ class Bulk:
             site._tell("bulk", job)
             if job["failed"]:
                 site.note(f"Not reached ({job['what']}): " + "; ".join(job["failed"][:20]), who["name"])
+            if job["missed"]:
+                site.note(f"Devices not answering, so not changed ({job['what']}): " + "; ".join(job["missed"][:20]), who["name"])

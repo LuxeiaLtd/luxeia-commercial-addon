@@ -28,6 +28,7 @@ FACILITIES = TENANT | {"heating.override", "ventilation.override", "occupancy.se
 ROLES = {"tenant": TENANT, "screen": TENANT, "facilities": FACILITIES}
 
 EMPTY = "This flat is empty."
+PAUSED = "Building management are working in your flat, so its controls are paused on your phone until they've finished."
 EMPTY_HEATING = "While the flat is empty, the building sets the heating."
 MANAGED = "Set by building management."
 # Maintenance mode is manual (the owner, 21 December 2026): no building limits, the screen's controls
@@ -52,6 +53,10 @@ def check(command: str, body: dict, role: str, rec: dict, flat: Flat, settings: 
     if role == "tenant" and not rec.get("occupied") and command != "language.set":
         return {}, [], EMPTY
     manual = rules.in_maintenance(rec)
+    # Maintenance mode pauses the tenant's phone (the owner, 22 December 2026: so nobody interferes with
+    # the work); the flat's own screen still works, for the people doing it. Their language still changes
+    if role == "tenant" and manual and command != "language.set":
+        return {}, [], PAUSED
 
     if command == "lights.set":
         c = body.get("circuit")

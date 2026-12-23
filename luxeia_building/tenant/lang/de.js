@@ -162,4 +162,6 @@ export default [
   /* 159 */ 'Das hat nicht geklappt. Versuch es gleich noch einmal.',
   /* 160 */ 'Deine Werte lassen sich gerade nicht anzeigen.',
   /* 161 */ 'Dieser Code stimmt nicht oder ist abgelaufen. Fordere einen neuen an.',
+  /* 162 */ "Arbeiten in Ihrer Wohnung",
+  /* 163 */ "Die Hausverwaltung arbeitet in Ihrer Wohnung, daher sind die Steuerungen hier pausiert, bis die Arbeiten abgeschlossen sind. Heizung, Wasser und Licht laufen wie gewohnt weiter.",
 ];

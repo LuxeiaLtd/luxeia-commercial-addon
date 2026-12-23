@@ -162,4 +162,6 @@ export default [
   /* 159 */ 'Non ha funzionato. Riprova tra poco.',
   /* 160 */ 'Al momento non è possibile mostrare i tuoi dati.',
   /* 161 */ 'Quel codice non è giusto o è scaduto. Chiedine uno nuovo.',
+  /* 162 */ "Lavori nel tuo appartamento",
+  /* 163 */ "La gestione dell'edificio sta lavorando nel tuo appartamento, quindi i comandi qui sono in pausa fino al termine dei lavori. Riscaldamento, acqua e luci continuano a funzionare.",
 ];

@@ -109,6 +109,19 @@ def _long_date(iso: str) -> str:
     return f"{d.day} {d.strftime('%B %Y')}"
 
 
+THEMES = ("system", "light", "dark")
+RESERVED_NAMES = {"system", "tenancies", "tenancy", "the site controller", "luxeia", "facilities", "building management",
+                  "the building", "automatic", "the flat's screen", "the tenant's phone", "on the device itself or its own app"}
+STARTS = ("flats", "alerts", "jobs")
+TEXT_SIZES = ("normal", "larger", "largest")
+OWN = ("name", "phone", "mobile", "theme", "start", "text_size", "texts")
+
+
+def picture_key(email: str) -> str:
+    """A person's picture's name: never their email in an address."""
+    import hashlib
+    return hashlib.sha256(("luxeia-picture:" + email).encode()).hexdigest()[:20]
+
 class Staff:
     def __init__(self, folder: Path, today=date.today, floors: list[str] | None = None):
         self.path = Path(folder) / "staff.json"
@@ -184,6 +197,13 @@ class Staff:
             name = str(data.get("name") or "").strip()[:80]
             if not name:
                 raise ValueError("Give their name.")
+            # The log names who did what: never another person's name, or what the system's own
+            # entries say (the security review, 22 December 2026)
+            low = " ".join(name.lower().split())
+            if low in RESERVED_NAMES or low.startswith(("flat ", "floor ")):
+                raise ValueError("Choose a name that's a person's name.")
+            if any(" ".join(str(p.get("name", "")).lower().split()) == low for p in self.people.values() if p is not existing):
+                raise ValueError("Someone here already has that name. Add a surname or initial.")
             out["name"] = name
         if "role" in data or not existing:
             role = str(data.get("role") or "")
@@ -208,6 +228,22 @@ class Staff:
         for k, n in (("phone", 80), ("company", 80)):
             if k in data:
                 out[k] = str(data.get(k) or "").strip()[:n]
+        # Each person's own choices, on their account page (the owner, 22 December 2026)
+        if "start" in data:
+            if data["start"] not in STARTS:
+                raise ValueError("Choose the page the app opens on.")
+            out["start"] = data["start"]
+        if "text_size" in data:
+            if data["text_size"] not in TEXT_SIZES:
+                raise ValueError("Choose a text size.")
+            out["text_size"] = data["text_size"]
+        if "texts" in data:
+            out["texts"] = bool(data["texts"])
+        if "theme" in data:
+            # Light, dark or as the computer is: kept with the person, not the computer (the owner, 22 December 2026)
+            if data["theme"] not in THEMES:
+                raise ValueError("Choose light, dark or as this computer is.")
+            out["theme"] = data["theme"]
         if "mobile" in data:
             from .texts import mobile
             raw = str(data.get("mobile") or "").strip()
@@ -259,13 +295,13 @@ class Staff:
         if not p:
             return None, "That account isn't here any more."
         try:
-            clean = self._check({k: v for k, v in data.items() if k in ("name", "role", "scope", "from", "until", "status", "phone", "company", "mobile")}, p)
+            clean = self._check({k: v for k, v in data.items() if k in ("name", "role", "scope", "from", "until", "status", "phone", "company") + OWN}, p)
         except ValueError as e:
             return None, str(e)
         if email == actor.get("email") and any(k in clean and clean[k] != p.get(k) for k in ("role", "scope", "status", "from", "until")):
             return None, "You can't change your own role, floors or access. Ask someone else who can add staff."
         # Anyone may keep their own name, phone and mobile up to date
-        own = email == actor.get("email") and all(clean[k] == p.get(k) for k in clean if k not in ("name", "phone", "mobile"))
+        own = email == actor.get("email") and all(clean[k] == p.get(k) for k in clean if k not in OWN)
         err = "" if own else self._may_manage(actor, p["role"])
         if err:
             return None, err
@@ -293,15 +329,82 @@ class Staff:
         self.save()
         return password, ""
 
+    def _password_ok(self, email: str, password) -> str:
+        """'' when it's theirs; else why. Wrong ones count with sign-in's (five in 10 minutes pause it)."""
+        now = time.time()
+        recent = [t for t in self.failures.get(email, []) if now - t < 600]
+        if len(recent) >= 5:
+            return "Too many tries. Wait 10 minutes and try again."
+        if not _matches(self.people.get(email), password):
+            self.failures[email] = recent + [now]
+            return "Your password isn't right."
+        return ""
+
     def change_password(self, email: str, old: str, new: str) -> str:
         p = self.people.get(email)
-        if not p or not _matches(p, old):
-            return "Your current password isn't right."
+        why = self._password_ok(email, old)
+        if not p or why:
+            return why.replace("Your password", "Your current password") or "Your current password isn't right."
         if len(str(new or "")) < MIN_PASSWORD:
             return f"Choose a password of at least {MIN_PASSWORD} characters."
         if new == old:
             return "Choose a new password, not the same one."
-        p.update({**_new_hash(new), "must_change": False})
+        p.update({**_new_hash(new), "must_change": False, "password_at": time.time()})
+        self.save()
+        return ""
+
+    # --- a person's own account (the owner, 22 December 2026) --------------------------------
+    def change_email(self, email: str, new: str, password: str) -> tuple[str, str]:
+        """Their sign-in email, confirmed by their password (the building sends staff no email). (new, error)"""
+        p = self.people.get(email)
+        new = str(new or "").strip().lower()
+        why = self._password_ok(email, password)
+        if not p or why:
+            return "", why or "Your password isn't right."
+        if "@" not in new or "." not in new.split("@")[-1] or len(new) > 120 or any(c.isspace() for c in new):
+            return "", "That email address doesn't look right."
+        if new == email:
+            return "", "That's already your email."
+        if new in self.people:
+            return "", "Someone here already signs in with that email."
+        self.people[new] = self.people.pop(email)
+        for v in self.sessions.values():
+            if v["email"] == email:
+                v["email"] = new
+        old_pic, new_pic = self.picture_path(email), self.picture_path(new)
+        if old_pic.exists():
+            os.replace(old_pic, new_pic)
+        self.save()
+        return new, ""
+
+    def sign_out_others(self, email: str, keep: str) -> int:
+        gone = [k for k, v in self.sessions.items() if v["email"] == email and k != keep]
+        for k in gone:
+            self.sessions.pop(k, None)
+        if gone:
+            self.save()
+        return len(gone)
+
+    def picture_path(self, email: str) -> Path:
+        return self.path.parent / "pictures" / f"{picture_key(email)}.jpg"
+
+    def set_picture(self, email: str, jpeg: bytes | None) -> str:
+        """A JPEG made small in the browser, kept beside the staff file; None takes it away."""
+        p = self.people.get(email)
+        if not p:
+            return "That account isn't here any more."
+        path = self.picture_path(email)
+        if jpeg is None:
+            path.unlink(missing_ok=True)
+            p["picture"] = 0
+        else:
+            if not jpeg.startswith(b"\xff\xd8") or len(jpeg) > 400_000:
+                return "Choose a photo (a JPEG under 400 kB once made small)."
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_bytes(jpeg)
+            os.replace(tmp, path)
+            p["picture"] = int(time.time())
         self.save()
         return ""
 
@@ -329,7 +432,10 @@ class Staff:
         p = self.people[email]
         return {"email": email, **{k: p.get(k, d) for k, d in (("name", email), ("role", "manager"), ("scope", []), ("status", "active"),
                                                                  ("from", ""), ("until", ""), ("phone", ""), ("mobile", ""), ("company", ""), ("added", 0),
-                                                                 ("by", ""), ("last", 0), ("must_change", False))},
+                                                                 ("by", ""), ("last", 0), ("must_change", False), ("theme", "system"),
+                                                                 ("start", "flats"), ("text_size", "normal"), ("texts", True), ("picture", 0),
+                                                                 ("password_at", 0))},
+                "picture_key": picture_key(email),
                 "role_label": ROLES[p["role"]]["label"], "access": self.access(p)[1]}
 
     def list(self) -> list[dict]:
@@ -398,7 +504,7 @@ class Staff:
         if int(p.get("n") or 2**14) < COST:
             p.update(_new_hash(str(password)))  # an older, cheaper hash: made stronger now the password is known
         token = secrets.token_urlsafe(32)
-        self.sessions[token] = {"email": email, "until": now + SESSION_SECONDS}
+        self.sessions[token] = {"email": email, "until": now + SESSION_SECONDS, "at": now}
         p["last"] = now
         self.save()
         return token, ""
@@ -413,7 +519,10 @@ class Staff:
             return None
         return {"email": s["email"], "name": p["name"], "role": p["role"], "role_label": ROLES[p["role"]]["label"],
                 "rights": self.rights_of(p["role"]), "scope": list(p.get("scope") or []), "phone": p.get("phone", ""),
-                "contractor": p["role"] == "contractor", "must_change": bool(p.get("must_change"))}
+                "contractor": p["role"] == "contractor", "must_change": bool(p.get("must_change")), "theme": p.get("theme", "system"),
+                "start": p.get("start", "flats"), "text_size": p.get("text_size", "normal"), "texts": p.get("texts", True),
+                "mobile": p.get("mobile", ""), "picture": p.get("picture", 0), "picture_key": picture_key(s["email"]),
+                "added": p.get("added", 0), "password_at": p.get("password_at", 0), "since": s.get("at", 0)}
 
     def sign_out(self, token: str) -> None:
         self.sessions.pop(token or "", None)

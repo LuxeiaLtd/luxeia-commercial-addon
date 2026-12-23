@@ -178,7 +178,9 @@ export const EN = [
   "That code isn't right.",
   "That didn't work. Try again in a moment.",
   "Your figures can't be shown right now.",
-  "That code isn't right, or it has run out. Ask for a new one."
+  "That code isn't right, or it has run out. Ask for a new one.",
+  "Work in your flat",
+  "Building management are working in your flat, so its controls are paused here until they've finished. Your heating, water and lights carry on as they are."
 ];
 const INDEX = new Map(EN.map((x, i) => [x, i]));
 const BY = { 'zh-Hans': zhHans, 'zh-Hant': zhHant, hi, ur, ar, es, fr, de, it, pt };

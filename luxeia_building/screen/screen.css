@@ -162,9 +162,11 @@ p, h1, h2 { margin: 0; }
 .tiles.is-small .tile { padding: calc(var(--pad) * 0.4); }
 .tiles.is-small .tile__bulb { width: clamp(20px, 4.4vmin, 38px); height: clamp(20px, 4.4vmin, 38px); }
 .tiles.is-small .tile__name, .tiles.is-small .tile__state { font-size: var(--fs-xs); }
-.tiles.is-compact .tile__bulb { display: none; }
-.tiles.is-compact .tile { justify-content: flex-end; }
-.tiles.is-tiny .tile { padding: 4px 6px; justify-content: center; }
+.tiles.is-compact .tile__bulb { width: clamp(16px, 3.6vmin, 26px); height: clamp(16px, 3.6vmin, 26px); }
+/* The smallest (wide strips): the bulb beside the name, never left out (the owner, 22 December 2026:
+   blank buttons on a 480×480 Wall Display) */
+.tiles.is-tiny .tile { padding: 4px 6px; flex-direction: row; align-items: center; justify-content: flex-start; gap: 6px; }
+.tiles.is-tiny .tile__bulb { flex: none; }
 .tiles.is-tiny .tile__state { display: none; }
 
 .home__bottom { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr); gap: var(--gap); min-height: 0; }
@@ -311,11 +313,9 @@ p, h1, h2 { margin: 0; }
 }
 
 
-/* Small square screens (480×480): the tiles' bulbs and the page names go, the icons stay */
+/* Small square screens (480×480): the page names go, the icons stay (the tiles' bulbs too, smaller) */
 @media (max-width: 520px) and (max-height: 520px) {
   .chip small { display: none; }
-  .tile__bulb { display: none; }
-  .tile { justify-content: flex-end; }
   .tab__name { display: none; }
   .tab [data-icon] svg { width: 1.35em; height: 1.35em; }
   .tile-row span span { display: none; }
@@ -384,4 +384,8 @@ p, h1, h2 { margin: 0; }
 .dots i.is-on { width: 22px; border-radius: 5px; background: var(--accent); }
 .spot { position: fixed; z-index: 7; pointer-events: none; border-radius: calc(var(--radius) * 1.05); box-shadow: 0 0 0 4px var(--accent), 0 0 0 9999px rgba(0, 0, 0, 0.62); }
 .spot[hidden] { display: none; }
-[dir="rtl"] .card__head, [dir="rtl"] .top { direction: rtl; }
+
+/* Right-to-left languages (Arabic, Urdu): the layout stays as it is, each line of text runs in its own
+   direction and stays where English would be (the owner, 22 December 2026) */
+.rtl-text body { text-align: left; }
+.rtl-text :where(h1, h2, h3, p, li, span, b, small, label, button, a, input, textarea, dd, dt) { unicode-bidi: plaintext; }

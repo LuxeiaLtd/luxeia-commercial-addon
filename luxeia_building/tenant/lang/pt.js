@@ -162,4 +162,6 @@ export default [
   /* 159 */ 'Não funcionou. Tente de novo daqui a pouco.',
   /* 160 */ 'Não é possível mostrar os seus números agora.',
   /* 161 */ 'Esse código não está certo ou expirou. Peça um novo.',
+  /* 162 */ "Obras no seu apartamento",
+  /* 163 */ "A gestão do edifício está a trabalhar no seu apartamento, por isso os controlos estão em pausa aqui até terminarem. O aquecimento, a água e as luzes continuam a funcionar.",
 ];

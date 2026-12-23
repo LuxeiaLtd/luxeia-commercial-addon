@@ -151,7 +151,19 @@ def fold_parts(devices: list[dict], entities: list[dict]) -> tuple[list[dict], l
             if not (e.get("name") or e.get("original_name")):
                 e["original_name"] = str(part.get("name_by_user") or part.get("name") or "")
         ents.append(e)
-    return [d for d in devices if d.get("id") not in parent_of], ents
+    # A unit left out of every area, its channels put in a flat's area instead (the owner's floor 4,
+    # 22 December 2026: the lighting relay, MVHR controller and energy monitor), belongs where its
+    # channels are: the area most of them are in
+    tops = []
+    for d in devices:
+        if d.get("id") in parent_of:
+            continue
+        if not d.get("area_id"):
+            parts = [by_id[c].get("area_id") for c, p in parent_of.items() if top(c) == d.get("id") and by_id[c].get("area_id")]
+            if parts:
+                d = {**d, "area_id": max(set(parts), key=parts.count)}
+        tops.append(d)
+    return tops, ents
 
 
 def _text(device: dict) -> str:
@@ -362,7 +374,12 @@ def find(floor: str, areas: list[dict], devices: list[dict], entities: list[dict
     for d in devices:
         if d.get("disabled_by") or d.get("entry_type") == "service":
             continue
-        by_area.setdefault(d.get("area_id") or "", []).append(d)
+        area_id = d.get("area_id")
+        if not area_id:
+            # Not in an area itself, but its entities were put in a flat's area: it's there
+            put = [e.get("area_id") for e in ents_by_device.get(d.get("id"), []) if e.get("area_id")]
+            area_id = max(set(put), key=put.count) if put else ""
+        by_area.setdefault(area_id or "", []).append(d)
 
     heating = template.get("heating", "climate")
     for fid, area in sorted(flat_areas.items()):

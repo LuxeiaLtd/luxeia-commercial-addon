@@ -162,4 +162,6 @@ export default [
   /* 159 */ 'No ha funcionado. Inténtalo de nuevo en un momento.',
   /* 160 */ 'Ahora no se pueden mostrar tus datos.',
   /* 161 */ 'Ese código no es correcto o ha caducado. Pide uno nuevo.',
+  /* 162 */ "Trabajos en tu piso",
+  /* 163 */ "La administración del edificio está trabajando en tu piso, así que los controles están en pausa aquí hasta que terminen. La calefacción, el agua y las luces siguen funcionando como están.",
 ];

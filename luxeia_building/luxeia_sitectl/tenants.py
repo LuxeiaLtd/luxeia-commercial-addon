@@ -23,6 +23,11 @@ CODE_SECONDS = 15 * 60
 CODE_TRIES = 5
 CODE_GAP = 60          # one code per email a minute
 CODES_PER_HOUR = 5
+# A day's caps (the security review, 22 December 2026): one student asking for a code every minute used up
+# the building's share of Luxeia's emails (50 a day) and everyone else's sign-ins and invites with it
+CODES_PER_DAY = 8          # codes to one email a day
+CODES_PER_BUILDING_DAY = 30  # sign-in codes from this building a day, below the server's share, so invites still go
+WRONG_PER_DAY = 20         # wrong codes for one email a day, across every code it was sent
 RESENDS_PER_DAY = 3     # invites sent by hand to one tenancy, a day
 SESSION_DAYS = 120     # a phone stays signed in this long, at most (and never past the tenancy)
 
@@ -46,7 +51,8 @@ class Tenants:
         self.clock = clock
         self.sessions: dict[str, dict] = json.loads(self.path.read_text()) if self.path.exists() else {}
         self.codes: dict[str, dict] = {}       # email → {"hash", "expires", "tries", "tenancy"}
-        self.sent: dict[str, list[float]] = {}  # email → when codes were sent (the last hour)
+        self.sent: dict[str, list[float]] = {}  # email → when codes were sent (the last day)
+        self.wrong: dict[str, list[float]] = {}  # email → when a wrong code was tried (the last day)
         self.invited_path = Path(folder) / "tenant_invites.json"
         # tenancy id → {"at", "by", "count", "sent": [times], "failed": {"at", "why"}}; an older file was a list of ids
         raw = json.loads(self.invited_path.read_text()) if self.invited_path.exists() else {}
@@ -67,14 +73,28 @@ class Tenants:
         if not t:
             return None, ""
         now = self.clock()
-        recent = [s for s in self.sent.get(email, []) if now - s < 3600]
-        if (recent and now - recent[-1] < CODE_GAP) or len(recent) >= CODES_PER_HOUR:
-            self.sent[email] = recent
+        day = [s for s in self.sent.get(email, []) if now - s < 86400]
+        recent = [s for s in day if now - s < 3600]
+        building_day = sum(1 for times in self.sent.values() for s in times if now - s < 86400)
+        if ((recent and now - recent[-1] < CODE_GAP) or len(recent) >= CODES_PER_HOUR or len(day) >= CODES_PER_DAY
+                or building_day >= CODES_PER_BUILDING_DAY or self._wrong_today(email, now) >= WRONG_PER_DAY):
+            self.sent[email] = day
+            self._tidy(now)
             return None, ""
         code = f"{secrets.randbelow(1_000_000):06d}"
         self.codes[email] = {"hash": _h(f"{email}:{code}"), "expires": now + CODE_SECONDS, "tries": 0, "tenancy": t["id"]}
-        self.sent[email] = recent + [now]
+        self.sent[email] = day + [now]
+        self._tidy(now)
         return t, code
+
+    def _wrong_today(self, email: str, now: float) -> int:
+        self.wrong[email] = [s for s in self.wrong.get(email, []) if now - s < 86400]
+        return len(self.wrong[email])
+
+    def _tidy(self, now: float) -> None:
+        for d in (self.sent, self.wrong):
+            for k in [k for k, v in d.items() if not v or now - v[-1] > 86400]:
+                del d[k]
 
     def finish(self, email: str, code: str, tenancies: list[dict], today: date) -> tuple[str, str]:
         """(a session token, '') or ('', why) in plain words."""
@@ -84,8 +104,12 @@ class Tenants:
         if not c or c["expires"] < self.clock() or c["tries"] >= CODE_TRIES:
             self.codes.pop(email, None)
             return "", wrong
+        if self._wrong_today(email, self.clock()) >= WRONG_PER_DAY:
+            self.codes.pop(email, None)
+            return "", wrong
         c["tries"] += 1
         if not hmac.compare_digest(c["hash"], _h(f"{email}:{''.join(ch for ch in str(code) if ch.isdigit())}")):
+            self.wrong.setdefault(email, []).append(self.clock())
             return "", wrong
         self.codes.pop(email, None)
         t = current(tenancies, email, today)

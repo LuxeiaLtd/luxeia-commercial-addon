@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.44.1
+
+- Security (a review of both apps): changes and live connections are accepted only from the app's own address; staff's mobiles reach only those who see Text alerts; nobody can take another person's name, or the system's; changing your email or password limits wrong guesses and no longer holds up alerts; a changed email takes its jobs with it; a temporary password works only to choose your own.
+- The students' app: a day's cap on sign-in codes (one email, the building) and wrong codes, and each flat's share of commands, usage pages, alert changes and live connections.
+- From the phone, Boost and Going away keep their length and return date.
+
+## 0.44.0
+
+- Every flat's page is laid out the same way: five figures and nine cards in a fixed order, with a dashed outline saying what a flat lacks and how to add it.
+- Your account: your picture, name, mobile and phone, your sign-in email (confirmed by your password), your password, signing out of other devices, light or dark, text size, the page the app opens on, and your own text alerts.
+
+## 0.43.0
+
+- Arabic and Urdu no longer flip the screen's and the phone app's layout: only their words read right to left.
+- The screen's light buttons show their bulb at every size again.
+- A unit left out of a flat's area (a lighting relay, the MVHR, an energy meter) counts where its channels are, so floor 4's devices reach their screens.
+- In maintenance mode the students' phone app shows "Work in your flat" instead of its controls (language and display still work); the flat's screen still works for the people doing the work.
+- A command, or Control many flats, says which devices weren't answering and so weren't changed (a heater off at its isolator), never counting them as done, and logs it.
+- Everything is logged: the flat's screen, the tenant's phone, changes made at a device itself, and each alert starting and clearing.
+- Luxeia alone can clear every job and the alerts' history (Settings, for commissioning), with the building's name typed to confirm.
+- Alerts, Jobs and Commissioning fit the window on a computer; the menu scrolls inside itself; count badges and pills are centred.
+- A light or dark theme for the facilities app, kept with each person's account.
+
 ## 0.42.2
 
 - The facilities app no longer scrolls by itself, misses clicks or sends the cursor back to the start

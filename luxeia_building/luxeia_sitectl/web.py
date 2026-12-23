@@ -87,11 +87,18 @@ def _refuse(status: int, error: str):
     raise cls(text=json.dumps({"ok": False, "error": error}), content_type="application/json")
 
 
+MAY_BEFORE_NEW_PASSWORD = {"/api/me", "/api/me/password", "/api/sign-out"}
+
+
 def _need(request: web.Request, *rights: str) -> dict:
     """The signed-in person, who must have every right given."""
     who = _who(request)
     if not who:
         _refuse(401, "Sign in first.")
+    # A temporary password works only to choose your own (the security review, 22 December 2026:
+    # the page asked, the API didn't)
+    if who.get("must_change") and request.path not in MAY_BEFORE_NEW_PASSWORD:
+        _refuse(403, "Choose your own password first.")
     if any(r not in who["rights"] for r in rights):
         _counted(request)
         _refuse(403, CANT)
@@ -254,6 +261,9 @@ async def remote_gate(request: web.Request, handler):
 @web.middleware
 async def headers(request: web.Request, handler):
     site = request.app[SITE]
+    from luxeia_site.origin import guarded, refused, same_origin
+    if guarded(request) and not same_origin(request):
+        return refused()
     guard = site.guard
     if guard:
         # Tripwires (luxeia_site/tripwire.py): the addresses attackers' tools try, and the decoy key
@@ -414,12 +424,106 @@ async def me(request: web.Request) -> web.Response:
     return web.json_response({"ok": bool(who), "me": who})
 
 
+# --- Your account: a person's own details and choices (the owner, 22 December 2026) -------------
+WORDS_OWN = {"name": "name", "phone": "phone", "mobile": "mobile", "start": "start page", "text_size": "text size",
+             "texts": "text alerts", "theme": "light or dark"}
+
+
+async def put_me(request: web.Request) -> web.Response:
+    """The signed-in person's own details and choices."""
+    from .staff import OWN
+    who = _need(request)
+    body = await _body(request)
+    staff = request.app[STAFF]
+    change = {k: v for k, v in body.items() if k in OWN}
+    before = dict(staff.people.get(who["email"], {}))
+    _, error = staff.update(who["email"], change, who)
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    after = staff.people.get(who["email"], {})
+    changed = [WORDS_OWN[k] for k in change if before.get(k) != after.get(k) and k != "theme"]
+    if changed:
+        request.app[SITE].note(f"Changed their own {', '.join(changed)}", after.get("name", who["name"]))
+    return web.json_response({"ok": True, "me": _who(request)})
+
+
+async def change_email(request: web.Request) -> web.Response:
+    who = _need(request)
+    body = await _body(request)
+    # Checking a password takes real work: away from alerts and the site bus, one at a time
+    async with request.app[SIGN_IN_LOCK]:
+        new, error = await asyncio.to_thread(request.app[STAFF].change_email, who["email"], body.get("email"), body.get("password"))
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    site = request.app[SITE]
+    old = who["email"]
+    people = site.texts.config.get("people", {}) if getattr(site, "texts", None) else {}
+    if old in people:
+        people[new] = people.pop(old)
+        site.texts.save()
+    # Their jobs and the checks they look after go with them (never left for a later account with the old email)
+    moved = [j for j in site.jobs.jobs if j.get("assignee") == old]
+    for j in moved:
+        j["assignee"] = new
+    if moved:
+        site.jobs.save()
+    reg = getattr(site, "maintenance", None)
+    checks = [c for c in (getattr(reg, "checks", None) or []) if c.get("owner") == old]
+    for c in checks:
+        c["owner"] = new
+    if checks:
+        reg.save()
+    site.note("Changed their sign-in email", who["name"])
+    return web.json_response({"ok": True, "me": _who(request)})
+
+
+async def sign_out_others(request: web.Request) -> web.Response:
+    who = _need(request)
+    n = request.app[STAFF].sign_out_others(who["email"], request.cookies.get(COOKIE, ""))
+    request.app[SITE].note(f"Signed out of every other device ({n})", who["name"])
+    return web.json_response({"ok": True, "signed_out": n})
+
+
+async def put_picture(request: web.Request) -> web.Response:
+    import base64
+    who = _need(request)
+    body = await _body(request, PHOTOS_BODY)
+    raw = str(body.get("data") or "")
+    if raw and not raw.startswith("data:image/jpeg;base64,"):
+        return web.json_response({"ok": False, "error": "Choose a photo."}, status=422)
+    try:
+        jpeg = base64.b64decode(raw.split(",", 1)[1], validate=True) if raw else None
+    except (ValueError, IndexError):
+        return web.json_response({"ok": False, "error": "That photo couldn't be read."}, status=422)
+    error = request.app[STAFF].set_picture(who["email"], jpeg)
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=422)
+    request.app[SITE].note("Changed their picture" if jpeg else "Took their picture away", who["name"])
+    return web.json_response({"ok": True, "me": _who(request)})
+
+
+async def get_picture(request: web.Request) -> web.Response:
+    """A person's picture, for anyone signed in (shown beside their name and on jobs)."""
+    _need(request)
+    staff = request.app[STAFF]
+    key = request.match_info["key"]
+    email = next((e for e in staff.people if staff.picture_path(e).stem == key), None)
+    path = staff.picture_path(email) if email else None
+    if not path or not path.exists():
+        raise web.HTTPNotFound()
+    return web.Response(body=path.read_bytes(), content_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+
 async def change_password(request: web.Request) -> web.Response:
     who = _need(request)
     body = await _body(request)
-    error = request.app[STAFF].change_password(who["email"], body.get("old"), body.get("new"))
+    staff = request.app[STAFF]
+    async with request.app[SIGN_IN_LOCK]:
+        error = await asyncio.to_thread(staff.change_password, who["email"], body.get("old"), body.get("new"))
     if error:
         return web.json_response({"ok": False, "error": error}, status=422)
+    # A new password signs you out everywhere else (your account page says so)
+    staff.sign_out_others(who["email"], request.cookies.get(COOKIE, ""))
     request.app[SITE].note("Changed their password", who["name"])
     return web.json_response({"ok": True, "me": _who(request)})
 
@@ -1102,7 +1206,7 @@ async def get_bulk(request: web.Request) -> web.Response:
     blocks = [{**b, "flats": [f for f in b["flats"] if f in mine]} for b in bulk.blocks(getattr(getattr(site, "model3d", None), "model", None))]
     return web.json_response({"ok": True, "blocks": [b for b in blocks if b["flats"]],
                               "floors": sorted(visible_floors(site, who), key=lambda x: (len(x), x)),
-                              "history": [h for h in reversed(site.bulk.history[-20:]) if not who.get("scope") or h.get("by") == who["name"]]})
+                              "history": [h for h in reversed(site.bulk.history[-20:]) if not who.get("scope") or h.get("by_email", "") == who["email"]]})
 
 
 async def post_bulk(request: web.Request) -> web.Response:
@@ -1925,6 +2029,22 @@ async def inspection_pdf(request: web.Request) -> web.Response:
                         headers={"Content-Disposition": f'attachment; filename="move-out-inspection-flat-{ins["flat"]}-{ins["id"]}.pdf"'})
 
 
+async def clear_history(request: web.Request) -> web.Response:
+    """Every job and/or the alerts' history: Luxeia only, with the building's name typed to confirm."""
+    who = _need(request)
+    if who["role"] != "owner":
+        _refuse(403, "Only Luxeia can clear the jobs and alerts.")
+    site = request.app[SITE]
+    body = await _body(request)
+    if str(body.get("confirm") or "").strip().lower() != site.building.name.strip().lower():
+        return web.json_response({"ok": False, "error": f"Type the building's name, {site.building.name}, to confirm."}, status=422)
+    jobs, alerts = bool(body.get("jobs")), bool(body.get("alerts"))
+    if not (jobs or alerts):
+        return web.json_response({"ok": False, "error": "Choose what to clear."}, status=422)
+    out = site.clear_history(jobs, alerts, who["name"])
+    return web.json_response({"ok": True, **out})
+
+
 async def get_jobs(request: web.Request) -> web.Response:
     who = _need(request)
     if not ({"view", "jobs.work", "jobs.manage"} & set(who["rights"])):
@@ -2289,12 +2409,19 @@ def _live_message(site: Site, who: dict, kind: str, data) -> dict | None:
         return {**data, "assignee_name": names.get(data.get("assignee"), "")}
     if kind == "bulk":
         # Control many flats: its progress, to those who can send one (a floor-limited person sees their own)
-        return data if "control" in who["rights"] and (not who.get("scope") or data.get("by") == who["name"]) else None
+        return data if "control" in who["rights"] and (not who.get("scope") or data.get("by_email", "") == who["email"]) else None
     if kind in ("settings", "updates"):
         return data if "view" in who["rights"] else None
     if kind == "tenant_app":
         return data if "tenancies" in who["rights"] and data["flat"] in visible_flats(site, who) else None
-    return data
+    if kind == "texts":
+        # Staff's mobiles and the text chain: only for those who can see Settings › Text alerts
+        return data if "settings" in who["rights"] else None
+    if kind in ("lockdown", "model", "jobs_cleared"):
+        return data   # the building's level (a line on every page), "a new 3D model", "the jobs were cleared"
+    # Anything new must say who sees it (the security review, 22 December 2026: staff's mobiles
+    # reached contractors through a kind that fell through to everyone)
+    return None
 
 
 async def live(request: web.Request) -> web.StreamResponse:
@@ -2370,7 +2497,12 @@ def make_app(site: Site, staff: Staff, app_dir: Path | None = None, first_code: 
     r.add_post("/api/first-account", first_account)
     r.add_post("/api/sign-out", sign_out)
     r.add_get("/api/me", me)
+    r.add_put("/api/me", put_me)
     r.add_put("/api/me/password", change_password)
+    r.add_put("/api/me/email", change_email)
+    r.add_post("/api/me/sign-out-others", sign_out_others)
+    r.add_put("/api/me/picture", put_picture)
+    r.add_get("/api/pictures/{key}", get_picture)
     r.add_get("/api/building", building)
     r.add_post("/api/flats/{flat}/command", command)
     r.add_post("/api/tenancies", save_tenancy)
@@ -2448,6 +2580,7 @@ def make_app(site: Site, staff: Staff, app_dir: Path | None = None, first_code: 
     r.add_get("/api/jobs", get_jobs)
     r.add_get("/api/jobs/{id}/photos/{n}", job_photo)
     r.add_post("/api/jobs/{id}/photos", add_job_photos)
+    r.add_post("/api/clear-history", clear_history)
     r.add_post("/api/inspections", start_inspection)
     r.add_get("/api/inspections/{id}", get_inspection)
     r.add_put("/api/inspections/{id}/items/{n}", set_inspection_item)
